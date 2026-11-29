@@ -729,13 +729,6 @@ function isolationLabel(t: TFunction, isolation: "local" | "worktree"): string {
     : t("newWorkspace.isolation.local");
 }
 
-function getContentStyle(input: { isCompact: boolean; insetBottom: number }) {
-  if (input.isCompact) {
-    return [styles.content, styles.contentCompact, { paddingBottom: input.insetBottom }];
-  }
-  return [styles.content, styles.contentBottom];
-}
-
 function normalizeBranchDetails(
   data: { branchDetails?: BranchPickerDetail[]; branches?: string[] } | undefined,
 ): BranchPickerDetail[] {
@@ -2233,18 +2226,21 @@ export function NewWorkspaceScreen({
     ],
   );
 
-  const contentStyle = useMemo(
-    () => getContentStyle({ isCompact, insetBottom: insets.bottom }),
-    [isCompact, insets.bottom],
-  );
-
   const { style: composerKeyboardStyle } = useKeyboardShiftStyle({
     mode: "translate",
   });
 
+  // Daseo: the bottom safe-area inset sits on the keyboard-translated column on every width, the
+  // same as the workspace composer (agent panel, draft tab). It used to be added only on compact
+  // widths, so on an unfolded phone (wider than the md breakpoint) the send row sat under the
+  // Android navigation bar.
   const composerColumnStyle = useMemo(
-    () => [animatedStaticStyles.composerColumn, composerKeyboardStyle],
-    [composerKeyboardStyle],
+    () => [
+      animatedStaticStyles.composerColumn,
+      { paddingBottom: insets.bottom },
+      composerKeyboardStyle,
+    ],
+    [insets.bottom, composerKeyboardStyle],
   );
 
   const agentControlsWithDisabled = useMemo(
@@ -2331,7 +2327,7 @@ export function NewWorkspaceScreen({
     return (
       <FileDropZone style={styles.container}>
         <ScreenHeader left={screenHeaderLeft} borderless />
-        <View style={contentStyle}>
+        <View style={styles.content}>
           <TitlebarDragRegion />
         </View>
       </FileDropZone>
@@ -2341,7 +2337,7 @@ export function NewWorkspaceScreen({
   return (
     <FileDropZone style={styles.container}>
       <ScreenHeader left={screenHeaderLeft} borderless />
-      <View style={contentStyle}>
+      <View style={styles.content}>
         <TitlebarDragRegion />
         <View style={styles.bannerArea}>
           <LoginBanner serverId={selectedServerId} />
@@ -2435,11 +2431,6 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flex: 1,
     alignItems: "center",
-  },
-  contentBottom: {
-    justifyContent: "flex-end",
-  },
-  contentCompact: {
     justifyContent: "flex-end",
   },
   // The empty transcript area above the prompt line; the login banner starts at its top left.

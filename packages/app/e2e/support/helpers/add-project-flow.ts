@@ -1,4 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { parseHostWorkspaceRouteFromPathname } from "../../../src/utils/host-routes";
+import { expectComposerVisible } from "./composer";
+import { connectSeedClient } from "./seed-client";
 
 export type AddProjectFlowPage =
   | "host"
@@ -70,23 +73,52 @@ export async function chooseAddProjectMethod(page: Page, method: AddProjectMetho
   }
 }
 
-export async function expectNewWorkspaceForAddedProject(
+export interface AddedProjectWorkspace {
+  projectId: string;
+  workspaceId: string;
+}
+
+/**
+ * Adding a project creates one empty workspace right away and lands in the
+ * normal workspace screen (Daseo delta 9), not the New Workspace intro form.
+ * Reads the project id from the daemon that owns the workspace.
+ */
+export async function expectAddedProjectWorkspace(
   page: Page,
   input: {
-    serverId: string;
-    projectId: string;
     projectName: string;
-    projectPath: string;
+    serverId: string;
+    /** Daemon port of `serverId` when it is not the default e2e daemon. */
+    port?: number;
   },
-): Promise<void> {
-  await expect(page).toHaveURL(/\/new\?.*projectId=/u, { timeout: 30_000 });
-  const url = new URL(page.url());
-  expect(url.pathname).toBe("/new");
-  expect(url.searchParams.get("serverId")).toBe(input.serverId);
-  expect(url.searchParams.get("projectId")).toBe(input.projectId);
-  expect(url.searchParams.get("dir")).toBe(input.projectPath);
-  await expect(page.getByRole("button", { name: "Workspace project" })).toContainText(
-    input.projectName,
-    { timeout: 30_000 },
-  );
+): Promise<AddedProjectWorkspace> {
+  await expect(
+    page.locator('[data-testid^="sidebar-project-row-"]').filter({ hasText: input.projectName }),
+  ).not.toHaveCount(0, { timeout: 30_000 });
+  await expect
+    .poll(() => parseHostWorkspaceRouteFromPathname(new URL(page.url()).pathname)?.serverId, {
+      timeout: 30_000,
+    })
+    .toBe(input.serverId);
+  const route = parseHostWorkspaceRouteFromPathname(new URL(page.url()).pathname);
+  expect(route).not.toBeNull();
+  const workspaceId = route!.workspaceId;
+  await expectComposerVisible(page, { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Workspace project" })).toHaveCount(0);
+
+  const client = await connectSeedClient({ port: input.port });
+  try {
+    const workspace = (await client.fetchWorkspaces()).entries.find(
+      (entry) => entry.id === workspaceId,
+    );
+    expect(workspace?.projectDisplayName).toBe(input.projectName);
+    const projectId = workspace!.projectId;
+    const projectWorkspaces = await client.fetchWorkspaces({ filter: { projectId } });
+    expect(projectWorkspaces.entries.map((entry) => entry.id)).toEqual([workspaceId]);
+    const agents = await client.fetchAgents({ scope: "active" });
+    expect(agents.entries.filter((entry) => entry.agent.workspaceId === workspaceId)).toEqual([]);
+    return { projectId, workspaceId };
+  } finally {
+    await client.close();
+  }
 }

@@ -8,7 +8,7 @@ import {
   addProjectFlowInput,
   chooseAddProjectMethod,
   expectAddProjectPage,
-  expectNewWorkspaceForAddedProject,
+  expectAddedProjectWorkspace,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
 import { gotoAppShell } from "../support/helpers/app";
@@ -17,7 +17,6 @@ import {
   hasGithubAuth,
   type GhRepoFixture,
 } from "../support/helpers/github-fixtures";
-import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 
@@ -70,19 +69,10 @@ test.describe("Add Project GitHub flow", () => {
 
       await rm(checkoutPath, { recursive: true });
       await page.keyboard.press("Enter");
-      projectId = await expectOpenedProject(page, repository.name);
-      await expectNewWorkspaceForAddedProject(page, {
-        serverId: getServerId(),
-        projectId,
+      ({ projectId } = await expectAddedProjectWorkspace(page, {
         projectName: repository.name,
-        projectPath: checkoutPath,
-      });
-      const client = await connectSeedClient();
-      try {
-        expect((await client.fetchWorkspaces({ filter: { projectId } })).entries).toEqual([]);
-      } finally {
-        await client.close();
-      }
+        serverId: getServerId(),
+      }));
       await expect.poll(async () => (await stat(checkoutPath)).isDirectory()).toBe(true);
     } finally {
       if (projectId) {

@@ -456,6 +456,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
           projectId: project.projectId,
           sourceDirectory: project.projectRootPath,
           displayName: project.projectDisplayName,
+          autoCreate: true,
         }),
       );
     },

@@ -11,7 +11,7 @@ import {
   addProjectFlowMethod,
   chooseAddProjectMethod,
   expectAddProjectPage,
-  expectNewWorkspaceForAddedProject,
+  expectAddedProjectWorkspace,
   openAddProjectFlow,
   openAddProjectHostSelection,
 } from "../support/helpers/add-project-flow";
@@ -25,7 +25,6 @@ import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
-import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 
@@ -48,16 +47,6 @@ async function removeCreatedProject(
       projectId = result.project?.projectId ?? null;
     }
     if (projectId) await client.removeProject(projectId).catch(() => undefined);
-  } finally {
-    await client.close();
-  }
-}
-
-async function expectProjectHasNoWorkspaces(projectId: string): Promise<void> {
-  const client = await connectSeedClient();
-  try {
-    const result = await client.fetchWorkspaces({ filter: { projectId } });
-    expect(result.entries).toEqual([]);
   } finally {
     await client.close();
   }
@@ -232,14 +221,11 @@ test.describe("Add Project command-center flow", () => {
         await page.keyboard.type(directoryName);
         await page.keyboard.press("Enter");
 
-        const projectId = await expectOpenedProject(page, directoryName);
-        await expectNewWorkspaceForAddedProject(page, {
-          serverId: SECONDARY_HOST_ID,
-          projectId,
+        await expectAddedProjectWorkspace(page, {
           projectName: directoryName,
-          projectPath: directoryPath,
+          serverId: SECONDARY_HOST_ID,
+          port: secondaryHost.port,
         });
-        await expect(page.getByTestId("host-picker-trigger")).toContainText(SECONDARY_HOST_LABEL);
         await expectProjectDirectory(directoryPath);
       } finally {
         await rm(parentDirectory, { recursive: true, force: true });
@@ -262,15 +248,11 @@ test.describe("Add Project command-center flow", () => {
     });
     await page.keyboard.press("Enter");
 
-    const projectId = await expectOpenedProject(page, projectPickerFixture.projectName);
-    projectPickerFixture.rememberProjectId(projectId);
-    await expectNewWorkspaceForAddedProject(page, {
-      serverId: getServerId(),
-      projectId,
+    const { projectId } = await expectAddedProjectWorkspace(page, {
       projectName: projectPickerFixture.projectName,
-      projectPath: projectPickerFixture.projectPath,
+      serverId: getServerId(),
     });
-    await expectProjectHasNoWorkspaces(projectId);
+    projectPickerFixture.rememberProjectId(projectId);
   });
 
   test("the current daemon advertises Clone from GitHub and New directory", async ({ page }) => {
@@ -335,14 +317,10 @@ test.describe("Add Project command-center flow", () => {
       await expect(addProjectFlowInput(page)).toHaveValue(directoryName);
       await page.keyboard.press("Enter");
 
-      projectId = await expectOpenedProject(page, directoryName);
-      await expectNewWorkspaceForAddedProject(page, {
-        serverId: getServerId(),
-        projectId,
+      ({ projectId } = await expectAddedProjectWorkspace(page, {
         projectName: directoryName,
-        projectPath: directoryPath,
-      });
-      await expectProjectHasNoWorkspaces(projectId);
+        serverId: getServerId(),
+      }));
       await expectProjectDirectory(directoryPath);
     } finally {
       await removeCreatedProject(directoryPath, projectId).catch(() => undefined);

@@ -117,14 +117,23 @@ personal variant is the deliberate exception: it uses `sh.paseo.dgk` for paralle
    (`packages/app/src/provider-selection/provider-selection.ts`,
    `components/ui/combobox.tsx`).
 8. **Fold- and CJK-safe mobile UX** — unfolded Fold/tablet sidebar controls stay above the
-   Android navigation inset (`packages/app/src/components/left-sidebar.tsx`), while Markdown
+   Android navigation inset (`packages/app/src/components/left-sidebar.tsx`), and so does the New
+   workspace intro form's composer: it carries the bottom safe-area inset on its
+   keyboard-translated column on every width, like the workspace composer
+   (`panels/agent-panel.tsx`, `composer/draft/workspace-tab.tsx`); it used to add the inset only
+   below the `md` breakpoint, so the unfolded Fold 7 (about 874 dp wide) put its send row under the
+   navigation bar (`packages/app/src/screens/new-workspace-screen.tsx`). Markdown
    headings use token-proportional line heights plus full-width wrapping containers and a CJK
    keep-all leaf policy, so multi-line Korean and large-font text measures its complete height
    instead of clipping (`packages/app/src/styles/markdown-styles.ts` and
    `components/markdown/heading-style.ts`).
 9. **Project-scoped empty workspace auto-create** — `/new` launched from a project creates an
-   empty local workspace immediately, allowing browser/terminal use before an agent starts;
-   global, worktree, unsupported-daemon, and failure paths retain the intro fallback. Archiving
+   empty local workspace immediately, allowing browser/terminal use before an agent starts. The
+   callers are the sidebar project rows, the global New workspace action with an active workspace,
+   and Add project (directory search, new directory, GitHub clone), so a newly added project opens
+   with one empty workspace in the normal composer instead of the intro form (owner, 2026-11-29);
+   an untouched empty workspace is still deleted on leave. Global with no active workspace,
+   worktree preference, fork, unsupported-daemon, and failure paths retain the intro fallback. Archiving
    the active workspace never enters this creation path: Daseo selects an existing workspace in
    the same project or leaves the main pane empty when none remains. Key files:
    `packages/app/src/screens/new-workspace-auto-create.ts`, `new-workspace-screen.tsx`, and

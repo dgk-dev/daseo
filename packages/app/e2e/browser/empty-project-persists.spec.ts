@@ -5,9 +5,9 @@ import { gotoAppShell } from "../support/helpers/app";
 import {
   addProjectFlowInput,
   chooseAddProjectMethod,
+  expectAddedProjectWorkspace,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
-import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { connectSeedClient, seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
@@ -94,7 +94,10 @@ test.describe("Project picker search", () => {
     await expect(suggestion).toBeVisible({ timeout: 30_000 });
     await suggestion.click();
 
-    const projectId = await expectOpenedProject(page, projectPickerFixture.projectName);
+    const { projectId } = await expectAddedProjectWorkspace(page, {
+      projectName: projectPickerFixture.projectName,
+      serverId: getServerId(),
+    });
     projectPickerFixture.rememberProjectId(projectId);
   });
 
@@ -114,10 +117,11 @@ test.describe("Project picker search", () => {
   });
 });
 
-// Projects are parents in the sidebar. Archiving the last workspace leaves the
-// project row in place with a ghost "+ New workspace" child row.
+// Projects are parents in the sidebar. Adding a project opens its first empty
+// workspace; archiving the last workspace leaves the project row in place with
+// a ghost "+ New workspace" child row.
 test.describe("Project with no workspaces persists", () => {
-  test("adding a project starts with only a new-workspace child row", async ({ page }) => {
+  test("adding a project opens one empty workspace under its project row", async ({ page }) => {
     const repo = await createTempGitRepo("empty-project-add-");
     const client = await connectSeedClient();
     let projectId: string | null = null;
@@ -126,18 +130,18 @@ test.describe("Project with no workspaces persists", () => {
       await gotoAppShell(page);
       await waitForSidebarProjectListReady(page);
 
-      projectId = await addProjectFromPicker(page, repo.path);
-      const projectRow = page.getByTestId(`sidebar-project-row-${projectId}`);
+      const projectViewKey = await addProjectFromPicker(page, repo.path);
+      const added = await expectAddedProjectWorkspace(page, {
+        projectName: path.basename(repo.path),
+        serverId: getServerId(),
+      });
+      projectId = added.projectId;
+      const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
       await expect(projectRow).toBeVisible({ timeout: 30_000 });
       await expect(projectRow).toContainText(path.basename(repo.path));
-      await expect(page.getByTestId(`sidebar-workspace-list-${projectId}`)).toHaveCount(0);
-
-      const newWorkspaceRow = page.getByTestId(`sidebar-project-new-workspace-row-${projectId}`);
-      await expect(newWorkspaceRow).toBeVisible({ timeout: 30_000 });
-      await expect(newWorkspaceRow).toContainText("New workspace");
-
-      const workspaces = await client.fetchWorkspaces({ filter: { projectId } });
-      expect(workspaces.entries).toEqual([]);
+      await expect(page.getByTestId(workspaceRowTestId(added.workspaceId))).toBeVisible({
+        timeout: 30_000,
+      });
     } finally {
       if (projectId) {
         await client.removeProject(projectId).catch(() => undefined);
