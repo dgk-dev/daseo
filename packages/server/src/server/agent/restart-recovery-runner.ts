@@ -21,6 +21,7 @@ import {
   type AgentWaitState,
   formatRecoveryNotice,
   JOURNAL_MAX_AGE_MS,
+  mergeRecoveryNotices,
   type JournalWatcherEntry,
   type RecoveryJournal,
   type RecoveryNotice,
@@ -44,20 +45,68 @@ interface RecoveryDeps {
   logger: Logger;
 }
 
-/** Prompt one agent with a recovery notice, unless it is gone or inside its cooldown. */
-export async function deliverRecoveryNotice(
+type DropReason = "missing" | "archived" | "internal" | "closed" | "agent_running" | "stale";
+
+/**
+ * Delta 153: one pending delivery per agent (a cooldown timer or a wait for its running turn to
+ * end), per journal, so a second deferral for the same agent replaces the first.
+ */
+const pendingDeliveries = new WeakMap<RestartRecoveryJournal, Map<string, () => void>>();
+
+function setPendingDelivery(
   deps: RecoveryDeps,
-  notice: RecoveryNotice,
-): Promise<boolean> {
-  const record = await deps.agentStorage.get(notice.agentId);
-  if (!record || record.archivedAt || record.internal) return false;
-  if (!deps.journal.claimRecovery(notice.agentId)) {
-    deps.logger.warn(
-      { agentId: notice.agentId, cause: notice.cause },
-      "restart_recovery.notice_skipped_cooldown",
-    );
-    return false;
+  agentId: string,
+  cancel: (() => void) | null,
+): void {
+  let byAgent = pendingDeliveries.get(deps.journal);
+  if (!byAgent) {
+    byAgent = new Map();
+    pendingDeliveries.set(deps.journal, byAgent);
   }
+  byAgent.get(agentId)?.();
+  if (cancel) byAgent.set(agentId, cancel);
+  else byAgent.delete(agentId);
+}
+
+function scheduleDeferredDelivery(deps: RecoveryDeps, agentId: string): number {
+  const delayMs = deps.journal.cooldownRemainingMs(agentId);
+  const timer = setTimeout(() => {
+    setPendingDelivery(deps, agentId, null);
+    void deliverDeferredRecoveryNotice(deps, agentId);
+  }, delayMs);
+  timer.unref?.();
+  setPendingDelivery(deps, agentId, () => clearTimeout(timer));
+  return delayMs;
+}
+
+/** Retry once the turn someone else started has ended; a later turn end is not awaited. */
+function deliverWhenTurnEnds(deps: RecoveryDeps, agentId: string): void {
+  const unsubscribe = deps.agentManager.subscribe(
+    (event) => {
+      if (event.type !== "agent_state" || event.agent.id !== agentId) return;
+      if (event.agent.lifecycle === "running" || event.agent.lifecycle === "initializing") return;
+      setPendingDelivery(deps, agentId, null);
+      void deliverDeferredRecoveryNotice(deps, agentId);
+    },
+    { agentId, replayState: false },
+  );
+  setPendingDelivery(deps, agentId, unsubscribe);
+}
+
+function dropOwedNotice(deps: RecoveryDeps, agentId: string, reason: DropReason): void {
+  setPendingDelivery(deps, agentId, null);
+  const owed = deps.journal.takeDeferredNotice(agentId);
+  deps.logger.info({ agentId, reason, owed: owed !== null }, "restart_recovery.notice_dropped");
+}
+
+function dropReasonForRecord(record: Awaited<ReturnType<AgentStorage["get"]>>): DropReason | null {
+  if (!record) return "missing";
+  if (record.archivedAt) return "archived";
+  if (record.internal) return "internal";
+  return null;
+}
+
+async function sendRecoveryNotice(deps: RecoveryDeps, notice: RecoveryNotice): Promise<boolean> {
   try {
     await sendPromptToAgent({
       agentManager: deps.agentManager,
@@ -81,6 +130,91 @@ export async function deliverRecoveryNotice(
     deps.logger.error({ err: error, agentId: notice.agentId }, "restart_recovery.notice_failed");
     return false;
   }
+}
+
+/**
+ * Prompt one agent with a recovery notice, unless it is gone. Inside its cooldown the notice is
+ * deferred to the cooldown's end (delta 153); a notice already owed is merged into this one.
+ */
+export async function deliverRecoveryNotice(
+  deps: RecoveryDeps,
+  notice: RecoveryNotice,
+): Promise<boolean> {
+  const record = await deps.agentStorage.get(notice.agentId);
+  const dropReason = dropReasonForRecord(record);
+  if (dropReason) {
+    dropOwedNotice(deps, notice.agentId, dropReason);
+    return false;
+  }
+  if (!deps.journal.claimRecovery(notice.agentId)) {
+    const merged = deps.journal.deferNotice(notice);
+    const dueInMs = scheduleDeferredDelivery(deps, notice.agentId);
+    deps.logger.info(
+      {
+        agentId: notice.agentId,
+        cause: merged.cause,
+        lostWaits: merged.lostWaits?.pending ?? 0,
+        turnInterrupted: merged.turnInterrupted === true,
+        dueInMs,
+      },
+      "restart_recovery.notice_deferred",
+    );
+    return false;
+  }
+  setPendingDelivery(deps, notice.agentId, null);
+  const owed = deps.journal.takeDeferredNotice(notice.agentId);
+  return sendRecoveryNotice(deps, owed ? mergeRecoveryNotices(owed, notice) : notice);
+}
+
+/**
+ * Delta 153: deliver the notice owed to `agentId` once its cooldown has ended, unless the agent is
+ * gone, closed, or already running a turn someone started after the restart. In that last case a
+ * notice with lost waits is retried when that turn ends (the turn may not know about the waits);
+ * one without lost waits is dropped, since the agent is working again.
+ */
+export async function deliverDeferredRecoveryNotice(
+  deps: RecoveryDeps,
+  agentId: string,
+): Promise<boolean> {
+  const owed = deps.journal.peekDeferredNotice(agentId);
+  if (!owed) return false;
+  if (deps.journal.currentTime().getTime() - owed.deferredAt.getTime() > JOURNAL_MAX_AGE_MS) {
+    dropOwedNotice(deps, agentId, "stale");
+    return false;
+  }
+  if (deps.journal.cooldownRemainingMs(agentId) > 0) {
+    scheduleDeferredDelivery(deps, agentId);
+    return false;
+  }
+  const dropReason = dropReasonForRecord(await deps.agentStorage.get(agentId));
+  if (dropReason) {
+    dropOwedNotice(deps, agentId, dropReason);
+    return false;
+  }
+  const live = deps.agentManager.getAgent(agentId);
+  if (live?.lifecycle === "closed") {
+    dropOwedNotice(deps, agentId, "closed");
+    return false;
+  }
+  if (live && (live.lifecycle === "running" || live.lifecycle === "initializing")) {
+    if ((owed.lostWaits?.pending ?? 0) === 0) {
+      dropOwedNotice(deps, agentId, "agent_running");
+      return false;
+    }
+    deliverWhenTurnEnds(deps, agentId);
+    deps.logger.info(
+      { agentId, lostWaits: owed.lostWaits?.pending ?? 0, waitingFor: "turn_end" },
+      "restart_recovery.notice_deferred",
+    );
+    return false;
+  }
+  if (!deps.journal.claimRecovery(agentId)) {
+    scheduleDeferredDelivery(deps, agentId);
+    return false;
+  }
+  setPendingDelivery(deps, agentId, null);
+  const notice = deps.journal.takeDeferredNotice(agentId);
+  return notice ? sendRecoveryNotice(deps, notice) : false;
 }
 
 function collectLostNotices(
@@ -169,6 +303,19 @@ async function recoverWatcher(
   }
 }
 
+/** Delta 153: notices an earlier start deferred and no loss of this restart has merged. */
+async function deliverOwedRecoveryNotices(
+  deps: RecoveryDeps,
+  handled: ReadonlySet<string>,
+): Promise<string[]> {
+  const notified: string[] = [];
+  for (const agentId of deps.journal.deferredAgentIds()) {
+    if (handled.has(agentId)) continue;
+    if (await deliverDeferredRecoveryNotice(deps, agentId)) notified.push(agentId);
+  }
+  return notified;
+}
+
 export interface RestartRecoveryResult {
   notified: string[];
   rearmed: string[];
@@ -202,6 +349,8 @@ export async function runRestartRecovery(
   ) {
     deps.logger.warn({ writtenAt: previous.writtenAt }, "restart_recovery.journal_stale");
     result.skippedStale = true;
+    // Notices still owed from before are at least as old; each drops itself as stale.
+    await deliverOwedRecoveryNotices(deps, new Set());
     return result;
   }
 
@@ -237,6 +386,7 @@ export async function runRestartRecovery(
   for (const notice of lostById.values()) {
     if (await deliverRecoveryNotice(deps, notice)) result.notified.push(notice.agentId);
   }
+  result.notified.push(...(await deliverOwedRecoveryNotices(deps, new Set(lostById.keys()))));
   deps.logger.info(
     {
       notified: result.notified.length,

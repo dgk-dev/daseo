@@ -10,7 +10,9 @@
 //
 // Policy: a notice tells the agent to verify what took effect before re-running anything, because
 // a wait's command (a push, build, deploy) dies with the process. One automatic notice per agent
-// per RECOVERY_COOLDOWN_MS, so a crash loop cannot become a prompt loop. A journal older than
+// per RECOVERY_COOLDOWN_MS, so a crash loop cannot become a prompt loop; a notice inside the
+// cooldown is deferred to the cooldown's end and journaled, not dropped (delta 153: two restarts
+// 3 minutes apart left agents idle forever). A journal older than
 // JOURNAL_MAX_AGE_MS (daemon down for days) is dropped instead of waking agents on stale state.
 
 import { existsSync, promises as fs, renameSync, writeFileSync } from "node:fs";
@@ -60,6 +62,17 @@ function heldNoticeKey(notice: Pick<JournalHeldFinishNotice, "childAgentId" | "h
   return `${notice.childAgentId}@${notice.heldAt}`;
 }
 
+/** Delta 153: a recovery notice owed to an agent once its cooldown ends. */
+export interface JournalDeferredNotice {
+  cause: RecoveryCause;
+  lostWaits?: { pending: number; labels: string[] };
+  turnInterrupted?: boolean;
+  /** When the first merged loss happened. */
+  at: string;
+  /** When a notice was last merged into this one. */
+  deferredAt: string;
+}
+
 export interface RecoveryJournal {
   version: 1;
   writtenAt: string;
@@ -69,6 +82,8 @@ export interface RecoveryJournal {
   heldFinishNotices?: Record<string, JournalHeldFinishNotice[]>;
   /** Last automatic recovery notice per agent, carried across restarts for the cooldown. */
   recoveredAt: Record<string, string>;
+  /** Delta 153: notices deferred by the cooldown, carried across restarts. Absent before 153. */
+  deferredNotices?: Record<string, JournalDeferredNotice>;
 }
 
 export interface AgentWaitState {
@@ -98,6 +113,7 @@ function emptyJournal(now: Date): RecoveryJournal {
     watchers: {},
     heldFinishNotices: {},
     recoveredAt: {},
+    deferredNotices: {},
   };
 }
 
@@ -115,6 +131,8 @@ function parseJournal(value: unknown): RecoveryJournal | null {
         ? raw.heldFinishNotices
         : {},
     recoveredAt: raw.recoveredAt && typeof raw.recoveredAt === "object" ? raw.recoveredAt : {},
+    deferredNotices:
+      raw.deferredNotices && typeof raw.deferredNotices === "object" ? raw.deferredNotices : {},
   };
 }
 
@@ -141,7 +159,8 @@ export class RestartRecoveryJournal {
 
   /**
    * Read the journal the previous daemon left and move it aside, so it is processed at most once
-   * even if this start crashes. Keeps the cooldown stamps for the new journal.
+   * even if this start crashes. Keeps the cooldown stamps and the deferred notices for the new
+   * journal, so a notice still owed survives this start too.
    */
   async takePrevious(): Promise<RecoveryJournal | null> {
     if (!existsSync(this.filePath)) return null;
@@ -156,7 +175,10 @@ export class RestartRecoveryJournal {
     } catch {
       // Best effort; a missing file is fine.
     }
-    if (previous) this.journal.recoveredAt = { ...previous.recoveredAt };
+    if (previous) {
+      this.journal.recoveredAt = { ...previous.recoveredAt };
+      this.journal.deferredNotices = { ...previous.deferredNotices };
+    }
     return previous;
   }
 
@@ -269,6 +291,53 @@ export class RestartRecoveryJournal {
     return true;
   }
 
+  /** Milliseconds until this agent may get its next automatic notice; 0 when it may now. */
+  cooldownRemainingMs(agentId: string): number {
+    const last = this.journal.recoveredAt[agentId];
+    if (!last) return 0;
+    return Math.max(0, Date.parse(last) + RECOVERY_COOLDOWN_MS - this.now().getTime());
+  }
+
+  currentTime(): Date {
+    return this.now();
+  }
+
+  /** Delta 153: owe `notice` after the cooldown, merged with one already owed. Returns the merge. */
+  deferNotice(notice: RecoveryNotice): RecoveryNotice {
+    const deferred = (this.journal.deferredNotices ??= {});
+    const current = deferred[notice.agentId];
+    const merged = current
+      ? mergeRecoveryNotices(toRecoveryNotice(notice.agentId, current), notice)
+      : notice;
+    deferred[notice.agentId] = {
+      cause: merged.cause,
+      ...(merged.lostWaits ? { lostWaits: merged.lostWaits } : {}),
+      ...(merged.turnInterrupted ? { turnInterrupted: true } : {}),
+      at: merged.at.toISOString(),
+      deferredAt: this.now().toISOString(),
+    };
+    if (!this.frozen) this.schedule();
+    return merged;
+  }
+
+  peekDeferredNotice(agentId: string): (RecoveryNotice & { deferredAt: Date }) | null {
+    const entry = this.journal.deferredNotices?.[agentId];
+    if (!entry) return null;
+    return { ...toRecoveryNotice(agentId, entry), deferredAt: new Date(entry.deferredAt) };
+  }
+
+  takeDeferredNotice(agentId: string): RecoveryNotice | null {
+    const entry = this.journal.deferredNotices?.[agentId];
+    if (!entry || !this.journal.deferredNotices) return null;
+    delete this.journal.deferredNotices[agentId];
+    if (!this.frozen) this.schedule();
+    return toRecoveryNotice(agentId, entry);
+  }
+
+  deferredAgentIds(): string[] {
+    return Object.keys(this.journal.deferredNotices ?? {});
+  }
+
   /** Final synchronous write at shutdown, from the live agent list; later changes are ignored. */
   freeze(states: AgentWaitState[]): void {
     if (this.frozen) return;
@@ -314,6 +383,36 @@ export class RestartRecoveryJournal {
         this.logger.warn({ err: error }, "restart_recovery.write_failed");
       });
   }
+}
+
+function toRecoveryNotice(agentId: string, entry: JournalDeferredNotice): RecoveryNotice {
+  return {
+    agentId,
+    cause: entry.cause,
+    ...(entry.lostWaits ? { lostWaits: entry.lostWaits } : {}),
+    ...(entry.turnInterrupted ? { turnInterrupted: true } : {}),
+    at: new Date(entry.at),
+  };
+}
+
+/**
+ * Delta 153: one notice for two losses of the same agent. Lost waits add up (each restart killed
+ * different waits), labels are deduplicated, the turn counts as interrupted if either was, and the
+ * earlier loss names the time and cause.
+ */
+export function mergeRecoveryNotices(left: RecoveryNotice, right: RecoveryNotice): RecoveryNotice {
+  const [first, second] = left.at.getTime() <= right.at.getTime() ? [left, right] : [right, left];
+  const pending = (first.lostWaits?.pending ?? 0) + (second.lostWaits?.pending ?? 0);
+  const labels = [
+    ...new Set([...(first.lostWaits?.labels ?? []), ...(second.lostWaits?.labels ?? [])]),
+  ];
+  return {
+    agentId: first.agentId,
+    cause: first.cause,
+    ...(pending > 0 ? { lostWaits: { pending, labels } } : {}),
+    ...(first.turnInterrupted || second.turnInterrupted ? { turnInterrupted: true } : {}),
+    at: first.at,
+  };
 }
 
 function formatClock(at: Date): string {

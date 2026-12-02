@@ -42,8 +42,8 @@ import {
 import { parseGitRevParsePath } from "../utils/git-rev-parse-path.js";
 import {
   createRealpathAwarePathMatcher,
-  getRealpathAwareRelativePath,
-  isRealpathInsideRoot,
+  type RealpathAwareRoot,
+  resolveRealpathAwareRoot,
 } from "../utils/path.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
@@ -449,6 +449,34 @@ interface RepoMetadataWorkspaceRefresh {
   movedRemoteRefs: Set<string>;
   queueIfBusy: boolean;
 }
+
+/**
+ * Delta 153: a repository's git dirs resolved once per observer batch. Event paths are then
+ * compared as strings; per-event realpath calls blocked the daemon for 27 s on a burst of 5,000
+ * events with 30 workspaces and got it killed as unresponsive (2026-12-02).
+ */
+interface RepoMetadataBatch {
+  repoRoot: RealpathAwareRoot;
+  gitDirs: RepoMetadataGitDir[];
+}
+
+interface RepoMetadataGitDir {
+  workspaceKey: string;
+  root: RealpathAwareRoot;
+  /** The workspace's git dir is the common git dir (a main checkout). */
+  isCommon: boolean;
+  /** Its "/"-separated path inside the common git dir, or null when it lies outside. */
+  commonRelativePath: string | null;
+}
+
+interface RepoMetadataEvent {
+  event: FileChange;
+  /** "/"-separated path inside the common git dir, or null when it lies outside. */
+  commonRelativePath: string | null;
+}
+
+/** Ignored by the common-dir routing rules, but they change working-tree ignore filtering. */
+const WORKING_TREE_IGNORE_SOURCES = new Set(["config", "info/exclude", "config.worktree"]);
 
 interface WorkingTreeWatchTarget {
   cwd: string;
@@ -1810,23 +1838,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkingTreeWatchTarget,
     events: FileChange[],
   ): boolean {
-    const gitDir = join(target.watchPath, ".git");
-    const matchesWatchPath = createRealpathAwarePathMatcher(target.watchPath);
+    // Delta 153: roots resolved once per batch, events compared as strings.
+    const watchRoot = resolveRealpathAwareRoot(target.watchPath);
+    const gitDir = resolveRealpathAwareRoot(join(target.watchPath, ".git"));
+    const ignoredDirectories = Array.from(target.ignoredDirectories, resolveRealpathAwareRoot);
     return events.some((event) => {
       // Directory metadata changes at the watch root do not change Git state.
       // FSEvents may emit these when every changed descendant was ignored.
-      if (matchesWatchPath(event.path)) {
+      if (watchRoot.matches(event.path)) {
         return false;
       }
-      if (isRealpathInsideRoot(gitDir, event.path)) {
+      if (gitDir.relativePath(event.path) !== null) {
         return false;
       }
-      for (const ignoredDirectory of target.ignoredDirectories) {
-        if (isRealpathInsideRoot(ignoredDirectory, event.path)) {
-          return false;
-        }
-      }
-      return true;
+      return ignoredDirectories.every((ignored) => ignored.relativePath(event.path) === null);
     });
   }
 
@@ -2033,7 +2058,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
       join(target.repoGitRoot, path),
     );
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
     let abandoned = false;
@@ -2080,24 +2104,21 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (liveEvents.length === 0) {
             return;
           }
-          const relevantEvents = liveEvents.filter(
-            (event) =>
-              !matchesRepoGitRoot(event.path) &&
-              ignore.every((ignoredPath) => !isRealpathInsideRoot(ignoredPath, event.path)),
-          );
+          const batch = this.createRepoMetadataBatch(target);
+          const relevantEvents = this.selectRelevantRepoMetadataEvents(batch, liveEvents);
           if (relevantEvents.length > 0) {
             const immediateEvents = target.fetchInFlight
-              ? relevantEvents.filter((event) => {
-                  if (this.isFetchRemoteMetadataEvent(target, event)) {
-                    target.bufferedFetchMetadataEvents.push(event);
+              ? relevantEvents.filter((item) => {
+                  if (isFetchRemoteMetadataEvent(item)) {
+                    target.bufferedFetchMetadataEvents.push(item.event);
                     return false;
                   }
                   return true;
                 })
               : relevantEvents;
             if (immediateEvents.length > 0) {
-              this.refreshWorkingTreeIgnoresFromRepoMetadataEvents(target, immediateEvents);
-              const routedRefreshes = this.routeRepoMetadataEvents(target, immediateEvents);
+              this.refreshWorkingTreeIgnoresFromRepoMetadataEvents(target, batch, immediateEvents);
+              const routedRefreshes = this.routeRepoMetadataEvents(target, batch, immediateEvents);
               this.scheduleRepoMetadataRefresh(
                 target,
                 "git-metadata-watch",
@@ -2206,15 +2227,85 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.scheduleRepoMetadataRefresh(target, "git-metadata-watch-recovered", true);
   }
 
+  private createRepoMetadataBatch(target: RepoGitTarget): RepoMetadataBatch {
+    const repoRoot = resolveRealpathAwareRoot(target.repoGitRoot);
+    const gitDirs: RepoMetadataGitDir[] = [];
+    for (const workspaceKey of target.workspaceKeys) {
+      const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
+      if (!facts?.isGit || !facts.absoluteGitDir) continue;
+      const root = resolveRealpathAwareRoot(facts.absoluteGitDir);
+      let commonRelativePath: string | null = null;
+      for (const variant of root.variants) {
+        commonRelativePath = toSlashPath(repoRoot.relativePath(variant));
+        if (commonRelativePath !== null) break;
+      }
+      gitDirs.push({ workspaceKey, root, isCommon: commonRelativePath === "", commonRelativePath });
+    }
+    return { repoRoot, gitDirs };
+  }
+
+  private toRepoMetadataEvents(
+    batch: RepoMetadataBatch,
+    events: FileChange[],
+  ): RepoMetadataEvent[] {
+    return events.map((event) => ({
+      event,
+      commonRelativePath: toSlashPath(batch.repoRoot.relativePath(event.path)),
+    }));
+  }
+
+  /**
+   * Keeps only events some rule acts on, using string comparisons alone: a tool that writes
+   * thousands of files under .git must not cost a filesystem call per event.
+   */
+  private selectRelevantRepoMetadataEvents(
+    batch: RepoMetadataBatch,
+    events: FileChange[],
+  ): RepoMetadataEvent[] {
+    const pruned = getPrunedGitMetadataPaths("common");
+    return this.toRepoMetadataEvents(batch, events).filter((item) => {
+      const relativePath = item.commonRelativePath;
+      // Outside the common dir: no rule matches it lexically; the router decides as before.
+      if (relativePath === null) return true;
+      if (relativePath === "") return false;
+      if (
+        pruned.some(
+          (prunedPath) =>
+            getPathUnderPrefix(prunedPath, relativePath, batch.repoRoot.caseInsensitive) !== null,
+        )
+      ) {
+        return false;
+      }
+      let insidePrivateGitDir = false;
+      for (const gitDir of batch.gitDirs) {
+        if (gitDir.isCommon) continue;
+        const gitDirRelativePath = getGitDirRelativePath(batch, gitDir, item);
+        if (gitDirRelativePath === null) continue;
+        insidePrivateGitDir = true;
+        if (
+          gitDirRelativePath === "config.worktree" ||
+          classifyGitMetadataPath("worktree", gitDirRelativePath).kind !== "ignore"
+        ) {
+          return true;
+        }
+      }
+      if (insidePrivateGitDir) return false;
+      return (
+        WORKING_TREE_IGNORE_SOURCES.has(relativePath) ||
+        classifyGitMetadataPath("common", relativePath).kind !== "ignore"
+      );
+    });
+  }
+
   private routeRepoMetadataEvents(
     target: RepoGitTarget,
-    events: FileChange[],
+    batch: RepoMetadataBatch,
+    events: RepoMetadataEvent[],
   ): Map<string, RepoMetadataWorkspaceRefresh> | null {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
 
-    for (const event of events) {
-      if (!this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes)) return null;
+    for (const item of events) {
+      if (!this.routeRepoMetadataEvent(target, batch, item, refreshes)) return null;
     }
 
     return refreshes;
@@ -2222,27 +2313,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private refreshWorkingTreeIgnoresFromRepoMetadataEvents(
     target: RepoGitTarget,
-    events: FileChange[],
+    batch: RepoMetadataBatch,
+    events: RepoMetadataEvent[],
   ): void {
     const workspaceKeys = new Set<string>();
-    for (const event of events) {
-      const commonRelativePath = getRealpathAwareRelativePath(
-        target.repoGitRoot,
-        event.path,
-      )?.replaceAll("\\", "/");
-      if (commonRelativePath === "config" || commonRelativePath === "info/exclude") {
+    for (const item of events) {
+      if (item.commonRelativePath === "config" || item.commonRelativePath === "info/exclude") {
         for (const workspaceKey of target.workspaceKeys) workspaceKeys.add(workspaceKey);
         continue;
       }
-      for (const workspaceKey of target.workspaceKeys) {
-        const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
-        if (
-          facts?.isGit &&
-          facts.absoluteGitDir &&
-          getRealpathAwareRelativePath(facts.absoluteGitDir, event.path)?.replaceAll("\\", "/") ===
-            "config.worktree"
-        ) {
-          workspaceKeys.add(workspaceKey);
+      for (const gitDir of batch.gitDirs) {
+        if (getGitDirRelativePath(batch, gitDir, item) === "config.worktree") {
+          workspaceKeys.add(gitDir.workspaceKey);
         }
       }
     }
@@ -2265,31 +2347,21 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     );
   }
 
-  private isFetchRemoteMetadataEvent(target: RepoGitTarget, event: FileChange): boolean {
-    const relativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
-    const effect = classifyGitMetadataPath("common", relativePath ?? "");
-    return (
-      (effect.kind === "ref" && effect.namespace === "remote") ||
-      (effect.kind === "all" &&
-        (relativePath === "packed-refs" || relativePath?.startsWith("reftable/") === true))
-    );
-  }
-
   private routeRepoMetadataEvent(
     target: RepoGitTarget,
-    event: FileChange,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    batch: RepoMetadataBatch,
+    item: RepoMetadataEvent,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): boolean {
-    if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes)) return true;
+    if (this.routePrivateGitDirEvent(batch, item, refreshes)) return true;
 
-    const commonRelativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
+    const { event, commonRelativePath } = item;
     const effect = classifyGitMetadataPath("common", commonRelativePath ?? "");
     switch (effect.kind) {
       case "ignore":
         return true;
       case "owner":
-        this.routeMainCheckoutMetadata(target, matchesRepoGitRoot, effect.refreshBase, refreshes);
+        this.routeMainCheckoutMetadata(batch, effect.refreshBase, refreshes);
         return true;
       case "ref":
         if (effect.namespace === "local") {
@@ -2333,23 +2405,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private routePrivateGitDirEvent(
-    target: RepoGitTarget,
-    event: FileChange,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    batch: RepoMetadataBatch,
+    item: RepoMetadataEvent,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): boolean {
     let matched = false;
-    for (const workspaceKey of target.workspaceKeys) {
-      const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
-      if (!facts?.isGit || !facts.absoluteGitDir || matchesRepoGitRoot(facts.absoluteGitDir)) {
-        continue;
-      }
-      const relativePath = getRealpathAwareRelativePath(facts.absoluteGitDir, event.path);
+    for (const gitDir of batch.gitDirs) {
+      if (gitDir.isCommon) continue;
+      const relativePath = getGitDirRelativePath(batch, gitDir, item);
       if (relativePath === null) continue;
       matched = true;
       const effect = classifyGitMetadataPath("worktree", relativePath);
       if (effect.kind === "owner") {
-        this.addWorkspaceMetadataRefresh(refreshes, workspaceKey, effect.refreshBase);
+        this.addWorkspaceMetadataRefresh(refreshes, gitDir.workspaceKey, effect.refreshBase);
       } else if (effect.kind !== "ignore") {
         throw new Error(`Invalid ${effect.kind} effect for worktree metadata`);
       }
@@ -2358,15 +2426,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private routeMainCheckoutMetadata(
-    target: RepoGitTarget,
-    matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
+    batch: RepoMetadataBatch,
     refreshBase: boolean,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
   ): void {
-    for (const workspaceKey of target.workspaceKeys) {
-      const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
-      if (facts?.isGit && facts.absoluteGitDir && matchesRepoGitRoot(facts.absoluteGitDir)) {
-        this.addWorkspaceMetadataRefresh(refreshes, workspaceKey, refreshBase);
+    for (const gitDir of batch.gitDirs) {
+      if (gitDir.isCommon) {
+        this.addWorkspaceMetadataRefresh(refreshes, gitDir.workspaceKey, refreshBase);
       }
     }
   }
@@ -3443,7 +3509,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (events.length === 0) {
       return;
     }
-    const routedRefreshes = this.routeRepoMetadataEvents(target, events);
+    const batch = this.createRepoMetadataBatch(target);
+    const routedRefreshes = this.routeRepoMetadataEvents(
+      target,
+      batch,
+      this.toRepoMetadataEvents(batch, events),
+    );
     this.scheduleRepoMetadataRefresh(
       target,
       "git-metadata-watch-after-fetch",
@@ -3794,4 +3865,43 @@ function computeGenericForgeNextInterval(
     baseInterval * 2 ** (consecutiveErrors - 1),
     FORGE_PR_STATUS_POLL_ERROR_BACKOFF_CAP_MS,
   );
+}
+
+function isFetchRemoteMetadataEvent(item: RepoMetadataEvent): boolean {
+  const relativePath = item.commonRelativePath;
+  const effect = classifyGitMetadataPath("common", relativePath ?? "");
+  return (
+    (effect.kind === "ref" && effect.namespace === "remote") ||
+    (effect.kind === "all" &&
+      (relativePath === "packed-refs" || relativePath?.startsWith("reftable/") === true))
+  );
+}
+
+function toSlashPath(path: string | null): string | null {
+  return path === null ? null : path.replaceAll("\\", "/");
+}
+
+/** `path` relative to `prefix`, both "/"-separated and relative to the same directory. */
+function getPathUnderPrefix(prefix: string, path: string, caseInsensitive: boolean): string | null {
+  if (prefix === "") return path;
+  const comparablePrefix = caseInsensitive ? prefix.toLowerCase() : prefix;
+  const comparablePath = caseInsensitive ? path.toLowerCase() : path;
+  if (comparablePath === comparablePrefix) return "";
+  return comparablePath.startsWith(`${comparablePrefix}/`) ? path.slice(prefix.length + 1) : null;
+}
+
+/** An event's "/"-separated path inside a workspace's git dir, or null outside it. */
+function getGitDirRelativePath(
+  batch: RepoMetadataBatch,
+  gitDir: RepoMetadataGitDir,
+  item: RepoMetadataEvent,
+): string | null {
+  if (gitDir.commonRelativePath !== null && item.commonRelativePath !== null) {
+    return getPathUnderPrefix(
+      gitDir.commonRelativePath,
+      item.commonRelativePath,
+      batch.repoRoot.caseInsensitive,
+    );
+  }
+  return toSlashPath(gitDir.root.relativePath(item.event.path));
 }

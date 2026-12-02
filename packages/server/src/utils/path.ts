@@ -107,6 +107,42 @@ export function isRealpathInsideRoot(root: string, candidate: string): boolean {
   return getRealpathAwareRelativePath(root, candidate) !== null;
 }
 
+/** A root resolved once; candidates are compared lexically against its variants. */
+export interface RealpathAwareRoot {
+  readonly path: string;
+  /** The root as given plus its realpaths. */
+  readonly variants: readonly string[];
+  /** True when paths under this root compare case-insensitively (Windows). */
+  readonly caseInsensitive: boolean;
+  relativePath(candidate: string): string | null;
+  matches(candidate: string): boolean;
+}
+
+/**
+ * Resolves `root` (2 realpath calls) once, for many candidates that come from a file observer on
+ * or under this root. Observer paths start with the watched root as given or with its realpath
+ * (FSEvents reports `/private/tmp` for a watch on `/tmp`), so the candidate side needs no
+ * filesystem call. The per-candidate helpers above realpath every candidate, which a burst of
+ * thousands of events turns into seconds of blocked event loop (Daseo delta 153).
+ */
+export function resolveRealpathAwareRoot(root: string): RealpathAwareRoot {
+  const variants = collectPathVariants(root);
+  const relativePath = (candidate: string): string | null => {
+    for (const variant of variants) {
+      const relative = getRelativePathInsideRoot(variant, candidate);
+      if (relative !== null) return relative;
+    }
+    return null;
+  };
+  return {
+    path: root,
+    variants,
+    caseInsensitive: variants.some(looksLikeDefiniteWindowsPath),
+    relativePath,
+    matches: (candidate) => relativePath(candidate) === "",
+  };
+}
+
 function getRelativePathInsideRoot(root: string, candidate: string): string | null {
   const compareAsWindows = shouldCompareAsWindows(root, candidate);
   const platformPath = compareAsWindows ? nodePath.win32 : nodePath.posix;
@@ -134,7 +170,22 @@ function collectPathVariants(value: string): string[] {
   return Array.from(variants);
 }
 
+let realpathResolutions: number | null = null;
+
+// Delta 153: each resolution is up to two synchronous realpath syscalls on the event loop, so tests
+// that feed an observer burst count them.
+export function startRealpathResolutionMetrics(): void {
+  realpathResolutions = 0;
+}
+
+export function stopRealpathResolutionMetrics(): number {
+  const resolutions = realpathResolutions ?? 0;
+  realpathResolutions = null;
+  return resolutions;
+}
+
 function resolveRealpathVariants(value: string): string[] {
+  if (realpathResolutions !== null) realpathResolutions += 1;
   const variants: string[] = [];
   try {
     variants.push(realpathSync.native(value));

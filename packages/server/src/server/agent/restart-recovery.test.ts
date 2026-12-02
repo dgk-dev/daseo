@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   formatRecoveryNotice,
@@ -10,7 +10,7 @@ import {
   RESTART_RECOVERY_FILE,
   RestartRecoveryJournal,
 } from "./restart-recovery.js";
-import { runRestartRecovery } from "./restart-recovery-runner.js";
+import { deliverRecoveryNotice, runRestartRecovery } from "./restart-recovery-runner.js";
 import { ARCHIVE_ON_FINISH_LABEL, setFinishWatcherJournal } from "./agent-prompt.js";
 
 const logger = pino({ level: "silent" });
@@ -390,5 +390,278 @@ describe("held finish notices across a restart (delta 131)", () => {
     } finally {
       setFinishWatcherJournal(null);
     }
+  });
+});
+
+describe("recovery notices inside the cooldown are deferred, not dropped (delta 153)", () => {
+  type Listener = (event: unknown) => void;
+  const T0 = new Date("2026-12-02T02:50:00Z");
+  const MINUTE = 60_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function fakes() {
+    const prompts: Array<{ agentId: string; prompt: string }> = [];
+    const archived = new Set<string>();
+    const listeners = new Set<{ agentId: string | null; callback: Listener }>();
+    const agents = new Map<string, Record<string, unknown>>();
+    agents.set("a", { id: "a", lifecycle: "idle", labels: {}, pendingPermissions: new Map() });
+    const agentStorage = {
+      get: async (id: string) =>
+        id === "a"
+          ? { id, title: "A", labels: {}, archivedAt: archived.has(id) ? T0.toISOString() : null }
+          : null,
+    };
+    function startRun(agentId: string, prompt: string) {
+      prompts.push({ agentId, prompt });
+      return (async function* noop() {})();
+    }
+    const agentManager = {
+      waitForAgentClose: async () => undefined,
+      getAgent: (id: string) => agents.get(id),
+      getLastAssistantMessage: async () => null,
+      subscribe: (callback: Listener, options?: { agentId?: string }) => {
+        const listener = { agentId: options?.agentId ?? null, callback };
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      tryRunOutOfBand: () => false,
+      trySteerAgentRun: async () => false,
+      hasInFlightRun: () => false,
+      streamAgent: startRun,
+      replaceAgentRun: async (agentId: string, prompt: string) => startRun(agentId, prompt),
+      clearAgentAttention: async () => undefined,
+    };
+    function setLifecycle(lifecycle: string): void {
+      const agent = agents.get("a")!;
+      agent.lifecycle = lifecycle;
+      for (const listener of listeners) listener.callback({ type: "agent_state", agent });
+    }
+    return { prompts, archived, agentStorage, agentManager, setLifecycle };
+  }
+
+  /** A start that loses `a`'s wait, `minutes` after `a` got a notice at T0. */
+  async function restartAfter(paseoHome: string, minutes: number, labels: string[]) {
+    const first = new RestartRecoveryJournal({ paseoHome, logger, now: () => new Date() });
+    await first.takePrevious();
+    if (minutes === 0) expect(first.claimRecovery("a")).toBe(true);
+    vi.setSystemTime(new Date(T0.getTime() + minutes * MINUTE));
+    first.noteAgentState({
+      ...waitState("a", { pending: labels.length }),
+      backgroundWaitLabels: labels,
+    });
+    first.freeze([]);
+    const next = new RestartRecoveryJournal({ paseoHome, logger, now: () => new Date() });
+    return { previous: await next.takePrevious(), next };
+  }
+
+  async function settle(ms: number): Promise<void> {
+    await vi.advanceTimersByTimeAsync(ms);
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+  }
+
+  test("a second restart 3 minutes after a notice delivers its notice when the cooldown ends", async () => {
+    const paseoHome = home();
+    const { prompts, agentStorage, agentManager } = fakes();
+    // T0: the first restart's notice went out.
+    const { next: afterFirst } = await restartAfter(paseoHome, 0, []);
+    afterFirst.freeze([]);
+    // T0 + 3 min: the second restart kills the wait "web build".
+    const { previous, next } = await restartAfter(paseoHome, 3, ["web build"]);
+    const deps = {
+      journal: next,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+    };
+    const result = await runRestartRecovery({ ...deps, previous, now: () => new Date() });
+    expect(result.notified).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(next.deferredAgentIds()).toEqual(["a"]);
+
+    await settle(7 * MINUTE - 1_000);
+    expect(prompts).toEqual([]);
+    await settle(1_000);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.prompt).toContain(
+      '1 background wait(s) you registered with wait_for were stopped and will never wake you: "web build"',
+    );
+    expect(next.deferredAgentIds()).toEqual([]);
+    // Still one automatic notice per cooldown window.
+    expect(next.cooldownRemainingMs("a")).toBe(10 * MINUTE);
+  });
+
+  test("a deferred notice survives a third start and is delivered once its cooldown has passed", async () => {
+    const paseoHome = home();
+    const { prompts, agentStorage, agentManager } = fakes();
+    const { next: afterFirst } = await restartAfter(paseoHome, 0, []);
+    afterFirst.freeze([]);
+    const second = await restartAfter(paseoHome, 3, ["web build"]);
+    await runRestartRecovery({
+      journal: second.next,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+      previous: second.previous,
+      now: () => new Date(),
+    });
+    expect(second.next.deferredAgentIds()).toEqual(["a"]);
+    // T0 + 5 min: a third restart before the cooldown ends; the agent is idle, nothing new lost.
+    vi.setSystemTime(new Date(T0.getTime() + 5 * MINUTE));
+    second.next.freeze([]);
+    const third = new RestartRecoveryJournal({ paseoHome, logger, now: () => new Date() });
+    const previous = await third.takePrevious();
+    expect(previous?.deferredNotices?.a?.lostWaits).toEqual({ pending: 1, labels: ["web build"] });
+
+    vi.setSystemTime(new Date(T0.getTime() + 11 * MINUTE));
+    const result = await runRestartRecovery({
+      journal: third,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+      previous,
+      now: () => new Date(),
+    });
+    expect(result.notified).toEqual(["a"]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.prompt).toContain('"web build"');
+    await third.flush();
+    expect(JSON.parse(readFileSync(third.filePath, "utf8")).deferredNotices).toEqual({});
+  });
+
+  test("notices deferred for the same agent merge into one", async () => {
+    const { prompts, agentStorage, agentManager } = fakes();
+    const journal = new RestartRecoveryJournal({
+      paseoHome: home(),
+      logger,
+      now: () => new Date(),
+    });
+    expect(journal.claimRecovery("a")).toBe(true);
+    const deps = {
+      journal,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+    };
+    vi.setSystemTime(new Date(T0.getTime() + 2 * MINUTE));
+    await deliverRecoveryNotice(deps, {
+      agentId: "a",
+      cause: "daemon_restart",
+      lostWaits: { pending: 1, labels: ["web build"] },
+      at: new Date(),
+    });
+    vi.setSystemTime(new Date(T0.getTime() + 4 * MINUTE));
+    await deliverRecoveryNotice(deps, {
+      agentId: "a",
+      cause: "pi_exit",
+      lostWaits: { pending: 1, labels: ["deploy"] },
+      turnInterrupted: true,
+      at: new Date(),
+    });
+    expect(prompts).toEqual([]);
+
+    await settle(6 * MINUTE);
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0]!.prompt;
+    expect(prompt).toContain("Daseo restarted at 2026-12-02 11:52 KST");
+    expect(prompt).toContain("Your turn was running and was cut off");
+    expect(prompt).toContain(
+      '2 background wait(s) you registered with wait_for were stopped and will never wake you: "web build", "deploy"',
+    );
+  });
+
+  test("an agent archived during the cooldown gets nothing and owes nothing", async () => {
+    const { prompts, archived, agentStorage, agentManager } = fakes();
+    const journal = new RestartRecoveryJournal({
+      paseoHome: home(),
+      logger,
+      now: () => new Date(),
+    });
+    expect(journal.claimRecovery("a")).toBe(true);
+    const deps = {
+      journal,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+    };
+    vi.setSystemTime(new Date(T0.getTime() + 3 * MINUTE));
+    await deliverRecoveryNotice(deps, {
+      agentId: "a",
+      cause: "daemon_restart",
+      lostWaits: { pending: 1, labels: ["web build"] },
+      at: new Date(),
+    });
+    archived.add("a");
+    await settle(7 * MINUTE);
+    expect(prompts).toEqual([]);
+    expect(journal.deferredAgentIds()).toEqual([]);
+  });
+
+  test("an agent someone prompted meanwhile gets its lost waits once that turn ends", async () => {
+    const { prompts, agentStorage, agentManager, setLifecycle } = fakes();
+    const journal = new RestartRecoveryJournal({
+      paseoHome: home(),
+      logger,
+      now: () => new Date(),
+    });
+    expect(journal.claimRecovery("a")).toBe(true);
+    const deps = {
+      journal,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+    };
+    vi.setSystemTime(new Date(T0.getTime() + 3 * MINUTE));
+    await deliverRecoveryNotice(deps, {
+      agentId: "a",
+      cause: "daemon_restart",
+      lostWaits: { pending: 1, labels: ["web build"] },
+      at: new Date(),
+    });
+    setLifecycle("running");
+    await settle(7 * MINUTE);
+    expect(prompts).toEqual([]);
+    expect(journal.deferredAgentIds()).toEqual(["a"]);
+
+    setLifecycle("idle");
+    await settle(0);
+    expect(prompts).toHaveLength(1);
+    expect(journal.deferredAgentIds()).toEqual([]);
+  });
+
+  test("an agent someone prompted meanwhile, with no lost waits, owes nothing", async () => {
+    const { prompts, agentStorage, agentManager, setLifecycle } = fakes();
+    const journal = new RestartRecoveryJournal({
+      paseoHome: home(),
+      logger,
+      now: () => new Date(),
+    });
+    expect(journal.claimRecovery("a")).toBe(true);
+    const deps = {
+      journal,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+    };
+    vi.setSystemTime(new Date(T0.getTime() + 3 * MINUTE));
+    await deliverRecoveryNotice(deps, {
+      agentId: "a",
+      cause: "daemon_restart",
+      turnInterrupted: true,
+      at: new Date(),
+    });
+    setLifecycle("running");
+    await settle(7 * MINUTE);
+    setLifecycle("idle");
+    await settle(0);
+    expect(prompts).toEqual([]);
+    expect(journal.deferredAgentIds()).toEqual([]);
   });
 });

@@ -4,6 +4,7 @@ import { join } from "path";
 import { hostname as getHostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { startEventLoopStallWatch } from "./event-loop-stall-watch.js";
 import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
@@ -659,6 +660,7 @@ export class VoiceAssistantWebSocketServer {
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly applicationSocketLease = new ApplicationSocketLease<WebSocketLike>();
   private eventLoopDelayMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
+  private stopEventLoopStallWatch: (() => void) | null = null;
   private unsubscribeSpeechReadiness: (() => void) | null = null;
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private readonly providerUsageService: ProviderUsageService;
@@ -936,6 +938,7 @@ export class VoiceAssistantWebSocketServer {
   private startRuntimeMetricsInterval(): void {
     this.eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 10 });
     this.eventLoopDelayMonitor.enable();
+    this.stopEventLoopStallWatch = startEventLoopStallWatch({ logger: this.logger });
     const runtimeMetricsInterval = setInterval(() => {
       this.flushRuntimeMetrics();
     }, WS_RUNTIME_METRICS_FLUSH_MS);
@@ -1143,6 +1146,8 @@ export class VoiceAssistantWebSocketServer {
     this.flushRuntimeMetrics({ final: true });
     this.eventLoopDelayMonitor?.disable();
     this.eventLoopDelayMonitor = null;
+    this.stopEventLoopStallWatch?.();
+    this.stopEventLoopStallWatch = null;
 
     const uniqueConnections = new Set<SessionConnection>([
       ...this.sessions.values(),

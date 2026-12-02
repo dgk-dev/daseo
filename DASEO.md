@@ -773,7 +773,8 @@ personal variant is the deliberate exception: it uses `sh.paseo.dgk` for paralle
     check what took effect before re-running anything (a wait's command dies mid-run) and to
     answer `[wait noted]` when nothing is left. The same notice goes out after a session reload
     and after a Pi death between turns (delta 38, via `turn_failed.lostBackgroundWaits`). One
-    automatic notice per agent per 10 minutes, so a crash loop cannot become a prompt loop.
+    automatic notice per agent per 10 minutes, so a crash loop cannot become a prompt loop; a
+    notice inside that window is deferred to its end, not dropped (delta 153).
     (2) A finish watcher reports `errored` once per run and keeps watching, so a child that
     recovers later still reports its finish. (3) A new-agent or agent-target schedule run follows
     the agent's wake turns until no wait is pending (at most `BACKGROUND_WAIT_HOLD_MAX_MS`) before
@@ -3772,6 +3773,55 @@ visible-sources agents=<short ids> sources=<n>` line is logged on native when th
        `packages/app/modules/daseo-braille-spinner/`, `packages/app/src/components/ui/loading-spinner.tsx`,
        tests `clock.test.ts`, `frames.test.ts`, `native-contract.test.ts`,
        `subagents/track-presentation.test.ts`, `agent-stream/turn-footer.test.tsx`.
+
+152. **A burst of `.git` writes no longer freezes the daemon; recovery notices outlive the
+     cooldown** — on 2026-12-02 the desktop app killed the production daemon as unresponsive 6
+     times (08:50 to 11:54 KST). Each time the daemon was alive at 100% CPU with a small heap,
+     and a native sample of the 11:53 stall showed the main thread inside one timer callback
+     looping over synchronous `realpath` and `lstat`. The trigger was the HYM push gate renaming
+     about 196,000 `node_modules` files in and out of `~/ws/hym/.git/hym-gate-cache` (moved out of
+     `.git` on the HYM side). The common git-dir observer prunes only `hooks`, `logs` and
+     `objects`, and routed every other event through the realpath-aware path helpers, which
+     resolve both the root and the event path: 22 + 6W realpath calls per event (W = workspaces on
+     the repository), synchronously inside the observer's 10 ms batch timer.
+     - **Fix.** `resolveRealpathAwareRoot` (`utils/path.ts`) resolves a root once; event paths are
+       compared as strings against the root as given and its realpath, which are the two forms an
+       observer reports. Workspace Git builds one batch view per observer batch (the common dir
+       and each workspace's git dir, resolved once), drops every event no routing rule acts on
+       before routing (paths outside `HEAD`, `index`, `config`, `info/exclude`, `config.worktree`,
+       `packed-refs`, `refs/`, `reftable/` and the workspaces' private git dirs), and routes the
+       rest by string prefix. The working-tree filter resolves its watch root, `.git` and ignored
+       directories once per batch the same way. The refreshes triggered for refs, `HEAD`,
+       `index`, config and excludes are unchanged.
+     - **Measured** (5,000 events x 30 linked worktrees on a `/var` → `/private/var` symlinked
+       temp root, one observer batch, the synchronous callback timed): 26,735 ms before; after,
+       53 ms for gate-cache files, 55 ms for 5,000 remote refs, 59 ms for files inside the
+       worktrees' private git dirs. Slicing the batch was not needed. The before CPU profile had
+       `routePrivateGitDirEvent` 14.7 s and `refreshWorkingTreeIgnoresFromRepoMetadataEvents`
+       10.5 s inclusive, almost all in native `realpath` and `lstat`.
+     - **Stall log.** `event-loop-stall-watch.ts`: a 1 s unref'd timer that runs more than 5 s
+       late logs one `event_loop_stall` warning (`stalledMs`, memory) as soon as the loop runs
+       again. The 30 s `ws_runtime_metrics` flush never ran inside a stall, so today's kills left
+       no line in the daemon log. It names no subsystem; the stalled callback is not cheaply known.
+     - **Recovery notices.** 10 of 24 notices on 2026-12-02 hit the 10-minute cooldown and were
+       dropped (`notice_skipped_cooldown`); an agent whose turn or wait the second restart cut
+       sat idle and its parent's finish watcher never fired. Now the notice is deferred: merged
+       with any notice already owed to the agent (lost waits add up, labels deduplicated, turn
+       interrupted if either was, the earlier loss names the time), persisted under
+       `deferredNotices` in `restart-recovery.json` and carried across starts like
+       `recoveredAt`, and delivered by one unref'd timer per agent when its cooldown ends, or in
+       the normal recovery pass of a later start. Still at most one automatic notice per agent
+       per window. At delivery an archived, internal, missing or closed agent is dropped; an agent
+       running a turn someone started meanwhile gets the notice when that turn ends if waits were
+       lost, otherwise it is dropped. Logs: `restart_recovery.notice_deferred`, `notice_sent`,
+       `notice_dropped` with `reason`.
+     - **Key files:** `packages/server/src/utils/path.ts`,
+       `packages/server/src/server/workspace-git-service.ts`,
+       `packages/server/src/server/event-loop-stall-watch.ts`,
+       `packages/server/src/server/websocket-server.ts`,
+       `packages/server/src/server/agent/{restart-recovery,restart-recovery-runner}.ts`; tests
+       `utils/path.test.ts`, `workspace-git-service.observation.test.ts`,
+       `event-loop-stall-watch.test.ts`, `agent/restart-recovery.test.ts`.
 
 ## Local reliability contracts
 

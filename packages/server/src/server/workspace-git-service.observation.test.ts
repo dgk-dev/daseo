@@ -2,6 +2,7 @@ import path from "node:path";
 import type pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
+import { startRealpathResolutionMetrics, stopRealpathResolutionMetrics } from "../utils/path.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { FileObserver } from "./file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
@@ -1001,6 +1002,53 @@ describe("WorkspaceGitService checkout observation", () => {
 
     first.unsubscribe();
     second.unsubscribe();
+    service.dispose();
+  });
+
+  test("a burst of .git writes no rule watches costs no filesystem call per event", async () => {
+    const watcher = createWatcherHarness();
+    const worktrees = Array.from({ length: 30 }, (_, index) =>
+      path.resolve(`/tmp/paseo-observation-burst-${index}`),
+    );
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => createLinkedCheckoutFacts(cwd));
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: path.basename(cwd) }),
+    );
+    const service = createService(watcher, { getCheckoutSnapshotFacts, getCheckoutStatus });
+    const subscriptions = worktrees.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    await vi.waitFor(() => {
+      expect(service.getMetrics()).toMatchObject({
+        repositoryWorkspaceLinkCount: 30,
+        workspaceObservationSetupInFlightCount: 0,
+        workspaceRefreshInFlightCount: 0,
+      });
+    });
+    getCheckoutStatus.mockClear();
+    const owner = worktrees[7] as string;
+    const burst = Array.from({ length: 5_000 }, (_, index) => ({
+      path: path.join(GIT_DIR, "hym-gate-cache", "install", `file-${index}.js`),
+      type: index % 2 === 0 ? ("create" as const) : ("delete" as const),
+    }));
+
+    startRealpathResolutionMetrics();
+    watcher.records
+      .find((record) => record.directory === GIT_DIR)
+      ?.callback(null, [
+        ...burst,
+        {
+          path: path.join(createLinkedCheckoutFacts(owner).absoluteGitDir, "index"),
+          type: "update",
+        },
+      ]);
+    // The common dir and each workspace's git dir, once per batch.
+    expect(stopRealpathResolutionMetrics()).toBe(1 + worktrees.length);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => {
+      expect(getCalledCwds(getCheckoutStatus)).toEqual([owner]);
+    });
+
+    for (const subscription of subscriptions) subscription.unsubscribe();
     service.dispose();
   });
 

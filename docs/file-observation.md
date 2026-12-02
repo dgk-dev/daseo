@@ -18,4 +18,6 @@ Git owns Git-ignore evaluation. The observer accepts absolute excluded roots and
 
 Workspace Git verifies each repository metadata subscription with a one-shot canary inside the Git directory. If the event does not round-trip through the subscription callback, treat the watcher as unavailable and enter degraded polling. Refresh working-tree Git-ignore exclusions from ignore-file events and watcher recovery, never from a healthy-watcher timer.
 
+Observer callbacks run on the daemon's event loop, so they must cost no filesystem call per event. Resolve each root (the common git dir, each workspace's git dir, ignored directories) once per batch with `resolveRealpathAwareRoot` and compare event paths as strings, then drop events no routing rule acts on before routing. Per-event realpath calls blocked the loop for 27 seconds on a 5,000-event `.git` burst with 30 workspaces, and the desktop app killed the daemon as unresponsive (DASEO.md delta 153).
+
 The real-filesystem contracts and daemon auto-archive lifecycle run in the normal server test suite. Use the scripts only for manual performance and soak work: `npm run measure:file-observer --workspace=@getpaseo/server` measures burst and sustained-create behavior, and `npm run repro:file-observer-teardown --workspace=@getpaseo/server` runs the teardown soak.
