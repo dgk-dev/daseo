@@ -17,6 +17,14 @@ import type { ObserverPaths } from "./paths.js";
 import { toError } from "./paths.js";
 
 const EVENT_BATCH_DELAY_MS = 10;
+/**
+ * Most events one callback receives. Deleting a 190,000-entry tree queues that
+ * many events at once; consumers spend a few microseconds per event, so one
+ * callback for all of them held the daemon's event loop for about half a
+ * second. Larger bursts go out in chunks with a turn of the loop between them
+ * (DASEO.md delta 154).
+ */
+const MAX_EVENTS_PER_DELIVERY = 5_000;
 
 export interface ManagedObservation {
   start(): Promise<void>;
@@ -41,6 +49,7 @@ class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
   readonly metrics: ObserverMetrics;
   private ignoredRoots: string[];
+  private isUnderIgnoredRoot: (path: string) => boolean;
   private status: "open" | "failed" | "closed" = "open";
   private readonly backend: ObservationBackend;
   private readonly pendingEvents = new Map<string, FileChange>();
@@ -61,6 +70,7 @@ class Observation implements ManagedObservation, ObservationHost {
     this.root = input.root;
     this.metrics = input.metrics;
     this.ignoredRoots = input.paths.normalizeIgnoredRoots(input.root, input.options.ignore ?? []);
+    this.isUnderIgnoredRoot = input.paths.coveredBy(this.ignoredRoots);
     this.backend = input.createBackend(this);
   }
 
@@ -89,6 +99,7 @@ class Observation implements ManagedObservation, ObservationHost {
     const next = this.input.paths.normalizeIgnoredRoots(this.root, paths);
     if (samePaths(this.ignoredRoots, next)) return;
     this.ignoredRoots = next;
+    this.isUnderIgnoredRoot = this.input.paths.coveredBy(next);
     for (const path of this.pendingEvents.keys()) {
       if (this.isIgnored(path)) this.pendingEvents.delete(path);
     }
@@ -120,7 +131,9 @@ class Observation implements ManagedObservation, ObservationHost {
   }
 
   isIgnored(path: string): boolean {
-    return this.ignoredRoots.some((root) => this.input.paths.isInside(root, path));
+    // Runs for every native event and scanned entry; a working tree can carry
+    // hundreds of ignored roots (DASEO.md delta 154).
+    return this.isUnderIgnoredRoot(path);
   }
 
   isPathInside(root: string, path: string): boolean {
@@ -132,13 +145,22 @@ class Observation implements ManagedObservation, ObservationHost {
     const previous = this.pendingEvents.get(path);
     this.pendingEvents.set(path, mergeChange(previous, { path, type }));
     if (this.flushTimer) return;
+    this.scheduleFlush(EVENT_BATCH_DELAY_MS);
+  }
+
+  private scheduleFlush(delayMs: number): void {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       if (!this.isActive() || this.pendingEvents.size === 0) return;
-      const events = [...this.pendingEvents.values()];
-      this.pendingEvents.clear();
+      const events: FileChange[] = [];
+      for (const [path, event] of this.pendingEvents) {
+        if (events.length === MAX_EVENTS_PER_DELIVERY) break;
+        events.push(event);
+        this.pendingEvents.delete(path);
+      }
+      if (this.pendingEvents.size > 0) this.scheduleFlush(0);
       this.input.callback(null, events);
-    }, EVENT_BATCH_DELAY_MS);
+    }, delayMs);
   }
 
   fail(error: Error): void {

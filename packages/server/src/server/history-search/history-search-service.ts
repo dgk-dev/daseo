@@ -12,12 +12,8 @@ import {
   type AgentHistorySearchCandidate,
 } from "../agent-history-search.js";
 import type { HistoryAiRanker } from "./history-ai-ranker.js";
-import {
-  buildContentSnippet,
-  buildMessageSnippet,
-  rankSessionsByContent,
-} from "./history-content-ranking.js";
 import { HistoryIndexStore } from "./history-index-store.js";
+import { HistoryQueryClient } from "./history-query-client.js";
 import { HistoryIndexer, type IndexableAgent } from "./history-indexer.js";
 import { fuseRankings, fusedScoreToSearchScore } from "./rank-fusion.js";
 import { HISTORY_EMBEDDING_MODEL } from "./semantic/embedding-model.js";
@@ -87,6 +83,7 @@ export class HistorySearchService {
 
   private constructor(
     private readonly store: HistoryIndexStore,
+    private readonly queries: HistoryQueryClient,
     private readonly indexer: HistoryIndexer,
     private readonly semantic: HistorySemanticIndex | null,
     private readonly aiRanker: HistoryAiRanker | null,
@@ -98,9 +95,12 @@ export class HistorySearchService {
   /** Opens the index. Rejects when this runtime cannot host it (no node:sqlite). */
   static async create(options: HistorySearchServiceOptions): Promise<HistorySearchService> {
     const logger = options.logger.child({ module: "history-search" });
-    const store = await HistoryIndexStore.open(
-      options.indexPath ?? path.join(options.paseoHome, "search", "history-index.sqlite"),
-    );
+    const indexPath =
+      options.indexPath ?? path.join(options.paseoHome, "search", "history-index.sqlite");
+    const store = await HistoryIndexStore.open(indexPath);
+    // Searches read the index on a worker thread; this connection only writes
+    // and serves the indexer (DASEO.md delta 154).
+    const queries = new HistoryQueryClient({ indexPath, logger });
     const semantic = options.semanticEnabled
       ? new HistorySemanticIndex({
           store,
@@ -121,6 +121,7 @@ export class HistorySearchService {
     });
     return new HistorySearchService(
       store,
+      queries,
       indexer,
       semantic,
       options.aiRanker,
@@ -207,8 +208,11 @@ export class HistorySearchService {
     const candidateIds = new Set(byId.keys());
 
     const title = rankAgentHistoryCandidates(query, candidates, input.compareTies);
-    const content = rankSessionsByContent({ store: this.store, tokens, candidateIds });
-    const semantic = (await this.rankSemanticWithinBudget(query, candidateIds)) ?? [];
+    const [content, semanticRanking] = await Promise.all([
+      this.queries.rankContent({ tokens, candidateIds }),
+      this.rankSemanticWithinBudget(query, candidateIds),
+    ]);
+    const semantic = semanticRanking ?? [];
     const semanticById = new Map<string, SemanticMatch>(
       semantic.map((match) => [match.agentId, match]),
     );
@@ -228,6 +232,17 @@ export class HistorySearchService {
         return input.compareTies(left.candidate, right.candidate);
       });
 
+    const described = ordered.slice(0, Math.max(0, input.describeLimit));
+    const snippets = await this.queries.describe({
+      tokens,
+      idfByToken: content.idfByToken,
+      rows: described.map(({ rank }) => ({
+        agentId: rank.id,
+        contentMatched: rank.sources.includes("content"),
+        semanticMessageId: semanticById.get(rank.id)?.messageId ?? null,
+      })),
+    });
+
     return ordered.map(({ rank, candidate }, index) => {
       const result: HistorySearchResult<T> = {
         candidate,
@@ -237,13 +252,7 @@ export class HistorySearchService {
       };
       if (index >= input.describeLimit) return result;
       result.searchMatches = describeAgentHistoryMatches(query, candidate);
-      const snippet = this.describe({
-        agentId: rank.id,
-        tokens,
-        idfByToken: content.idfByToken,
-        contentMatched: rank.sources.includes("content"),
-        semantic: semanticById.get(rank.id) ?? null,
-      });
+      const snippet = snippets[index];
       if (snippet) result.searchSnippet = snippet;
       return result;
     });
@@ -278,29 +287,6 @@ export class HistorySearchService {
     }
   }
 
-  private describe(input: {
-    agentId: string;
-    tokens: readonly string[];
-    idfByToken: ReadonlyMap<string, number>;
-    contentMatched: boolean;
-    semantic: SemanticMatch | null;
-  }): AgentSearchSnippet | null {
-    if (input.contentMatched) {
-      const snippet = buildContentSnippet({
-        store: this.store,
-        agentId: input.agentId,
-        tokens: input.tokens,
-        idfByToken: input.idfByToken,
-      });
-      if (snippet) return snippet;
-    }
-    if (input.semantic) {
-      const message = this.store.getMessage(input.semantic.messageId);
-      if (message && message.agentId === input.agentId) return buildMessageSnippet(message);
-    }
-    return null;
-  }
-
   /** Re-orders `candidates` (best first) with the AI ranker, within the timeout. */
   async aiRank(input: {
     query: string;
@@ -312,16 +298,15 @@ export class HistorySearchService {
     if (input.candidates.length < 2) {
       return { ok: true, agentIds: input.candidates.map((candidate) => candidate.agentId) };
     }
-    const tokens = tokenizeQuery(input.query);
-    const candidateIds = new Set(input.candidates.map((candidate) => candidate.agentId));
-    const { idfByToken } = rankSessionsByContent({ store: this.store, tokens, candidateIds });
-    const cards = input.candidates.map((candidate) => ({
+    const contents = await this.queries.aiCards({
+      tokens: tokenizeQuery(input.query),
+      candidateIds: input.candidates.map((candidate) => candidate.agentId),
+    });
+    const cards = input.candidates.map((candidate, index) => ({
       ...candidate,
-      firstUserMessage: this.store.getFirstMessage(candidate.agentId, "user")?.text ?? null,
-      lastAnswer: this.store.getLastMessage(candidate.agentId, "assistant")?.text ?? null,
-      snippet:
-        buildContentSnippet({ store: this.store, agentId: candidate.agentId, tokens, idfByToken })
-          ?.text ?? null,
+      firstUserMessage: contents[index]?.firstUserMessage ?? null,
+      lastAnswer: contents[index]?.lastAnswer ?? null,
+      snippet: contents[index]?.snippet ?? null,
     }));
 
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -360,6 +345,7 @@ export class HistorySearchService {
     await this.startRun;
     await this.indexer.idle();
     await this.semantic?.idle();
+    await this.queries.stop();
     this.store.close();
   }
 }

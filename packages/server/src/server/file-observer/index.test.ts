@@ -277,6 +277,54 @@ test("unsubscribe cancels reconciliation queued by a write burst", async () => {
   expect(callback).toHaveBeenCalledTimes(callsAtClose);
 }, 20_000);
 
+test("reports every file of a removed tree in bounded batches and keeps observing its path", async () => {
+  const root = await createRoot();
+  const tree = join(root, "cache", "install");
+  const files: string[] = [];
+  for (let pkg = 0; pkg < 250; pkg += 1) {
+    for (let dir = 0; dir < 4; dir += 1) {
+      const directory = join(tree, `pkg-${pkg}`, `d${dir}`);
+      await mkdir(directory, { recursive: true });
+      for (let file = 0; file < 6; file += 1) files.push(join(directory, `f${file}.js`));
+    }
+  }
+  await Promise.all(files.map((file) => writeFile(file, "x")));
+  const keep = join(root, "keep.txt");
+  await writeFile(keep, "x");
+  const observer = createObserver();
+  const deleted = new Set<string>();
+  const created = new Set<string>();
+  const batchSizes: number[] = [];
+  const subscription = await observer.subscribe(root, (error, batch) => {
+    expect(error).toBeNull();
+    batchSizes.push(batch.length);
+    for (const event of batch) {
+      if (event.type === "delete") deleted.add(event.path);
+      if (event.type === "create") created.add(event.path);
+    }
+  });
+  const trackedWithTree = observer.getDiagnostics().nativeTrackedFileCount;
+
+  await rm(tree, { recursive: true, force: true });
+  await expect
+    .poll(() => files.filter((file) => !deleted.has(file)).length, { timeout: 20_000 })
+    .toBe(0);
+  // Delivery is chunked: one callback never carries the whole 6,000-file tree.
+  expect(Math.max(...batchSizes)).toBeLessThanOrEqual(5_000);
+  // The macOS/Windows backend keeps an inventory, and only the untouched file
+  // stays in it; the Linux backend tracks no files.
+  const expectedTracked = process.platform === "linux" ? 0 : 1;
+  expect(trackedWithTree).toBe(process.platform === "linux" ? 0 : files.length + 1);
+  await expect.poll(() => observer.getDiagnostics().nativeTrackedFileCount).toBe(expectedTracked);
+  expect(deleted.has(keep)).toBe(false);
+
+  const recreated = join(tree, "pkg-0", "d0", "again.js");
+  await mkdir(join(tree, "pkg-0", "d0"), { recursive: true });
+  await writeFile(recreated, "x");
+  await expect.poll(() => created.has(recreated), { timeout: 10_000 }).toBe(true);
+  await subscription.unsubscribe();
+});
+
 test("aggregate diagnostics return to their lifecycle baseline", async () => {
   const root = await createRoot();
   const observer = createObserver();

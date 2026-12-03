@@ -3823,6 +3823,45 @@ visible-sources agents=<short ids> sources=<n>` line is logged on native when th
        `utils/path.test.ts`, `workspace-git-service.observation.test.ts`,
        `event-loop-stall-watch.test.ts`, `agent/restart-recovery.test.ts`.
 
+153. **A History search and a large deletion under a watched root no longer stall the daemon**
+     (delta 154) — after delta 153 two `event_loop_stall` lines remained on 0.5.165. 2026-12-02
+     15:47: 9,043 ms while the Mac app's `fetch_agent_history_request` took 11,454 ms; a native
+     sample had the main thread inside `node::sqlite::StatementSync::All` (pread-bound, the Mac
+     was swapping). 2026-12-03 09:31: 16,231 ms after `rm -rf` of the HYM push gate's
+     `.git/hym-gate-cache/install` (about 190,000 entries), with every main-thread sample in JS
+     after a `readdir` resolved. 12 s of either kills the daemon (delta 126). - **History search.** `node:sqlite` is synchronous, and a query's keyword ranking and its 200
+     snippets ran on the daemon's own connection: a 1–2 character token is a LIKE scan of all
+     message text, so a cold or swapped page cache turned one search into seconds on the loop.
+     Making the statements cheaper cannot bound cold I/O, so the reads moved to a worker
+     thread (`history-search/history-query-worker.ts`, client `history-query-client.ts`) with
+     its own read-only connection (`HistoryIndexStore.openReader`; WAL gives it committed
+     state while the daemon's connection keeps every write). The worker ranks content,
+     builds the snippets for the described rows, and builds the AI re-rank cards. It starts
+     on the first query, ends after 5 idle minutes, and is restarted after a crash. Results
+     are the same statements on the same file; the query worker's output is tested equal to
+     the daemon's connection. - **Subtree removal.** `native-recursive.ts` removed a deleted directory by scanning the
+     whole inventory for paths under it, once per removed directory: thousands of package
+     directories x 160,000 files. It now walks the directory index (each tracked entry is
+     listed in its parent's entry; an unknown directory is scanned from its topmost untracked
+     ancestor and a re-scanned subtree is re-linked, so the walk reaches everything).
+     `paths.collapse` (sort, then `slice().some()` per path) and the change-scope coverage
+     check were O(n²) in scopes; both walk a path's ancestors against a set now
+     (`paths.coveredBy`), as does the observation's per-event ignore check. One callback
+     receives at most 5,000 events; a larger burst goes out in chunks with a turn of the loop
+     between them, and close and ignore updates still stop delivery. - **Measured** (longest event-loop block, 10 ms ticker). History search on a copy of the live
+     index (1,725 sessions, 53,390 messages), cold page cache: 1,048 ms → 6 ms; same rows, search
+     time unchanged (about 1.1 s cold, 0.1–0.3 s warm). On a synthetic index of the same size:
+     471 ms cold and 78–118 ms warm → 1–2 ms. Deleting a 190,000-entry tree under a watched root
+     (`npm run measure:file-observer-subtree-delete`): 50,398 ms → 25 ms; through Workspace Git
+     on a real repository's `.git`: 61,537 ms → 171 ms, and before the fix 107,741 files were
+     still tracked 45 s later (after: the 8 git files that remain). Moving the same tree out in
+     one rename: 53 ms. - **Key files:** `packages/server/src/server/history-search/{history-query-client,
+history-query-worker,history-query-protocol,history-search-service,history-index-store}.ts`,
+     `packages/server/src/server/file-observer/internal/{native-recursive,paths,observation}.ts`,
+     scripts `measure-history-search-loop.ts`, `measure-file-observer-subtree-delete.ts`; tests
+     `history-query-client.test.ts`, `file-observer/index.test.ts`,
+     `file-observer/internal/{paths,observation}.test.ts`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including

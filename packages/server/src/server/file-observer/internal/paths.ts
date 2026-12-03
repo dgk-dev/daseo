@@ -1,13 +1,17 @@
-import { resolve, sep } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 
 export interface ObserverPaths {
   isInside(root: string, path: string): boolean;
   normalizeIgnoredRoots(root: string, paths: string[]): string[];
   collapse(paths: string[]): string[];
+  /** Tests whether a path is one of `roots` or inside one, in O(path depth) per call. */
+  coveredBy(roots: Iterable<string>): (path: string) => boolean;
   isExpectedWatchDisappearance(error: unknown): boolean;
 }
 
 export function createObserverPaths(platform: NodeJS.Platform): ObserverPaths {
+  const { dirname, sep } = platform === "win32" ? win32 : posix;
+
   function comparable(path: string): string {
     return platform === "win32" ? path.toLowerCase() : path;
   }
@@ -18,15 +22,41 @@ export function createObserverPaths(platform: NodeJS.Platform): ObserverPaths {
     return comparedPath === comparedRoot || comparedPath.startsWith(`${comparedRoot}${sep}`);
   }
 
+  // Walks the path's ancestors against a set instead of testing every root, so
+  // a burst of thousands of scopes (a deleted node_modules-sized tree) costs
+  // O(scopes x depth), not O(scopes^2) (DASEO.md delta 154). Observer paths are
+  // already normalized (resolve/join), which makes dirname equivalent to isInside.
+  function hasAncestorIn(keys: ReadonlySet<string>, path: string): boolean {
+    let current = comparable(path);
+    for (;;) {
+      if (keys.has(current)) return true;
+      const parent = dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+  }
+
+  function coveredBy(roots: Iterable<string>): (path: string) => boolean {
+    const keys = new Set<string>();
+    for (const root of roots) keys.add(comparable(root));
+    return (path) => keys.size > 0 && hasAncestorIn(keys, path);
+  }
+
   function collapse(paths: string[]): string[] {
-    return [...new Set(paths)]
-      .sort((left, right) => left.length - right.length)
-      .filter((path, index, all) => !all.slice(0, index).some((parent) => isInside(parent, path)));
+    const kept: string[] = [];
+    const keys = new Set<string>();
+    for (const path of [...new Set(paths)].sort((left, right) => left.length - right.length)) {
+      if (hasAncestorIn(keys, path)) continue;
+      kept.push(path);
+      keys.add(comparable(path));
+    }
+    return kept;
   }
 
   return {
     isInside,
     collapse,
+    coveredBy,
     normalizeIgnoredRoots(root, paths) {
       const inside = paths
         .map((path) => resolve(path))

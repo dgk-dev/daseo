@@ -19,6 +19,13 @@ interface DirectoryEntry {
   files: Set<string>;
 }
 
+/**
+ * Invariant: every tracked directory except the root is listed in its parent's
+ * entry, and every tracked file in its directory's entry. Subtree removal walks
+ * this index, so it costs the size of the removed subtree instead of a pass over
+ * the whole inventory per removed directory (DASEO.md delta 154: deleting a
+ * 190,000-entry tree under a watched root blocked the daemon for 16-39 s).
+ */
 interface Inventory {
   directories: Set<string>;
   entries: Map<string, DirectoryEntry>;
@@ -253,7 +260,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     generation: number,
   ): Promise<void> {
     const forcedLocalScopes = new Set(localScopes);
-    const forcedRecursiveScopes = this.paths.collapse(recursiveScopes);
+    const coveredByRecursiveScope = this.paths.coveredBy(recursiveScopes);
     for (const directory of new Set(localScopes)) {
       await this.reconcileDirectory(directory, generation);
       if (!this.canCommit(generation)) return;
@@ -263,9 +270,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       if (!this.canCommit(generation)) return;
     }
     for (const directory of this.paths.collapse(changeScopes)) {
-      const alreadyCovered =
-        forcedLocalScopes.has(directory) ||
-        forcedRecursiveScopes.some((scope) => this.host.isPathInside(scope, directory));
+      const alreadyCovered = forcedLocalScopes.has(directory) || coveredByRecursiveScope(directory);
       if (alreadyCovered) continue;
       await this.reconcileDirectory(directory, generation);
       if (!this.canCommit(generation)) return;
@@ -322,14 +327,27 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private async reconcileUnknownSubtree(directory: string, generation: number): Promise<void> {
-    const inventory = await this.scanTree(directory);
+    // Scan from the topmost untracked ancestor so the new subtree hangs off a
+    // tracked directory's entry (see the Inventory invariant).
+    const top = this.topUntrackedAncestor(directory);
+    const inventory = await this.scanTree(top);
     if (!this.canCommit(generation)) return;
-    if (!inventory.directories.has(directory)) {
-      this.removeSubtree(directory, true);
+    if (!inventory.directories.has(top)) {
+      this.removeSubtree(top, true);
       return;
     }
-    this.entries.get(dirname(directory))?.directories.add(directory);
+    this.entries.get(dirname(top))?.directories.add(top);
     this.mergeInventory(inventory, true);
+  }
+
+  private topUntrackedAncestor(directory: string): string {
+    let top = directory;
+    for (;;) {
+      const parent = dirname(top);
+      if (parent === top || top === this.host.root || this.directories.has(parent)) return top;
+      if (!this.host.isPathInside(this.host.root, parent)) return top;
+      top = parent;
+    }
   }
 
   private async readDirectory(directory: string): Promise<DirectoryEntry | null> {
@@ -355,12 +373,12 @@ class NativeRecursiveBackend implements ObservationBackend {
     if (!this.directories.has(directory) || this.host.isIgnored(directory)) return;
     const inventory = await this.scanTree(directory);
     if (!this.canCommit(generation)) return;
-    const previousFiles = new Set(
-      [...this.files].filter((path) => this.host.isPathInside(directory, path)),
-    );
+    const previousFiles = this.removeSubtree(directory, false);
     this.queueDiff(inventory.files, previousFiles);
-    this.removeSubtree(directory, false);
     this.mergeInventory(inventory, false);
+    if (inventory.directories.has(directory)) {
+      this.entries.get(dirname(directory))?.directories.add(directory);
+    }
   }
 
   private queueDiff(nextFiles: Set<string>, previousFiles: Set<string>): void {
@@ -389,20 +407,30 @@ class NativeRecursiveBackend implements ObservationBackend {
     this.assertWithinLimit(this.files.size + this.directories.size);
   }
 
-  private removeSubtree(root: string, emitDeletes: boolean): void {
-    for (const path of this.files) {
-      if (!this.host.isPathInside(root, path)) continue;
-      this.files.delete(path);
+  /** Untracks `root` and everything under it; returns the files it untracked. */
+  private removeSubtree(root: string, emitDeletes: boolean): Set<string> {
+    const removedFiles = new Set<string>();
+    const untrackFile = (path: string): void => {
+      if (!this.files.delete(path)) return;
+      removedFiles.add(path);
       if (emitDeletes) this.host.queueEvent("delete", path);
-    }
-    for (const directory of this.directories) {
-      if (!this.host.isPathInside(root, directory)) continue;
+    };
+    untrackFile(root);
+    const pending = [root];
+    while (pending.length > 0) {
+      const directory = pending.pop();
+      if (directory === undefined) continue;
+      const entry = this.entries.get(directory);
       this.directories.delete(directory);
       this.entries.delete(directory);
+      if (!entry) continue;
+      for (const path of entry.files) untrackFile(path);
+      for (const path of entry.directories) pending.push(path);
     }
     const parent = this.entries.get(dirname(root));
     parent?.directories.delete(root);
     parent?.files.delete(root);
+    return removedFiles;
   }
 
   private requestAudit(scope: string, recursive = false): void {

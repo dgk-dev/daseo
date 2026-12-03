@@ -34,7 +34,7 @@ interface SqliteDatabase {
   close(): void;
 }
 interface NodeSqliteModule {
-  DatabaseSync: new (location: string) => SqliteDatabase;
+  DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => SqliteDatabase;
 }
 type SqliteValue = string | number | bigint | null | Uint8Array;
 
@@ -174,7 +174,13 @@ export class HistoryIndexUnavailableError extends Error {
 }
 
 export class HistoryIndexStore {
-  private constructor(private readonly db: SqliteDatabase) {}
+  // A plain field, not a parameter property: the query worker loads this file
+  // with Node's strip-only TypeScript support in development and tests.
+  private readonly db: SqliteDatabase;
+
+  private constructor(db: SqliteDatabase) {
+    this.db = db;
+  }
 
   /**
    * Opens the index, recreating it when the file is missing, unreadable, or
@@ -211,6 +217,27 @@ export class HistoryIndexStore {
     } catch (error) {
       throw new HistoryIndexUnavailableError(error);
     }
+  }
+
+  /**
+   * A second, read-only connection to an index another connection owns, for
+   * the query worker (history-query-worker.ts). WAL lets it read committed
+   * state while the owner writes. Never creates, resets, or migrates the file.
+   */
+  static async openReader(filePath: string): Promise<HistoryIndexStore> {
+    const sqliteSpecifier: string = "node:sqlite";
+    const sqlite = (await import(sqliteSpecifier)) as unknown as NodeSqliteModule;
+    const db = new sqlite.DatabaseSync(filePath, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
+      if (row?.value !== SCHEMA_VERSION) {
+        throw new Error(`History index ${filePath} has schema ${String(row?.value)}`);
+      }
+    } catch (error) {
+      db.close();
+      throw new HistoryIndexUnavailableError(error);
+    }
+    return new HistoryIndexStore(db);
   }
 
   private static tryOpenExisting(
