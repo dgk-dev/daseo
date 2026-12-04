@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { SkillSelection } from "./operations.js";
+import { currentSkillName } from "./renamed-skills.js";
 
 export interface SkillSelectionStore {
   get(): Promise<SkillSelection>;
@@ -45,7 +46,13 @@ export function coerceSkillNames(value: unknown): string[] {
 export function coerceSkillSelection(value: unknown): SkillSelection {
   if (!isRecord(value)) return DEFAULT_SKILL_SELECTION;
   if (value.mode === "all") return { mode: "all" };
-  if (value.mode === "custom") return { mode: "custom", skills: coerceSkillNames(value.skills) };
+  if (value.mode === "custom") {
+    // A selection saved before the rename names the old skills; read it as the new ones.
+    return {
+      mode: "custom",
+      skills: coerceSkillNames(coerceSkillNames(value.skills).map(currentSkillName)),
+    };
+  }
   return DEFAULT_SKILL_SELECTION;
 }
 

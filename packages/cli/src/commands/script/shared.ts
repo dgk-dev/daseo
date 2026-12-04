@@ -30,7 +30,7 @@ export async function connectWorkspaceScriptClient(host?: string): Promise<Daemo
     throw {
       code: "DAEMON_NOT_RUNNING",
       message: `Cannot connect to daemon at ${daemonHost}: ${message}`,
-      details: "Start the daemon with: paseo daemon start",
+      details: "Start the daemon with: daseo daemon start",
     } satisfies CommandError;
   }
 }

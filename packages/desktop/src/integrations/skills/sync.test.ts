@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { removeSkill, syncSkills } from "./sync";
+import { removeSkill, retireManagedSkillDir, syncSkills } from "./sync";
 
 interface Sandbox {
   root: string;
@@ -370,5 +370,67 @@ describe("removeSkill", () => {
         codexDir: sandbox.codexDir,
       }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("retireManagedSkillDir", () => {
+  let sandbox: Sandbox;
+
+  beforeEach(async () => {
+    sandbox = await makeSandbox();
+  });
+
+  afterEach(async () => {
+    await fs.rm(sandbox.root, { recursive: true, force: true });
+  });
+
+  async function installOldSkill(): Promise<string> {
+    await writeBundleSkill(sandbox.sourceDir, "paseo", {
+      "SKILL.md": "old",
+      "references/notes.md": "notes",
+    });
+    await syncSkills({
+      sourceDir: sandbox.sourceDir,
+      agentsDir: sandbox.agentsDir,
+      claudeDir: sandbox.claudeDir,
+      codexDir: sandbox.codexDir,
+      skillNames: ["paseo"],
+    });
+    return path.join(sandbox.agentsDir, "paseo");
+  }
+
+  it("removes a directory this sync installed", async () => {
+    const skillDir = await installOldSkill();
+
+    await expect(retireManagedSkillDir(skillDir)).resolves.toBe(true);
+
+    await expect(fs.access(skillDir)).rejects.toThrow();
+  });
+
+  it("leaves a same-named directory without the manifest untouched", async () => {
+    const skillDir = path.join(sandbox.agentsDir, "paseo");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "user's own skill");
+
+    await expect(retireManagedSkillDir(skillDir)).resolves.toBe(false);
+
+    expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf-8")).toBe("user's own skill");
+  });
+
+  it("keeps edited and added files while removing the managed ones", async () => {
+    const skillDir = await installOldSkill();
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "edited by the user");
+    await fs.writeFile(path.join(skillDir, "mine.md"), "added by the user");
+
+    await expect(retireManagedSkillDir(skillDir)).resolves.toBe(true);
+
+    expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf-8")).toBe("edited by the user");
+    expect(await fs.readFile(path.join(skillDir, "mine.md"), "utf-8")).toBe("added by the user");
+    await expect(fs.access(path.join(skillDir, "references"))).rejects.toThrow();
+    await expect(fs.access(path.join(skillDir, ".paseo-managed-files.json"))).rejects.toThrow();
+  });
+
+  it("does nothing when the directory is missing", async () => {
+    await expect(retireManagedSkillDir(path.join(sandbox.agentsDir, "paseo"))).resolves.toBe(false);
   });
 });

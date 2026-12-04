@@ -3,6 +3,7 @@
   "version": "0.5.166",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "bin": {
+    "daseo": "bin/daseo",
     "paseo": "bin/paseo"
   },
   "files": [

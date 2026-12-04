@@ -51,11 +51,11 @@ test("bundled manual-only skills survive two real installation syncs", async () 
     agentsDir: path.join(home, "agents"),
     claudeDir: path.join(home, "claude"),
     codexDir: path.join(home, "codex"),
-    skillNames: ["paseo-advisor", "paseo-committee", "paseo-handoff"],
+    skillNames: ["daseo-advisor", "daseo-committee", "daseo-handoff"],
   };
   try {
     await syncSkills(options);
-    const installed = path.join(options.agentsDir, "paseo-advisor", "SKILL.md");
+    const installed = path.join(options.agentsDir, "daseo-advisor", "SKILL.md");
     await writeFile(
       installed,
       (await readFile(installed, "utf8")).replace(

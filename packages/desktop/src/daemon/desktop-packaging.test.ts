@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  symlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -23,12 +24,14 @@ function writeExecutable(filePath: string, contents: string): void {
 function createFakeMacBundle(options: { includeHelper: boolean }): {
   root: string;
   shimPath: string;
+  aliasPath: string;
 } {
   const root = mkdtempSync(join(tmpdir(), "paseo-cli-shim-test-"));
   const appPath = join(root, "Paseo.app");
   const contentsPath = join(appPath, "Contents");
   const resourcesPath = join(contentsPath, "Resources");
-  const shimPath = join(resourcesPath, "bin", "paseo");
+  const shimPath = join(resourcesPath, "bin", "daseo");
+  const aliasPath = join(resourcesPath, "bin", "paseo");
   const mainPath = join(contentsPath, "MacOS", "Paseo");
   const helperPath = join(
     contentsPath,
@@ -41,8 +44,10 @@ function createFakeMacBundle(options: { includeHelper: boolean }): {
 
   mkdirSync(dirname(shimPath), { recursive: true });
   mkdirSync(dirname(mainPath), { recursive: true });
-  copyFileSync(join(packageRoot, "bin", "paseo"), shimPath);
+  copyFileSync(join(packageRoot, "bin", "daseo"), shimPath);
   chmodSync(shimPath, 0o755);
+  copyFileSync(join(packageRoot, "bin", "paseo"), aliasPath);
+  chmodSync(aliasPath, 0o755);
 
   writeExecutable(mainPath, "#!/bin/sh\necho main-executable\n");
 
@@ -59,7 +64,7 @@ function createFakeMacBundle(options: { includeHelper: boolean }): {
     );
   }
 
-  return { root, shimPath };
+  return { root, shimPath, aliasPath };
 }
 
 describe("desktop packaging", () => {
@@ -143,6 +148,26 @@ describe("desktop packaging", () => {
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
       expect(result.stdout).toContain("--version");
       expect(result.stdout).not.toContain("main-executable");
+    } finally {
+      rmSync(bundle.root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the bundled CLI through the `paseo` alias reached by a PATH link", () => {
+    if (process.platform === "win32") return;
+
+    const bundle = createFakeMacBundle({ includeHelper: true });
+    try {
+      const pathLink = join(bundle.root, "local-bin", "paseo");
+      mkdirSync(dirname(pathLink), { recursive: true });
+      symlinkSync(bundle.aliasPath, pathLink);
+
+      const result = spawnSync(pathLink, ["--version"], { encoding: "utf8" });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toMatch(/helper env=1\/production cli=\S*\/Resources\/bin\/daseo\n/);
+      expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
+      expect(result.stdout).toContain("--version");
     } finally {
       rmSync(bundle.root, { recursive: true, force: true });
     }

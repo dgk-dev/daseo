@@ -54,6 +54,22 @@ describe("desktop startup", () => {
     expect(calls).toEqual(["cli", "env", "gui", "skills"]);
   });
 
+  it("adds missing CLI command links after GUI startup", async () => {
+    const calls: string[] = [];
+    await runDesktopStartup({
+      hasPendingGuiLaunchRequest: false,
+      runCliPassthroughIfRequested: vi.fn(async () => false),
+      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      bootstrapGui: vi.fn(async () => {
+        calls.push("gui");
+      }),
+      autoUpdateInstalledSkills: vi.fn(() => calls.push("skills")),
+      ensureInstalledCliAliases: vi.fn(() => calls.push("cli-links")),
+    });
+
+    expect(calls).toEqual(["env", "gui", "skills", "cli-links"]);
+  });
+
   it("does not route open-project launches through CLI passthrough", async () => {
     const runCliPassthroughIfRequested = vi.fn(async () => true);
     const calls: string[] = [];

@@ -20,7 +20,7 @@ export const daemonReloadSchema: OutputSchema<DaemonReloadResult> = {
         "Warning: These changes require a daemon restart:",
         ...result.data.restartRequiredPaths.map((path) => `  ${path}`),
         "",
-        "Run: paseo daemon restart",
+        "Run: daseo daemon restart",
       );
     }
     if (result.data.overrideControlledPaths.length > 0) {

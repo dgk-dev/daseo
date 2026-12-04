@@ -145,7 +145,7 @@ export async function runHubInit(environment: HubInitEnvironment): Promise<void>
     });
     log.success("Deployed");
   } else {
-    log.message(`Skipped deployment. Run: paseo hub deploy -p ${project.slug}`);
+    log.message(`Skipped deployment. Run: daseo hub deploy -p ${project.slug}`);
   }
 
   const activityUrl = new URL(`/projects/${project.slug}/activity`, origin).toString();
@@ -266,7 +266,7 @@ async function waitForDaemonReady(
         if (Date.now() >= deadline) {
           throw new HubCommandError(
             "HUB_DAEMON_CONNECTION_TIMEOUT",
-            "The daemon did not connect within 60 seconds. Check `paseo hub status`, then run Hub init again.",
+            "The daemon did not connect within 60 seconds. Check `daseo hub status`, then run Hub init again.",
           );
         }
         reporter.progress(`Daemon is ${resolution.state}`);
@@ -289,7 +289,7 @@ async function chooseProject(origin: string, environment: HubInitEnvironment): P
   const resolution = resolveHubInitProjects(result.data.projects);
   if (resolution.kind === "none") {
     throw new HubInitCancelledError(
-      `No Hub projects exist yet. Create one at ${new URL("/projects/new", origin).toString()}, then run paseo hub init again.`,
+      `No Hub projects exist yet. Create one at ${new URL("/projects/new", origin).toString()}, then run daseo hub init again.`,
     );
   }
   if (resolution.kind === "selected") {
@@ -553,6 +553,6 @@ async function requiredSelect<T extends string>(
 
 function requireInteractiveTerminal(): void {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new HubCommandError("HUB_INIT_INTERACTIVE_REQUIRED", "paseo hub init requires a TTY.");
+    throw new HubCommandError("HUB_INIT_INTERACTIVE_REQUIRED", "daseo hub init requires a TTY.");
   }
 }

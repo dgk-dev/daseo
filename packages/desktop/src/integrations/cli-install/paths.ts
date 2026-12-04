@@ -1,18 +1,14 @@
 import path from "node:path";
 import os from "node:os";
 import { app } from "electron";
+import { cliCommandFilename, PRIMARY_CLI_COMMAND_NAME } from "./links.js";
 
 export function getLocalBinDir(): string {
   return path.join(os.homedir(), ".local", "bin");
 }
 
-export function getCliTargetPath(): string {
-  const filename = process.platform === "win32" ? "paseo.cmd" : "paseo";
-  return path.join(getLocalBinDir(), filename);
-}
-
 export function getBundledCliShimPath(): string {
-  const cliShimFilename = process.platform === "win32" ? "paseo.cmd" : "paseo";
+  const cliShimFilename = cliCommandFilename(PRIMARY_CLI_COMMAND_NAME, process.platform);
 
   if (process.platform === "darwin") {
     const electronExePath = app.getPath("exe");

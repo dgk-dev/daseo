@@ -47,6 +47,8 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   extraResources:
+    - from: bin/daseo
+      to: bin/daseo
     - from: bin/paseo
       to: bin/paseo
     - from: assets/icon.png
@@ -61,6 +63,8 @@ linux:
   maintainer: "Mohamed Boudra <hello@moboudra.com>"
   vendor: "Paseo"
   extraResources:
+    - from: bin/daseo
+      to: bin/daseo
     - from: bin/paseo
       to: bin/paseo
   target:
@@ -79,6 +83,8 @@ win:
   artifactName: "Paseo-Setup-${version}-${arch}.${ext}"
   icon: assets/icon.ico
   extraResources:
+    - from: bin/daseo.cmd
+      to: bin/daseo.cmd
     - from: bin/paseo.cmd
       to: bin/paseo.cmd
   target:

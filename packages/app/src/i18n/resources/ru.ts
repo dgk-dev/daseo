@@ -1358,7 +1358,7 @@ export const ru: TranslationResources = {
       fullStatus: {
         title: "Полный статус",
         modalTitle: "Статус Daemon",
-        hint: "Запускает`paseo daemon status`и показывает результат",
+        hint: "Запускает`daseo daemon status`и показывает результат",
         view: "Посмотреть статус",
         copied: "Статус скопирован в буфер обмена.",
         fetchFailed: "Не удалось получить статус демона:{{message}}.",

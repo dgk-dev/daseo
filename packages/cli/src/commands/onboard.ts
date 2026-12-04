@@ -272,13 +272,13 @@ function printNextSteps(pairingUrl: string | null, paseoHome: string, richUi: bo
     "2. Web app: https://app.paseo.sh",
     "3. Desktop app: https://github.com/getpaseo/paseo/releases/latest",
     "4. Docs: https://paseo.sh/docs",
-    '5. Example: paseo run --output-schema schema.json "extract fields"',
+    '5. Example: daseo run --output-schema schema.json "extract fields"',
   ];
   const quickReferenceLines = [
-    "1. paseo --help",
-    "2. paseo ls",
-    '3. paseo run "your prompt"',
-    "4. paseo status",
+    "1. daseo --help",
+    "2. daseo ls",
+    '3. daseo run "your prompt"',
+    "4. daseo status",
     `5. Daemon logs: ${daemonLogPath}`,
   ];
 

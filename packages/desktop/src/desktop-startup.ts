@@ -4,6 +4,7 @@ export interface DesktopStartupDependencies {
   inheritLoginShellEnv: () => void;
   bootstrapGui: () => Promise<void>;
   autoUpdateInstalledSkills?: () => void;
+  ensureInstalledCliAliases?: () => void;
 }
 
 export async function runDesktopStartup(deps: DesktopStartupDependencies): Promise<void> {
@@ -14,4 +15,5 @@ export async function runDesktopStartup(deps: DesktopStartupDependencies): Promi
   deps.inheritLoginShellEnv();
   await deps.bootstrapGui();
   deps.autoUpdateInstalledSkills?.();
+  deps.ensureInstalledCliAliases?.();
 }

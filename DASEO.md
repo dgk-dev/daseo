@@ -21,13 +21,22 @@ update this file if the delta set or the adoption log changes.
 | Display name | Paseo                            | Daseo (display only)                                                    |
 
 Every product name a person reads says Daseo: app i18n values in all locales, hard-coded
-app, CLI, and desktop messages, help text, and toasts. **Deliberately unchanged** to stay
-upstream-compatible and preserve state: internal identifiers (`productName`, `app.name`,
-`CFBundleName`, Electron userData path, `~/.paseo`, `PASEO_*`, the `paseo` command, Mac bundle
-IDs, URL scheme `paseo://`, i18n keys, storage keys, MCP and protocol names, tool descriptions
-sent to agents), links and references to upstream Paseo and its Hub service, and the
-design-system structure. The Android personal variant is the deliberate exception: it uses
-`sh.paseo.dgk` for parallel install.
+app, CLI, and desktop messages, help text, toasts, and the macOS About panel. Cheap names a
+person or agent types follow: the CLI is `daseo` (help, usage, and hints say `daseo ...`), and
+`paseo` stays a working alias because stored schedule prompts, pi-local scripts, and runbooks
+call it; the installer puts both in `~/.local/bin`, and an older install that has only `paseo`
+gains `daseo` on the next app start. The bundled skills are `daseo`, `daseo-help`,
+`daseo-plugin`, `daseo-advisor`, `daseo-committee`, and `daseo-handoff`; the skills sync
+installs them and retires the six old `paseo*` directories that carry its own
+`.paseo-managed-files.json`, keeping any file a person added or edited. **Deliberately
+unchanged** to stay upstream-compatible and preserve state: internal identifiers
+(`productName`, `app.name`, `CFBundleName`, Electron userData path, `~/.paseo`, `PASEO_*`, Mac
+bundle IDs, launchd labels, "Paseo Helper" bundles, URL scheme `paseo://`, `paseo.json`,
+`@getpaseo/*` package names, code symbols and file names, i18n keys, storage keys, the `paseo`
+MCP server and `paseo_*` tool names, `<paseo-system>`, protocol names, tool descriptions sent to
+agents), links and references to upstream Paseo and its Hub service, and the design-system
+structure. Daseo UI text may stay English. The Android personal variant is the deliberate
+exception: it uses `sh.paseo.dgk` for parallel install.
 
 ## Fork deltas (must survive upstream merges)
 
@@ -62,9 +71,15 @@ design-system structure. The Android personal variant is the deliberate exceptio
    flag is on. Key files: `packages/app/src/screens/workspace/workspace-screen.tsx`,
    `packages/app/src/desktop/browser/automation/handler.ts`, `resident-webviews.ts`, and
    `remote-tabs-sync.ts`.
-3. **Rebranding (display-only)** — display text says Daseo and identifiers stay Paseo (the
-   rule and its list are in Identity above); a new user-facing string or i18n value names
-   Daseo, and an upstream merge that adds "Paseo" to one is renamed in the merge. The sole DΛ
+3. **Rebranding** — display text, the `daseo` command (with the `paseo` alias), and the
+   bundled skill names say Daseo while state-bearing identifiers stay Paseo (the rule and its
+   lists are in Identity above); a new user-facing string, i18n value, or CLI hint names Daseo
+   or `daseo`, and an upstream merge that adds "Paseo" or a `paseo ...` hint to one is renamed
+   in the merge. The command names live in
+   `packages/desktop/src/integrations/cli-install/links.ts`, the desktop shim is
+   `packages/desktop/bin/daseo` with `paseo` forwarding to it, the npm package maps both names
+   to the same entry, and the skill rename map
+   is `packages/desktop/src/integrations/skills/renamed-skills.ts`. The sole DΛ
    geometry source is
    `packages/app/assets/brand/daseo-mark.svg`; `npm run brand:generate` deterministically owns
    the generated React Native path module plus native, PWA/status, notification, splash, macOS,

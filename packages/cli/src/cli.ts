@@ -50,7 +50,7 @@ export function createCli(): Command {
   const program = new Command();
 
   program
-    .name("paseo")
+    .name("daseo")
     .description("Daseo CLI - control your AI coding agents from the command line")
     .version(VERSION, "-v, --version", "output the version number")
     // Global output options
@@ -121,19 +121,19 @@ export function createCli(): Command {
   addJsonOption(
     program
       .command("status")
-      .description('Show local daemon status (alias for "paseo daemon status")'),
+      .description('Show local daemon status (alias for "daseo daemon status")'),
   )
     .option("--home <path>", "Daseo home directory (default: ~/.paseo)")
     .action(withOutput(runDaemonStatusCommand));
 
   addJsonAndDaemonHostOptions(
-    program.command("reload").description('Reload daemon config (alias for "paseo daemon reload")'),
+    program.command("reload").description('Reload daemon config (alias for "daseo daemon reload")'),
   ).action(withOutput(runDaemonReloadCommand));
 
   addJsonOption(
     program
       .command("restart")
-      .description('Restart local daemon (alias for "paseo daemon restart")'),
+      .description('Restart local daemon (alias for "daseo daemon restart")'),
   )
     .option("--home <path>", "Daseo home directory (default: ~/.paseo)")
     .option("--timeout <seconds>", "Wait timeout before force step (default: 15)")

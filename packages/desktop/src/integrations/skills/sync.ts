@@ -168,6 +168,46 @@ async function syncDirectoryFiles(srcDir: string, dstDir: string): Promise<numbe
   return changed;
 }
 
+async function isRealDirectory(dir: string): Promise<boolean> {
+  const info = await fs.lstat(dir).catch(() => null);
+  return info?.isDirectory() === true;
+}
+
+/** True when `skillDir` is a real directory that carries this sync's manifest. */
+export async function isManagedSkillDir(skillDir: string): Promise<boolean> {
+  if (!(await isRealDirectory(skillDir))) return false;
+  return (await readManagedFilesManifest(skillDir)) !== null;
+}
+
+/**
+ * Removes a skill directory this sync installed under a name the bundle no longer
+ * ships. Only files the manifest lists that still match their recorded hash are
+ * deleted, then the manifest and the directories left empty. A directory without the
+ * manifest belongs to someone else and is left alone; added or edited files stay.
+ * Returns true when it removed anything.
+ */
+export async function retireManagedSkillDir(skillDir: string): Promise<boolean> {
+  if (!(await isRealDirectory(skillDir))) return false;
+  await assertManagedPathsStayInsideSkill(skillDir, [MANAGED_FILES_MANIFEST]);
+  const manifest = await readManagedFilesManifest(skillDir);
+  if (!manifest) return false;
+  const rels = Object.keys(manifest.files);
+  await assertManagedPathsStayInsideSkill(skillDir, rels);
+
+  const deletedRels: string[] = [];
+  for (const [rel, recordedHash] of Object.entries(manifest.files)) {
+    const filePath = path.join(skillDir, rel);
+    const currentHash = await hashFile(filePath).catch(() => null);
+    if (currentHash !== recordedHash) continue;
+    await fs.rm(filePath, { force: true });
+    deletedRels.push(rel);
+  }
+  await fs.rm(path.join(skillDir, MANAGED_FILES_MANIFEST), { force: true });
+  await pruneEmptyParentDirs(skillDir, deletedRels);
+  await fs.rmdir(skillDir).catch(() => {});
+  return true;
+}
+
 export interface RemoveSkillTargets {
   agentsDir: string;
   claudeDir: string;

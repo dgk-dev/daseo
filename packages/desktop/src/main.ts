@@ -133,6 +133,7 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
+import { ensureInstalledCliAliases } from "./integrations/cli-install/index.js";
 import { autoUpdateInstalledSkills } from "./integrations/skills/index.js";
 import {
   adaptWebContents,
@@ -1771,6 +1772,9 @@ async function bootstrap(): Promise<void> {
   });
 
   applyAppIcon();
+  // The About panel reads CFBundleName (kept "Paseo" so Electron finds "Paseo Helper.app");
+  // give it the display name instead.
+  app.setAboutPanelOptions({ applicationName: DISPLAY_APP_NAME });
   setupApplicationMenu({
     displayName: DISPLAY_APP_NAME,
     onNewWindow: () => {
@@ -1836,6 +1840,11 @@ void runDesktopStartup({
   autoUpdateInstalledSkills: () => {
     void autoUpdateInstalledSkills().catch((error) => {
       log.error("[skills] auto-update failed", error);
+    });
+  },
+  ensureInstalledCliAliases: () => {
+    void ensureInstalledCliAliases().catch((error) => {
+      log.error("[integrations] CLI command links failed", error);
     });
   },
 }).catch((error) => {

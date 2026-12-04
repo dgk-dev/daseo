@@ -42,12 +42,12 @@ describe("createSkillSelectionStore", () => {
 
     const saved = await createSkillSelectionStore({ userDataPath }).set({
       mode: "custom",
-      skills: ["paseo", "paseo-loop"],
+      skills: ["daseo", "paseo-loop"],
     });
     const reloaded = await createSkillSelectionStore({ userDataPath }).get();
 
-    expect(saved).toEqual({ mode: "custom", skills: ["paseo", "paseo-loop"] });
-    expect(reloaded).toEqual({ mode: "custom", skills: ["paseo", "paseo-loop"] });
+    expect(saved).toEqual({ mode: "custom", skills: ["daseo", "paseo-loop"] });
+    expect(reloaded).toEqual({ mode: "custom", skills: ["daseo", "paseo-loop"] });
     expect(await readdir(userDataPath)).toEqual(["skill-selection.json"]);
   });
 
@@ -57,13 +57,29 @@ describe("createSkillSelectionStore", () => {
 
     const saved = await store.set({
       mode: "custom",
-      skills: ["paseo-loop", "paseo", "paseo-loop", "  ", 7, null],
+      skills: ["paseo-loop", "daseo", "paseo-loop", "  ", 7, null],
     });
 
-    expect(saved).toEqual({ mode: "custom", skills: ["paseo", "paseo-loop"] });
+    expect(saved).toEqual({ mode: "custom", skills: ["daseo", "paseo-loop"] });
     expect(JSON.parse(await readFile(selectionFilePath(userDataPath), "utf8"))).toEqual({
       version: 1,
-      selection: { mode: "custom", skills: ["paseo", "paseo-loop"] },
+      selection: { mode: "custom", skills: ["daseo", "paseo-loop"] },
+    });
+  });
+
+  it("reads a selection saved before the skill rename as the new names", async () => {
+    const userDataPath = await createTempUserDataDir();
+    await seedSelectionFile(
+      userDataPath,
+      JSON.stringify({
+        version: 1,
+        selection: { mode: "custom", skills: ["paseo", "paseo-advisor", "paseo-loop", "daseo"] },
+      }),
+    );
+
+    expect(await createSkillSelectionStore({ userDataPath }).get()).toEqual({
+      mode: "custom",
+      skills: ["daseo", "daseo-advisor", "paseo-loop"],
     });
   });
 
@@ -81,7 +97,7 @@ describe("createSkillSelectionStore", () => {
   it("switches back to all and forgets the previous custom names", async () => {
     const userDataPath = await createTempUserDataDir();
     const store = createSkillSelectionStore({ userDataPath });
-    await store.set({ mode: "custom", skills: ["paseo"] });
+    await store.set({ mode: "custom", skills: ["daseo"] });
 
     const saved = await store.set({ mode: "all" });
 
@@ -100,7 +116,7 @@ describe("createSkillSelectionStore", () => {
     const userDataPath = await createTempUserDataDir();
     await seedSelectionFile(
       userDataPath,
-      JSON.stringify({ version: 1, selection: { mode: "some-future-mode", skills: ["paseo"] } }),
+      JSON.stringify({ version: 1, selection: { mode: "some-future-mode", skills: ["daseo"] } }),
     );
 
     expect(await createSkillSelectionStore({ userDataPath }).get()).toEqual({ mode: "all" });
@@ -112,13 +128,13 @@ describe("createSkillSelectionStore", () => {
       userDataPath,
       JSON.stringify({
         version: 1,
-        selection: { mode: "custom", skills: ["paseo-loop", 3, "paseo", "paseo"] },
+        selection: { mode: "custom", skills: ["paseo-loop", 3, "daseo", "daseo"] },
       }),
     );
 
     expect(await createSkillSelectionStore({ userDataPath }).get()).toEqual({
       mode: "custom",
-      skills: ["paseo", "paseo-loop"],
+      skills: ["daseo", "paseo-loop"],
     });
   });
 
@@ -140,7 +156,7 @@ describe("createSkillSelectionStore", () => {
     const store = createSkillSelectionStore({ userDataPath });
 
     await Promise.all([
-      store.set({ mode: "custom", skills: ["paseo"] }),
+      store.set({ mode: "custom", skills: ["daseo"] }),
       store.set({ mode: "all" }),
       store.set({ mode: "custom", skills: ["paseo-loop"] }),
     ]);

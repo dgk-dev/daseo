@@ -31,35 +31,35 @@ Not typically invoked directly by users, it's a reference that other skills depe
 /paseo show me the Paseo CLI surface for creating an agent in a worktree-isolated workspace
 ```
 
-## `/paseo-handoff`, Task Handoff
+## `/daseo-handoff`, Task Handoff
 
 Hands off the current task to another agent with full context. Use it when you say "handoff", "hand off", "hand this to", or want to pass work to another agent.
 
 The receiving agent gets a self-contained briefing with the task, context, relevant files, current state, what's been tried, decisions, acceptance criteria, and constraints. Provider comes from orchestration preferences unless you name one. Supports worktree-isolated workspaces when you ask for one.
 
 ```
-/paseo-handoff hand off the auth fix to codex in a worktree-isolated workspace
-/paseo-handoff hand this to claude opus for review
+/daseo-handoff hand off the auth fix to codex in a worktree-isolated workspace
+/daseo-handoff hand this to claude opus for review
 ```
 
-## `/paseo-committee`, Committee Planning
+## `/daseo-committee`, Committee Planning
 
 Forms a committee of two high-reasoning agents to step back, do root cause analysis, and produce a plan. Use it when stuck, looping, tunnel-visioning, or facing a hard planning problem.
 
 Committee members do analysis only. They do not edit, create, or delete files. The orchestrating agent synthesizes their plans, implements, then sends the diff back for review.
 
 ```
-/paseo-committee why are the websocket connections dropping under load?
-/paseo-committee plan the auth system migration
+/daseo-committee why are the websocket connections dropping under load?
+/daseo-committee plan the auth system migration
 ```
 
-## `/paseo-advisor`, Advisor
+## `/daseo-advisor`, Advisor
 
 Spins up a single agent as an advisor, a second opinion on the current task. Use it when you say "advisor", "second opinion", "what does X think", or want an outside take without delegating the work itself.
 
 The advisor gives a judgment. You decide what to do. The advisor prompt is analysis-only and ends with a no-edits instruction.
 
 ```
-/paseo-advisor did I miss anything in this migration plan?
-/paseo-advisor --provider claude/opus what is the UX risk in this flow?
+/daseo-advisor did I miss anything in this migration plan?
+/daseo-advisor --provider claude/opus what is the UX risk in this flow?
 ```

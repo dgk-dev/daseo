@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { hasRetirableRenamedSkill, retireRenamedSkills } from "./renamed-skills.js";
 import { listFilesRecursive, removeSkill, syncSkills } from "./sync.js";
 
 export type SkillsState = "not-installed" | "up-to-date" | "drift";
@@ -165,9 +166,14 @@ export async function getSkillsStatus(
   const disks = [agentsDisk, claudeDisk, codexDisk];
   const ops = diff(bundle, disks, names, resolveDesiredSkills(selection, available));
   const installed = installedSkillNames(disks, names);
+  // Old-name directories from before the rename count as an install that still has
+  // work to do: the next update installs the new names and retires the old ones.
+  const renamedLeft = await hasRetirableRenamedSkill(targets, available);
 
-  if (!hasInstalledPaseoSkill(disks)) return { state: "not-installed", ops, available, installed };
-  if (ops.length === 0) return { state: "up-to-date", ops, available, installed };
+  if (!hasInstalledPaseoSkill(disks) && !renamedLeft) {
+    return { state: "not-installed", ops, available, installed };
+  }
+  if (ops.length === 0 && !renamedLeft) return { state: "up-to-date", ops, available, installed };
   return { state: "drift", ops, available, installed };
 }
 
@@ -217,7 +223,22 @@ export async function updateSkills(
   selection: SkillSelection,
 ): Promise<SkillsStatus> {
   const status = await getSkillsStatus(targets, selection);
-  return applySkills(targets, selection, nonDestructivePlan(status));
+  return applySkillsAndRetireRenamed(targets, selection, nonDestructivePlan(status));
+}
+
+/**
+ * Applies the plan, then retires the pre-rename skill directories. Retiring runs after
+ * the new names are written so an install is never left without either set. Only the
+ * update paths run it: a settings save applies a frozen, transaction-captured plan.
+ */
+async function applySkillsAndRetireRenamed(
+  targets: SkillTargets,
+  selection: SkillSelection,
+  plan: SkillsStatus,
+): Promise<SkillsStatus> {
+  const status = await applySkills(targets, selection, plan);
+  if (!(await retireRenamedSkills(targets, status.available))) return status;
+  return getSkillsStatus(targets, selection);
 }
 
 function nonDestructivePlan(status: SkillsStatus): SkillsStatus {
@@ -232,7 +253,8 @@ export async function autoUpdateInstalledSkills(
   if (status.state !== "drift") return status;
   // Automatic maintenance may repair selected skills, but removal is an
   // interactive operation because managed directories can contain user files.
-  return applySkills(targets, selection, nonDestructivePlan(status));
+  // Retiring pre-rename directories keeps such files (see retireManagedSkillDir).
+  return applySkillsAndRetireRenamed(targets, selection, nonDestructivePlan(status));
 }
 
 export async function uninstallSkills(
@@ -247,5 +269,6 @@ export async function uninstallSkills(
       codexDir: targets.codexDir,
     });
   }
+  await retireRenamedSkills(targets, available);
   return getSkillsStatus(targets, selection);
 }
