@@ -1772,6 +1772,7 @@ async function bootstrap(): Promise<void> {
 
   applyAppIcon();
   setupApplicationMenu({
+    displayName: DISPLAY_APP_NAME,
     onNewWindow: () => {
       void createWindow().catch((error) => {
         log.error("[window] failed to create window from menu", error);

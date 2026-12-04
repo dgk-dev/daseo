@@ -418,7 +418,7 @@ function assertInlineImagesFitRelayFrame(
   throw new Error(
     i18n.t("composer.errors.inlineImagesTooLargeForHost", {
       defaultValue:
-        "These images are too large to send to this host in one message. Update Paseo on the host, or send fewer or smaller images.",
+        "These images are too large to send to this host in one message. Update Daseo on the host, or send fewer or smaller images.",
     }),
   );
 }

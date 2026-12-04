@@ -825,7 +825,7 @@ describe("dispatchComposerAgentMessage", () => {
     }).catch((error: unknown) => error);
 
     expect((failure as Error).message).toBe(
-      "These images are too large to send to this host in one message. Update Paseo on the host, or send fewer or smaller images.",
+      "These images are too large to send to this host in one message. Update Daseo on the host, or send fewer or smaller images.",
     );
     expect(client.calls).toEqual([]);
     expect(outbox.records.has("too-big-inline")).toBe(false);

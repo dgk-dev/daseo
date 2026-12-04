@@ -7,6 +7,8 @@ interface ShowContextMenuInput {
 }
 
 interface ApplicationMenuOptions {
+  /** Name shown in the About, Hide, and Quit items; `app.name` stays the internal "Paseo". */
+  displayName: string;
   onNewWindow: () => void;
 }
 
@@ -77,15 +79,15 @@ function buildApplicationMenuTemplate(
           {
             label: app.name,
             submenu: [
-              { role: "about" as const },
+              { role: "about" as const, label: `About ${options.displayName}` },
               { type: "separator" as const },
               { role: "services" as const },
               { type: "separator" as const },
-              { role: "hide" as const },
+              { role: "hide" as const, label: `Hide ${options.displayName}` },
               { role: "hideOthers" as const },
               { role: "unhide" as const },
               { type: "separator" as const },
-              { role: "quit" as const },
+              { role: "quit" as const, label: `Quit ${options.displayName}` },
             ],
           },
         ]

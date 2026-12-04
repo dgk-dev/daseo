@@ -130,7 +130,7 @@ export async function encodeAttachmentsForSend(
       try {
         if (attachment.storageType === "host-upload") {
           // Sent by upload id (delta 139); only a host without image uploads would land here.
-          throw new Error("This image is stored on the host. Update Paseo on the host to send it.");
+          throw new Error("This image is stored on the host. Update Daseo on the host to send it.");
         }
         const encoded = await encodeImageAttachmentForSend({ attachment, store });
         if (!encoded.data.trim()) {

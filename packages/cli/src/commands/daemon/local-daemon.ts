@@ -698,7 +698,7 @@ async function requestLifecycleShutdown(
     if (client.getLastServerInfoMessage()?.serverId !== expectedServerId) {
       return {
         requested: false,
-        reason: "reachable daemon belongs to a different Paseo home",
+        reason: "reachable daemon belongs to a different Daseo home",
       };
     }
     await client.shutdownServer({ timeout: Math.min(remainingTimeoutMs(), 5000) });

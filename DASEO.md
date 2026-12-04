@@ -20,10 +20,14 @@ update this file if the delta set or the adoption log changes.
 | Android      | `sh.paseo` (Play)                | `sh.paseo.dgk` ("Daseo"), matching product SemVer, parallel-installable |
 | Display name | Paseo                            | Daseo (display only)                                                    |
 
-**Deliberately unchanged** to stay upstream-compatible and preserve state: internal
-identifiers (`productName`, Electron userData path, `~/.paseo`, `paseo` CLI, Mac bundle IDs,
-URL scheme `paseo://`), all i18n strings, and the design-system structure. The Android
-personal variant is the deliberate exception: it uses `sh.paseo.dgk` for parallel install.
+Every product name a person reads says Daseo: app i18n values in all locales, hard-coded
+app, CLI, and desktop messages, help text, and toasts. **Deliberately unchanged** to stay
+upstream-compatible and preserve state: internal identifiers (`productName`, `app.name`,
+`CFBundleName`, Electron userData path, `~/.paseo`, `PASEO_*`, the `paseo` command, Mac bundle
+IDs, URL scheme `paseo://`, i18n keys, storage keys, MCP and protocol names, tool descriptions
+sent to agents), links and references to upstream Paseo and its Hub service, and the
+design-system structure. The Android personal variant is the deliberate exception: it uses
+`sh.paseo.dgk` for parallel install.
 
 ## Fork deltas (must survive upstream merges)
 
@@ -58,7 +62,10 @@ personal variant is the deliberate exception: it uses `sh.paseo.dgk` for paralle
    flag is on. Key files: `packages/app/src/screens/workspace/workspace-screen.tsx`,
    `packages/app/src/desktop/browser/automation/handler.ts`, `resident-webviews.ts`, and
    `remote-tabs-sync.ts`.
-3. **Rebranding (display-only)** — the sole DΛ geometry source is
+3. **Rebranding (display-only)** — display text says Daseo and identifiers stay Paseo (the
+   rule and its list are in Identity above); a new user-facing string or i18n value names
+   Daseo, and an upstream merge that adds "Paseo" to one is renamed in the merge. The sole DΛ
+   geometry source is
    `packages/app/assets/brand/daseo-mark.svg`; `npm run brand:generate` deterministically owns
    the generated React Native path module plus native, PWA/status, notification, splash, macOS,
    Linux, and Windows image derivatives. `npm run brand:check`, the pre-commit hook, and desktop
