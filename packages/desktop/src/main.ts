@@ -139,6 +139,8 @@ import {
   adaptWebContents,
   getPaseoBrowserCdpQueue,
   preparePaseoBrowserPageDialogs,
+  preparePaseoBrowserSiteIdentity,
+  paseoBrowserTabUsesChromeIdentity,
   registerBrowserAutomationIpc,
 } from "./features/browser-automation/ipc.js";
 import { noteRequestedTabUrl } from "./features/browser-automation/load-tracker.js";
@@ -163,6 +165,7 @@ import {
   setPaseoBrowserAgentDownloads,
 } from "./features/browser-automation/downloads.js";
 import { getPaseoBrowserTabEvents } from "./features/browser-automation/tab-events.js";
+import { createChromeIdentityRequestIdentity } from "./features/browser-automation/site-identity.js";
 import {
   disableFocusOnNavigation,
   shouldRequestBrowserPopupActivation,
@@ -1728,17 +1731,27 @@ async function bootstrap(): Promise<void> {
     session,
     rendererAcceptLanguages(app.getLocale(), app.getPreferredSystemLanguages()),
   );
-  installPaseoBrowserClientHints(session, {
-    brands: chromiumBrandVersionList(process.versions.chrome, "major"),
-    mobile: false,
-    platform: userAgentDataPlatform(process.platform),
-  });
+  installPaseoBrowserClientHints(
+    session,
+    {
+      brands: chromiumBrandVersionList(process.versions.chrome, "major"),
+      mobile: false,
+      platform: userAgentDataPlatform(process.platform),
+    },
+    // Delta 158: listed sites (Coupang) get a plain Chrome identity per tab.
+    createChromeIdentityRequestIdentity({
+      browserUserAgent: session.fromPartition(PASEO_BROWSER_PROFILE_PARTITION).getUserAgent(),
+      platform: userAgentDataPlatform(process.platform),
+      tabUsesChromeIdentity: paseoBrowserTabUsesChromeIdentity,
+    }),
+  );
   installPaseoBrowserPermissionPolicy(session);
   // Delta 93: every browser-profile WebContents (tabs, popups, and anything a page opens) has its
   // page dialogs answered by Daseo from the moment it exists, never by a native message box.
   app.on("web-contents-created", (_event, contents) => {
     if (contents.session === getPaseoBrowserProfileSession(session)) {
       preparePaseoBrowserPageDialogs(contents);
+      preparePaseoBrowserSiteIdentity(contents);
     }
   });
   await configureBrowserTabLifecycle();

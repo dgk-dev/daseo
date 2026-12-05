@@ -103,14 +103,32 @@ export interface ClientHintMetadata {
 const GREASE_CHARACTERS = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
 const GREASE_VERSIONS = ["8", "99", "24"];
 
+// Chromium's ShuffleBrandList permutations, picked by the major version: position order[i] of
+// the result takes the i-th brand of [GREASE, Chromium, product].
+const BRAND_ORDERS_OF_TWO = [
+  [0, 1],
+  [1, 0],
+] as const;
+const BRAND_ORDERS_OF_THREE = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const;
+
 /**
- * The brand list `navigator.userAgentData` reports for a Chromium build without a product
- * brand: the GREASE brand and Chromium, ordered by the seeded shuffle in GenerateBrandVersionList
- * ({0, 1} for an even major version, {1, 0} for an odd one). `full` gives fullVersionList.
+ * The brand list `navigator.userAgentData` reports: the GREASE brand, Chromium, and the product
+ * brand when there is one (`"Google Chrome"` for Chrome; none for a plain Chromium build such as
+ * Electron), ordered by the seeded shuffle in GenerateBrandVersionList. Without a product brand
+ * that is {0, 1} for an even major version and {1, 0} for an odd one. `full` gives
+ * fullVersionList.
  */
 export function chromiumBrandVersionList(
   chromeVersion: string,
   versionKind: "major" | "full",
+  productBrand?: string,
 ): UserAgentBrandVersion[] {
   const majorVersion = chromeVersion.split(".")[0] ?? chromeVersion;
   const seed = Number.parseInt(majorVersion, 10);
@@ -121,11 +139,16 @@ export function chromiumBrandVersionList(
     brand: `Not${greaseCharacter(seed)}A${greaseCharacter(seed + 1)}Brand`,
     version: versionKind === "full" ? `${greaseMajorVersion}.0.0.0` : greaseMajorVersion,
   };
-  const chromium = {
-    brand: "Chromium",
-    version: versionKind === "full" ? chromeVersion : majorVersion,
-  };
-  return seed % 2 === 0 ? [grease, chromium] : [chromium, grease];
+  const version = versionKind === "full" ? chromeVersion : majorVersion;
+  const brands = [grease, { brand: "Chromium", version }];
+  if (productBrand) brands.push({ brand: productBrand, version });
+  const orders = brands.length === 3 ? BRAND_ORDERS_OF_THREE : BRAND_ORDERS_OF_TWO;
+  const order = orders[seed % orders.length] ?? orders[0];
+  const shuffled: UserAgentBrandVersion[] = [...brands];
+  brands.forEach((brand, index) => {
+    shuffled[order[index] ?? index] = brand;
+  });
+  return shuffled;
 }
 
 /** Chromium's `GetPlatformForUAMetadata` names. */
@@ -204,7 +227,60 @@ export function clearPaseoBrowserClientHintOverride(webContentsId: number): void
 interface ClientHintRequest {
   url: string;
   webContentsId?: number;
+  /** Electron's resource type, `mainFrame` for a tab's own document. */
+  resourceType?: string;
   requestHeaders: Record<string, string>;
+}
+
+/**
+ * A per-site browser identity (delta 158, `browser-automation/site-identity.ts`): the user agent
+ * and client hints some requests carry instead of the profile's own.
+ */
+export interface BrowserProfileRequestIdentity {
+  /** Plain-http URL patterns the identity also covers; secure URLs are always listened to. */
+  readonly urlPatterns: readonly string[];
+  /**
+   * Null when the request keeps the profile's identity. Without `hints` the request gets the
+   * user agent and the profile's client hints.
+   */
+  resolve(request: ClientHintRequest): { userAgent: string; hints?: ClientHintMetadata } | null;
+}
+
+function withHeaders(
+  requestHeaders: Record<string, string>,
+  replacements: Record<string, string>,
+): Record<string, string> {
+  const replaced = new Set(Object.keys(replacements).map((name) => name.toLowerCase()));
+  const kept = Object.entries(requestHeaders).filter(([name]) => !replaced.has(name.toLowerCase()));
+  return { ...Object.fromEntries(kept), ...replacements };
+}
+
+/**
+ * The headers a browser-profile request leaves with, or null to leave it untouched. A tab with
+ * device emulation keeps the emulated identity; otherwise a request the site identity claims
+ * gets its user agent and client hints, replacing any already there, or its user agent alone
+ * (the profile's own, back from a tab that is leaving a listed site); every other request gets
+ * the profile's client hints where it lacks them.
+ */
+export function browserProfileRequestHeaders(
+  request: ClientHintRequest,
+  defaultHints: Record<string, string>,
+  identity?: BrowserProfileRequestIdentity,
+): Record<string, string> | null {
+  const emulating =
+    request.webContentsId !== undefined && clientHintOverrides.has(request.webContentsId);
+  const site = !emulating && identity ? identity.resolve(request) : null;
+  if (!site) return requestHeadersWithClientHints(request, defaultHints);
+  if (!site.hints) {
+    const requestHeaders = withHeaders(request.requestHeaders, { "User-Agent": site.userAgent });
+    return (
+      requestHeadersWithClientHints({ ...request, requestHeaders }, defaultHints) ?? requestHeaders
+    );
+  }
+  return withHeaders(request.requestHeaders, {
+    "User-Agent": site.userAgent,
+    ...(sendsClientHints(request.url) ? clientHintHeaders(site.hints) : {}),
+  });
 }
 
 /** Null leaves the request untouched. Headers already on the request are never replaced. */
@@ -240,17 +316,19 @@ interface ClientHintSession {
  * Electron has no client-hints delegate, so the browser profile sends no Sec-CH-UA headers at
  * all while its user agent and `navigator.userAgentData` say Chromium. The headers are added here
  * from the same metadata the renderer reports. Electron allows one onBeforeSendHeaders listener
- * per session; this is the browser profile's.
+ * per session; this is the browser profile's, so the per-site identity (delta 158) runs in it too.
  */
 export function installPaseoBrowserClientHints(
   sessions: { fromPartition(partition: string): ClientHintSession },
   defaults: ClientHintMetadata,
+  identity?: BrowserProfileRequestIdentity,
 ): void {
   const defaultHints = clientHintHeaders(defaults);
+  const urls = [...CLIENT_HINT_URL_PATTERNS, ...(identity?.urlPatterns ?? [])];
   sessions
     .fromPartition(PASEO_BROWSER_PROFILE_PARTITION)
-    .webRequest.onBeforeSendHeaders({ urls: CLIENT_HINT_URL_PATTERNS }, (details, callback) => {
-      const requestHeaders = requestHeadersWithClientHints(details, defaultHints);
+    .webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
+      const requestHeaders = browserProfileRequestHeaders(details, defaultHints, identity);
       callback(requestHeaders ? { requestHeaders } : {});
     });
 }

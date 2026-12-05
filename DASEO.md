@@ -1579,7 +1579,8 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
     the same user agent as the page, and the harness had no debugger attached.
     - The profile session keeps `session.getUserAgent()` and only passes delta 65's
       Accept-Language list to `setUserAgent`. Client hints stay Chromium-only, matching an
-      Electron user agent. Device emulation still overrides per tab.
+      Electron user agent. Device emulation still overrides per tab, and tabs on the sites delta
+      158 lists present a plain Chrome identity.
     - **Key files:** `packages/desktop/src/features/browser-profile.ts`
       (`applyPaseoBrowserProfileUserAgent`), `packages/desktop/src/main.ts`, test in
       `browser-profile.test.ts`. Takes effect with the next release (the session is configured at
@@ -1672,6 +1673,8 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
     Coupang blocks the browser. On Android, `openExternalUrl` now first offers an http(s) link
     whose host is in `ANDROID_APP_LINK_PACKAGES` to that app: today only `coupang.com` and its
     subdomains → `com.coupang.mobile`. Add other shops to that table only.
+    - (Delta 158 replaces the share-link rewrite with the app's own `coupang://product` and
+      `coupang://search` links.)
     - **Share-link rewrite.** On the Fold with 0.5.96 (owner, 2026-11-08 evening), `www`
       `/vp/products/<id>` and `m` `/vm/products/<id>` links still opened the browser, while
       `https://link.coupang.com/re/CSHARESDP?pageKey=<id>` opened the product in the app: the
@@ -3954,6 +3957,79 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      `packages/protocol/src/{agent-interrupt,messages,agent-types,wait-noted}.ts`,
      `packages/server/src/server/agent/{agent-manager,lifecycle-command,timeline-projection}.ts`,
      `packages/server/src/server/session.ts`.
+
+157. **Coupang opens instead of its block page: Daseo tabs, links clicked on the Mac, and search
+     links on the phone** (delta 158) — the owner's report on 2026-12-06: Coupang links from
+     agents ended on "요청하신 페이지의 사용권한이 없습니다", and agents' browser tabs were blocked too.
+     - **Daseo browser tabs.** A product page in a Daseo tab with Electron's user agent was 403;
+       the same tab with a plain Chrome user agent set through `browser_resize` was 200 (lead,
+       2026-12-06). Delta 81 keeps Electron's user agent for every other site. `CHROME_IDENTITY_DOMAINS`
+       lists the sites (today `coupang.com` and its subdomains). A tab whose main frame is on one
+       presents Chrome's reduced desktop user agent for the same engine
+       (`Chrome/<major>.0.0.0`, no `Daseo`/`Electron` tokens) and client hints with the
+       `Google Chrome` brand in Chromium's seeded order, in the headers and in `navigator.userAgent`
+       and `navigator.userAgentData`. Two parts, because neither covers everything alone: the
+       profile session's one `onBeforeSendHeaders` listener (delta 65) rewrites the headers
+       synchronously, so a new tab's very first request already carries them; a CDP
+       `Emulation.setUserAgentOverride` per tab, set from main-frame navigation events from the
+       moment the WebContents exists (`web-contents-created`), gives the page the same values. A
+       tab's own document follows its URL alone. Its other requests follow the tab, and a request
+       without a tab (service worker) follows its URL. Leaving a listed site removes the override at
+       navigation start; that lands after the next site's document request has already taken the
+       override's user agent (measured), so the listener puts the profile's own user agent back on
+       any unclaimed request that still carries the Chrome one. `browser_resize` emulation wins:
+       while it is on, this feature sends nothing; clearing it lets the tab's site decide again.
+     - **Measured** in a bare Electron 44.11.6 with the compiled modules wired as `main.ts` does,
+       9 Coupang page loads in total: a fresh tab's first request to the home page and to a product
+       page carried the Chrome identity; the CDP override landed 65 ms after navigation start, 300 ms
+       before commit; `navigator` read Chrome at dom-ready. The home page and then a product page in
+       the same tab loaded the real product ("힘내바 초코 스니커즈, 480g, 1개", buy buttons). No
+       Coupang request carried the Electron user agent. A fresh profile that went straight to a
+       product page got 200 first, then the block page after the page's own reload. This is the
+       cold-profile behaviour real Chrome shows as well (next point). Example.com in the same tab
+       and a new window on iana.org kept the Electron identity in the header and `navigator`. An
+       explicit iPhone user agent stayed in force on Coupang.
+     - **Links clicked on the Mac.** A link goes through `shell.openExternal` to the last active
+       Google Chrome profile. A Chrome profile that has not visited Coupang recently gets the block
+       page (title exactly `쿠팡!`) on a direct product URL, and reloading does not help; the
+       owner's blocks on 11-26, 12-02 and 12-03 were this (lead, Chrome history, three profiles).
+       Opening the home page and then the same URL loads the product. After a qualifying click
+       (http(s), coupang.com or a subdomain, path other than `/`, macOS), the opener looks for the
+       tab at 2.5 s and once more at 6 s. It runs one fixed AppleScript that takes every value as
+       an argument. A tab qualifies when its URL is `https://<host><path>` or that followed by
+       `?`, `#` or `/`, and its title is `쿠팡!`. The script then sets that tab, addressed by window
+       and tab id, to the home page, waits 3 s, and sets it back. There is at most one recovery per
+       click, and the IPC reply does not wait for it. Without Chrome, or with no blocked tab, the
+       script does nothing; errors go to the debug log. Verified with the module's own script on a
+       never-used Chrome profile: `쿠팡!` → product title in 3.2 s. A `link.coupang.com` share link
+       redirects to another path and is not matched.
+     - **Phone search and product links.** The Coupang app (9.5.3) takes only `link.coupang.com`
+       among https links. The share link opens a list headed "고객님을 위한 상품", not the product.
+       `toAndroidAppUrl` now gives the app its own links. A search page (`/np/search` on
+       `coupang.com`/`www`, `/nm/search` on `m`) becomes `coupang://search?q=<words>`, with
+       `q` read from the raw query (`+` as space), decoded and re-encoded; a missing, blank or
+       malformed `q` leaves the URL as it is. Filters, sorting and page are dropped. A product page
+       becomes `coupang://product?pId=<id>` with all-digit `itemId` and `vendorItemId`. Found in the
+       app's dex strings on the 4th of up to 8 adb tries; `detail?productId=`,
+       `detail?coupangSrl=` and `product?productId=` open the home screen, and the
+       `coupang://deeplink/...` paths take no BROWSABLE intent. On the Fold 7, the strings the code
+       produces for two searches (one with a space) opened `SearchRedesignActivity` with the words
+       in the box, and the one for product 6500589649 with its 골드 option opened
+       `ProductDetailActivity` (its text was not read). The hand-written tries opened product
+       7335597976 with its title, 바로구매 and 장바구니 담기, and 6500589649 with "색상 화이트"
+       selected for its 화이트 option. `openExternalUrl` still refuses
+       non-web input; the browser fallback keeps the original https URL.
+     - **Not verified:** the change inside the packaged app (needs a release) and on the owner's
+       own taps; the phone's Chrome is still blocked (cause unknown), which the app route avoids.
+     - **Key files:** `packages/desktop/src/features/browser-automation/site-identity.ts`,
+       `device-emulation.ts` (`applyUserAgentOverride`), `ipc.ts`
+       (`preparePaseoBrowserSiteIdentity`), `packages/desktop/src/features/browser-profile.ts`
+       (`browserProfileRequestHeaders`, product brand in `chromiumBrandVersionList`),
+       `packages/desktop/src/main.ts`, `packages/desktop/src/features/coupang-link-recovery.ts`,
+       `opener.ts`, `packages/app/src/utils/android-app-links.ts`, with tests in
+       `site-identity.test.ts`, `browser-profile.test.ts`, `coupang-link-recovery.test.ts`,
+       `android-app-links.test.ts`, `open-external-url.test.ts`. Desktop changes need a Mac
+       release; the phone change needs an APK.
 
 ## Local reliability contracts
 

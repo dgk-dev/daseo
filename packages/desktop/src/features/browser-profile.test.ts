@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
   installPaseoBrowserPermissionPolicy,
   applyPaseoBrowserProfileUserAgent,
+  browserProfileRequestHeaders,
+  type BrowserProfileRequestIdentity,
   chromiumBrandVersionList,
   clearPaseoBrowserClientHintOverride,
   clearPaseoBrowserProfile,
@@ -184,6 +186,93 @@ describe("browser profile client hints", () => {
     ).toEqual(defaults);
   });
 
+  test("adds Chrome's product brand in its seeded order (delta 158)", () => {
+    expect(chromiumBrandVersionList("142.0.7444.60", "full", "Google Chrome")).toEqual([
+      { brand: "Chromium", version: "142.0.7444.60" },
+      { brand: "Google Chrome", version: "142.0.7444.60" },
+      { brand: "Not_A Brand", version: "99.0.0.0" },
+    ]);
+  });
+
+  const siteIdentity: BrowserProfileRequestIdentity = {
+    urlPatterns: ["http://*.coupang.com/*"],
+    resolve: (request) =>
+      request.url.includes("coupang.com")
+        ? {
+            userAgent: "ChromeUA",
+            hints: {
+              brands: chromiumBrandVersionList("142", "major", "Google Chrome"),
+              mobile: false,
+              platform: "macOS",
+            },
+          }
+        : null,
+  };
+
+  test("a request the site identity claims gets its user agent and hints, replacing any (delta 158)", () => {
+    expect(
+      browserProfileRequestHeaders(
+        {
+          url: "https://www.coupang.com/",
+          webContentsId: 1,
+          requestHeaders: { "user-agent": "ElectronUA", "sec-ch-ua": "old", Accept: "*/*" },
+        },
+        defaults,
+        siteIdentity,
+      ),
+    ).toEqual({
+      Accept: "*/*",
+      "User-Agent": "ChromeUA",
+      "Sec-CH-UA": '"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"',
+      "Sec-CH-UA-Mobile": "?0",
+      "Sec-CH-UA-Platform": '"macOS"',
+    });
+    // Plain http gets the user agent but no client hints, as Chrome.
+    expect(
+      browserProfileRequestHeaders(
+        { url: "http://www.coupang.com/", requestHeaders: { "User-Agent": "ElectronUA" } },
+        defaults,
+        siteIdentity,
+      ),
+    ).toEqual({ "User-Agent": "ChromeUA" });
+    expect(
+      browserProfileRequestHeaders(
+        { url: "https://example.com/", webContentsId: 1, requestHeaders: {} },
+        defaults,
+        siteIdentity,
+      ),
+    ).toEqual(defaults);
+  });
+
+  test("a user agent alone from the site identity keeps the profile's client hints", () => {
+    expect(
+      browserProfileRequestHeaders(
+        { url: "https://example.com/", requestHeaders: { "User-Agent": "ChromeUA" } },
+        defaults,
+        { urlPatterns: [], resolve: () => ({ userAgent: "ElectronUA" }) },
+      ),
+    ).toEqual({ "User-Agent": "ElectronUA", ...defaults });
+  });
+
+  test("a tab with device emulation keeps its emulated identity on a listed site", () => {
+    setPaseoBrowserClientHintOverride(9, null);
+    try {
+      expect(
+        browserProfileRequestHeaders(
+          {
+            url: "https://www.coupang.com/",
+            webContentsId: 9,
+            requestHeaders: { "User-Agent": "iPhone" },
+          },
+          defaults,
+          siteIdentity,
+        ),
+      ).toBeNull();
+    } finally {
+      clearPaseoBrowserClientHintOverride(9);
+    }
+  });
+
   test("registers one listener on the browser profile session, filtered to secure URLs", () => {
     const registered: Array<{ partition: string; urls: string[] }> = [];
     let listener:
@@ -222,6 +311,26 @@ describe("browser profile client hints", () => {
       responses.push(response),
     );
     expect(responses).toEqual([{ requestHeaders: defaults }, {}]);
+  });
+
+  test("the listener also covers the site identity's plain-http hosts", () => {
+    let urls: string[] = [];
+    installPaseoBrowserClientHints(
+      {
+        fromPartition: () => ({
+          webRequest: {
+            onBeforeSendHeaders: (filter) => {
+              urls = filter.urls;
+            },
+          },
+        }),
+      },
+      { brands: [], mobile: false, platform: "macOS" },
+      siteIdentity,
+    );
+    expect(urls).toContain("https://*/*");
+    expect(urls).toContain("http://*.coupang.com/*");
+    expect(urls).not.toContain("http://*/*");
   });
 });
 

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { shell, ipcMain } from "electron";
+import { defaultCoupangRecoveryDeps, startCoupangLinkRecovery } from "./coupang-link-recovery.js";
 
 const ALLOWED_EXTERNAL_URL_PROTOCOLS = new Set(["http:", "https:"]);
 
@@ -180,5 +181,7 @@ export function registerOpenerHandlers(): void {
       throw new Error("Unsupported external URL");
     }
     await shell.openExternal(url);
+    // Delta 158: a cold Chrome profile shows Coupang's block page; recover it in the background.
+    startCoupangLinkRecovery(url, defaultCoupangRecoveryDeps);
   });
 }

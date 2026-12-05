@@ -25,7 +25,8 @@ export interface DeviceEmulationHost {
   platformVersion: string;
 }
 
-interface UserAgentMetadata {
+/** CDP's `Emulation.UserAgentMetadata`: what `navigator.userAgentData` reports. */
+export interface UserAgentMetadata {
   brands: UserAgentBrandVersion[];
   fullVersionList: UserAgentBrandVersion[];
   fullVersion: string;
@@ -124,8 +125,7 @@ export async function applyDeviceEmulation(
   if (!emulation) {
     await send("Emulation.clearDeviceMetricsOverride");
     await send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    // An empty user agent removes the override, client hints included.
-    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+    await applyUserAgentOverride(send, null);
     return;
   }
   // Zero width and height keep the webview's own size, which browser_resize already set.
@@ -140,8 +140,33 @@ export async function applyDeviceEmulation(
     ...(emulation.mobile ? { maxTouchPoints: 5 } : {}),
   });
   const metadata = userAgentMetadata(emulation.userAgent, emulation.mobile, host);
-  await send("Emulation.setUserAgentOverride", {
+  await applyUserAgentOverride(send, {
     userAgent: emulation.userAgent,
-    ...(metadata ? { userAgentMetadata: metadata } : {}),
+    ...(metadata ? { metadata } : {}),
+  });
+}
+
+/** A user agent and the `navigator.userAgentData` that goes with it; no metadata sends none. */
+export interface UserAgentOverride {
+  userAgent: string;
+  metadata?: UserAgentMetadata;
+}
+
+/**
+ * Sets the tab's user agent and client-hint metadata alone, leaving device metrics and touch as
+ * they are; null removes the override.
+ */
+export async function applyUserAgentOverride(
+  send: CdpCommandSender,
+  override: UserAgentOverride | null,
+): Promise<void> {
+  if (!override) {
+    // An empty user agent removes the override, client hints included.
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+    return;
+  }
+  await send("Emulation.setUserAgentOverride", {
+    userAgent: override.userAgent,
+    ...(override.metadata ? { userAgentMetadata: override.metadata } : {}),
   });
 }

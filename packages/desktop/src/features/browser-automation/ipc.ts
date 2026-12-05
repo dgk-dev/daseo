@@ -21,11 +21,13 @@ import {
 } from "../browser-profile.js";
 import {
   applyDeviceEmulation,
+  applyUserAgentOverride,
   deviceEmulationClientHints,
   type DeviceEmulationHost,
   resolveDeviceEmulation,
 } from "./device-emulation.js";
 import { CdpSessionQueue } from "./cdp-session-queue.js";
+import { ChromeIdentityTabs, chromeIdentityOverride } from "./site-identity.js";
 import { getPaseoBrowserAgentDownloads } from "./downloads.js";
 import { getPaseoBrowserTabEvents } from "./tab-events.js";
 import {
@@ -105,6 +107,10 @@ const networkCapturesByContentsId = new Map<number, TabNetworkCapture>();
 const observedContentsIds = new Set<number>();
 // Tabs with device emulation on; a plain resize of any other tab needs no CDP.
 const emulatedContentsIds = new Set<number>();
+// Delta 158: tabs on sites that block Electron's user agent present a plain Chrome identity.
+const chromeIdentityTabs = new ChromeIdentityTabs((contentsId, error) => {
+  log.warn("[browser-site-identity] override failed", { contentsId, error });
+});
 // A phone watching a tab keeps it awake from stream_start until stream_stop or destruction.
 const streamHoldReleasesByContentsId = new Map<number, () => void>();
 
@@ -168,7 +174,8 @@ interface WebContentsDebugger {
     event: "message",
     listener: (event: unknown, method: string, params?: Record<string, unknown>) => void,
   ): void;
-  on?(event: "detach", listener: () => void): void;
+  // Electron: (event, reason).
+  on?(event: "detach", listener: (event?: unknown, reason?: string) => void): void;
   removeListener?(
     event: "message",
     listener: (event: unknown, method: string, params?: Record<string, unknown>) => void,
@@ -271,6 +278,80 @@ type DidNavigateListener = (
 export function preparePaseoBrowserPageDialogs(contents: PageDialogWebContents): void {
   attachPaseoBrowserPageDialogs(contents);
   installPaseoBrowserPromptRestorer(contents, getCdpQueue(contents.id));
+}
+
+interface SiteIdentityWebContents {
+  readonly id: number;
+  readonly debugger: WebContentsDebugger;
+  getURL(): string;
+  getUserAgent(): string;
+  isDestroyed(): boolean;
+  on(
+    event: "did-start-navigation" | "did-redirect-navigation",
+    listener: (details: NavigationStartDetails) => void,
+  ): unknown;
+  on(event: "did-navigate", listener: DidNavigateListener): unknown;
+  on(event: "did-stop-loading", listener: () => void): unknown;
+  once(event: "destroyed", listener: () => void): void;
+}
+
+/**
+ * Delta 158: keeps a browser-profile WebContents' user agent override in step with its main
+ * frame's site (site-identity.ts). Called as soon as one is created, so the first navigation of a
+ * new tab or popup is seen; the request headers are set by the profile session's listener.
+ */
+export function preparePaseoBrowserSiteIdentity(contents: SiteIdentityWebContents): void {
+  const contentsId = contents.id;
+  const cdpQueue = getCdpQueue(contentsId);
+  chromeIdentityTabs.track(contentsId, {
+    currentUrl: () => (contents.isDestroyed() ? "" : contents.getURL()),
+    apply: (chromeIdentity) =>
+      cdpQueue.run(
+        async () => {
+          if (contents.isDestroyed()) return;
+          // Nothing to remove on a tab that never had a debugger attached.
+          if (!chromeIdentity && !contents.debugger.isAttached()) return;
+          if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+          await applyUserAgentOverride(
+            (command, params) => contents.debugger.sendCommand(command, params ?? {}),
+            chromeIdentity
+              ? chromeIdentityOverride(contents.getUserAgent(), deviceEmulationHost())
+              : null,
+          );
+        },
+        { label: "site identity" },
+      ),
+  });
+  const observeNavigation = (details: NavigationStartDetails) => {
+    if (details.isMainFrame && !details.isSameDocument && details.url) {
+      chromeIdentityTabs.observeMainFrameUrl(contentsId, details.url);
+    }
+  };
+  contents.on("did-start-navigation", observeNavigation);
+  contents.on("did-redirect-navigation", observeNavigation);
+  contents.on("did-navigate", (_event, url) =>
+    chromeIdentityTabs.observeMainFrameUrl(contentsId, url),
+  );
+  // A navigation away that never commits (a download, a 204, a stop) leaves the page where it was.
+  contents.on("did-stop-loading", () => {
+    if (!contents.isDestroyed()) {
+      chromeIdentityTabs.observeMainFrameUrl(contentsId, contents.getURL());
+    }
+  });
+  // A new debugger session starts without overrides; a closing target is left alone (see the
+  // focus hold in browser-webviews).
+  contents.debugger.on?.("detach", (_event, reason) => {
+    if (reason === "target closed") return;
+    setImmediate(() => {
+      if (!contents.isDestroyed()) chromeIdentityTabs.invalidate(contentsId);
+    });
+  });
+  contents.once("destroyed", () => chromeIdentityTabs.forget(contentsId));
+}
+
+/** Delta 158: whether the tab's requests present the Chrome identity. */
+export function paseoBrowserTabUsesChromeIdentity(contentsId: number): boolean {
+  return chromeIdentityTabs.usesChromeIdentity(contentsId);
 }
 
 export function adaptWebContents(contents: BrowserAutomationWebContents): TabContents {
@@ -514,6 +595,9 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
       if (!emulation && !emulatedContentsIds.has(contentsId)) {
         return null;
       }
+      // Before the command is queued, so a navigation meanwhile cannot queue the site identity
+      // (delta 158) after it.
+      if (emulation) chromeIdentityTabs.setExplicitEmulation(contentsId, true);
       await cdpQueue.run(
         async () => {
           if (!contents.debugger.isAttached()) {
@@ -536,6 +620,8 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
       } else {
         emulatedContentsIds.delete(contentsId);
         clearPaseoBrowserClientHintOverride(contentsId);
+        // Every override is gone; a tab on a listed site takes its Chrome identity back.
+        chromeIdentityTabs.setExplicitEmulation(contentsId, false);
       }
       return emulation;
     },
