@@ -713,6 +713,8 @@ interface ComposerTextSurfaceProps {
   inputGeneration: number;
   textInputRef: React.Ref<ComposerTextInputHandle>;
   textInputStyle: EditingTextInputProps["style"];
+  /** Native only: the text style the drawn placeholder copies (font, size, line height). */
+  nativePlaceholderStyle: React.ComponentProps<typeof Text>["style"];
   readOnlyTextStyle: React.ComponentProps<typeof Text>["style"];
   placeholder: string;
   accessibilityLabel: string;
@@ -735,6 +737,24 @@ interface ComposerTextSurfaceProps {
  * state of this composer rather than a second one.
  */
 function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElement {
+  // Daseo delta 156: on Android the native hint is drawn in the EditText's base typeface, which
+  // stayed the system face although the input names D2Coding (typed text is styled per span and
+  // is not affected). The placeholder is drawn here as a Text in the input's own style instead.
+  // It shows only while both the composer's value and the native text are empty, so a late or
+  // ignored change event can never leave it over typed text.
+  const { onChangeText, inputGeneration, value } = props;
+  const [nativeEmpty, setNativeEmpty] = useState(value.length === 0);
+  useEffect(() => {
+    setNativeEmpty(value.length === 0);
+  }, [inputGeneration, value]);
+  const handleChangeText = useCallback(
+    (text: string) => {
+      setNativeEmpty(text.length === 0);
+      onChangeText(text);
+    },
+    [onChangeText],
+  );
+  const showNativePlaceholder = isNative && nativeEmpty && value.length === 0;
   if (props.readOnly) {
     return (
       <View style={styles.textInputScrollWrapper}>
@@ -751,8 +771,8 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         ref={props.textInputRef}
         dataSet={COMPOSER_INPUT_DATASET}
         initialValue={props.value}
-        onChangeText={props.onChangeText}
-        placeholder={props.placeholder}
+        onChangeText={handleChangeText}
+        placeholder={isNative ? undefined : props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         onFocus={props.onFocus}
         onBlur={props.onBlur}
@@ -767,6 +787,16 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onPasteError={props.onPasteError}
         autoFocus={props.autoFocus}
       />
+      {showNativePlaceholder ? (
+        <Text
+          style={[props.nativePlaceholderStyle, styles.nativePlaceholder]}
+          pointerEvents="none"
+          aria-hidden
+          testID="composer-native-placeholder"
+        >
+          {props.placeholder}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1939,6 +1969,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
     // Static content has no textarea to mirror, so it grows with its own text
     // instead of the measured input height.
+    const nativePlaceholderStyle = useMemo(
+      () => [styles.textInput, mode.isMonospace && styles.textInputMonospace],
+      [mode.isMonospace],
+    );
     const readOnlyTextStyle = useMemo(
       () => [styles.textInput, mode.isMonospace && styles.textInputMonospace, styles.readOnlyText],
       [mode.isMonospace],
@@ -2045,6 +2079,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                 textInputRef={textInputRef}
                 textInputStyle={textInputStyle}
                 readOnlyTextStyle={readOnlyTextStyle}
+                nativePlaceholderStyle={nativePlaceholderStyle}
                 placeholder={placeholder ?? t("composer.placeholders.fallback")}
                 accessibilityLabel={t(mode.accessibilityLabelKey)}
                 onChangeText={handleInputChange}
@@ -2216,6 +2251,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   textInputMonospace: {
     fontFamily: theme.fontFamily.mono,
+  },
+  // Daseo delta 156: over the input's first line (the input is top-aligned with no padding on
+  // native), in the hint colour; touches go through to the input.
+  nativePlaceholder: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    color: theme.colors.foregroundExtraMuted,
   },
   readOnlyText: {
     minHeight: MIN_INPUT_HEIGHT,

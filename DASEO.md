@@ -3909,6 +3909,17 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      `packages/app/src/components/sidebar-workspace-list.tsx`,
      `packages/app/src/screens/new-workspace-screen.tsx`.
 
+155. **The phone composer's placeholder is drawn in the interface font** (delta 156) — delta 155
+     named D2Coding on the paste input, yet on the Fold 7 (0.5.168) the hint "Message, @files,
+     /commands" was still in the system face beside a D2Coding `~$`. Typed text is styled per span
+     from the attributed string; the native hint uses the EditText's base typeface, which did not
+     become D2Coding on this device (cause inside the paste input or Samsung's font handling not
+     isolated). The composer no longer passes `placeholder` to the native input; it draws the
+     hint as a `Text` with the input's own style over the first line (the input is top-aligned
+     with no padding since delta 155), `pointerEvents="none"`, and shows it only while both the
+     composer's value and the native text are empty. The input keeps its accessibility label.
+     Web keeps the native placeholder. - **Key files:** `packages/app/src/composer/input/input.tsx`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including
