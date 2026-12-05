@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/server",
-  "version": "0.5.170",
+  "version": "0.5.171",
   "description": "Paseo backend server",
   "files": [
     "dist/server",
@@ -75,10 +75,10 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.258",
     "@anthropic-ai/sdk": "^0.104.2",
     "@babel/parser": "^7.29.8",
-    "@getpaseo/client": "0.5.170",
-    "@getpaseo/highlight": "0.5.170",
-    "@getpaseo/protocol": "0.5.170",
-    "@getpaseo/relay": "0.5.170",
+    "@getpaseo/client": "0.5.171",
+    "@getpaseo/highlight": "0.5.171",
+    "@getpaseo/protocol": "0.5.171",
+    "@getpaseo/relay": "0.5.171",
     "@huggingface/tokenizers": "0.2.0",
     "@isaacs/ttlcache": "^2.1.4",
     "@modelcontextprotocol/sdk": "^1.20.1",
