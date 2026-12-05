@@ -6,6 +6,7 @@ import { Pressable, StyleSheet as RNStyleSheet, Text, View } from "react-native"
 import type { PressableStateCallbackType } from "react-native";
 import ReanimatedAnimated from "react-native-reanimated";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
+import { BrailleSpinner } from "@/components/braille-spinner";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { createNameId } from "mnemonic-id";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -190,6 +191,10 @@ function noopClearDraft() {}
 
 const PROJECT_ICON_FALLBACK_FONT_SIZE = 10;
 const ThemedChevronDown = withUnistyles(ChevronDown);
+const AutoCreateSpinner = withUnistyles(BrailleSpinner, (theme) => ({
+  color: theme.colors.accent,
+  size: theme.fontSize.lg,
+}));
 const chevronExtraMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 // Every picker chip on this screen shares one chevron so they stay a single
@@ -2324,11 +2329,16 @@ export function NewWorkspaceScreen({
   const screenHeaderLeft = useMemo(() => <SidebarMenuToggle />, []);
 
   if (autoCreateEmptyActive) {
+    // Daseo delta 155: the sidebar "+" lands here; a spinner says the press took while the
+    // workspace is created (the screen was empty, which read as a press that did nothing).
     return (
       <FileDropZone style={styles.container}>
         <ScreenHeader left={screenHeaderLeft} borderless />
         <View style={styles.content}>
           <TitlebarDragRegion />
+          <View style={styles.autoCreatePending} testID="new-workspace-auto-create-pending">
+            <AutoCreateSpinner />
+          </View>
         </View>
       </FileDropZone>
     );
@@ -2432,6 +2442,11 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignItems: "center",
     justifyContent: "flex-end",
+  },
+  autoCreatePending: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
   },
   // The empty transcript area above the prompt line; the login banner starts at its top left.
   bannerArea: {

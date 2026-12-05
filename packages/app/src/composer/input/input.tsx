@@ -67,6 +67,7 @@ import { type ShortcutKey } from "@/utils/format-shortcut";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { isNative, isWeb } from "@/constants/platform";
+import { nativeRootFontFamily } from "@/screens/settings/appearance/native-root-font";
 import { useComposerQuickAsk } from "@/composer/quick-ask/use-quick-ask-voice";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRouteServerId } from "@/navigation/host-route-context";
@@ -2167,8 +2168,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "flex-start",
     gap: theme.spacing[2],
   },
-  // Same size and line height as the input, so the prompt sits on its first line. A deep
-  // working directory gives way to the input rather than pushing it off the line.
+  // Same font, size and line height as the input, both top-aligned, so the prompt sits on the
+  // input's first line whatever the input's height. A deep working directory gives way to the
+  // input rather than pushing it off the line.
   promptMarker: {
     flexShrink: 1,
     maxWidth: "60%",
@@ -2177,9 +2179,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     fontWeight: theme.fontWeight.normal,
     fontSize: theme.fontSize.base * theme.chatTextScale,
     lineHeight: Math.round(theme.fontSize.base * 1.4 * theme.chatTextScale),
-    // Native: the input is at least MIN_INPUT_HEIGHT tall and centres its line in that box, so a
-    // marker laid out at the top sat above the typed text. Centre it in the same box.
-    ...(isNative ? { minHeight: MIN_INPUT_HEIGHT, textAlignVertical: "center" as const } : {}),
+    // Daseo delta 155: no longer centred in MIN_INPUT_HEIGHT. Android measures an empty input by
+    // its placeholder, so its height (and a centred line) moved and the hint sat a line below `$`.
+    // The input now draws its first line at the top too; both drop Android's font padding.
+    ...(isNative ? { includeFontPadding: false } : {}),
   },
   promptInput: {
     flex: 1,
@@ -2198,7 +2201,18 @@ const styles = StyleSheet.create((theme: Theme) => ({
           outlineWidth: 0,
           outlineColor: "transparent",
         } as object)
-      : {}),
+      : {
+          // Daseo delta 155: Android centres a multiline input's text by default; the first line
+          // (typed text and placeholder alike) goes to the top, where the `$` prompt is. The paste
+          // input is not React Native's TextInput, so the patched default font (delta 53) never
+          // reached it and the text and placeholder were drawn in the system face; name it here.
+          textAlignVertical: "top" as const,
+          includeFontPadding: false,
+          paddingTop: 0,
+          paddingBottom: 0,
+          paddingHorizontal: 0,
+          fontFamily: nativeRootFontFamily(theme.fontFamily.ui),
+        }),
   },
   textInputMonospace: {
     fontFamily: theme.fontFamily.mono,

@@ -3884,6 +3884,31 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      `history-query-client.test.ts`, `file-observer/index.test.ts`,
      `file-observer/internal/{paths,observation}.test.ts`.
 
+154. **The empty composer's prompt sits on the placeholder's line (phone); the sidebar "+" takes
+     a real press** (delta 155) — the owner's report on 2026-12-05: "`$` and the input are offset
+     when empty" and "the sidebar new-workspace + barely presses". - **Prompt.** Reproduced on the
+     Fold 7 (0.5.167): with the input empty, `~$` sat about one line (about 16 dp) above
+     "Message, @files, /commands"; on desktop web both start on the same y with line height 22.
+     Delta 115 centred the native marker in `MIN_INPUT_HEIGHT` assuming the input centres its line
+     in a 30 dp box, but the composer's input is the paste input (not React Native's TextInput),
+     which sets no padding, gravity or font padding of its own, centres multiline text on Android,
+     and measures an empty input by its placeholder. The input now draws its first line at the
+     top (`textAlignVertical: top`, padding 0, `includeFontPadding: false`), the marker is
+     top-aligned too, so the input's height no longer moves the line. The paste input never got
+     the patched default font (delta 53), so typed text and placeholder were in the system face
+     beside a D2Coding `$`; it now names the UI font. - **Sidebar "+".** The project row's "+" was
+     a 24 px target that only took a press on the icon square: in a real-mouse test (Playwright,
+     dev web) 2 of 7 presses opened New workspace (centre, and after the context menu); presses
+     16 px above or below centre, 13 px left, and any 10–20 px drift failed (the row is a dnd-kit
+     drag handle, 6 px activation). Now the hit box is the row's full 40 px height and 28 px wide
+     on desktop (look unchanged), 40 x 40 on touch (Android delivers a touch only inside every
+     ancestor, so the trailing actions stretch through the row padding instead of overhanging),
+     and a mouse press on the "+" or kebab no longer starts a row drag: 7 of 7 after. The
+     auto-create screen the "+" opens showed only a header until the workspace existed; it shows
+     a braille spinner. - **Key files:** `packages/app/src/composer/input/input.tsx`,
+     `packages/app/src/components/sidebar-workspace-list.tsx`,
+     `packages/app/src/screens/new-workspace-screen.tsx`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including

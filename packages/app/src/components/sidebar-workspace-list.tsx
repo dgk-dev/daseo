@@ -427,6 +427,17 @@ const prBadgeStyles = StyleSheet.create((theme) => ({
   },
 }));
 
+// Daseo delta 155: the project row is a drag handle (web mouse sensor, 6 px). A press that
+// starts on one of its buttons must not start a row drag: once a drag starts, dnd-kit swallows
+// the click, and a hand that drifts while clicking lost the "+" press.
+function stopRowDragActivation(event: { stopPropagation: () => void }) {
+  event.stopPropagation();
+}
+// React Native's View types have no mouse events; react-native-web forwards `onMouseDown`.
+const ROW_DRAG_GUARD_PROPS = platformIsWeb
+  ? ({ onMouseDown: stopRowDragActivation } as object)
+  : {};
+
 function ProjectRowTrailingActions({
   projectViewKey,
   displayName,
@@ -468,6 +479,7 @@ function ProjectRowTrailingActions({
         <View
           style={!actionsVisible && styles.projectKebabButtonHidden}
           pointerEvents={actionsVisible ? "auto" : "none"}
+          {...ROW_DRAG_GUARD_PROPS}
         >
           <ProjectKebabMenu
             projectViewKey={projectViewKey}
@@ -741,13 +753,11 @@ function NewWorktreeButton({
   const { t } = useTranslation();
   const newWorktreeKeys = useShortcutKeys("new-worktree");
 
+  // Daseo delta 155: the pressable is the whole hit box (row height, wider on touch); the 24px
+  // square inside it carries the look, so the target grows without the row or the icon moving.
   const pressableStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.projectIconActionButton,
-      !visible && styles.projectIconActionButtonHidden,
-      (Boolean(hovered) || pressed) && !loading && styles.projectIconActionButtonHovered,
-    ],
-    [visible, loading],
+    () => [styles.projectNewWorktreeHitBox, !visible && styles.projectIconActionButtonHidden],
+    [visible],
   );
 
   const handlePress = useCallback(
@@ -759,7 +769,11 @@ function NewWorktreeButton({
   );
 
   return (
-    <View style={styles.projectTrailingControlSlot} pointerEvents={visible ? "auto" : "none"}>
+    <View
+      style={styles.projectTrailingControlSlot}
+      pointerEvents={visible ? "auto" : "none"}
+      {...ROW_DRAG_GUARD_PROPS}
+    >
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild disabled={!visible}>
           <Pressable
@@ -772,18 +786,27 @@ function NewWorktreeButton({
             })}
             testID={testID}
           >
-            {({ hovered, pressed }) =>
-              loading ? (
-                <ThemedLoadingSpinner size={14} uniProps={foregroundMutedColorMapping} />
-              ) : (
-                <ThemedPlus
-                  size={15}
-                  uniProps={
-                    hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping
-                  }
-                />
-              )
-            }
+            {({ hovered, pressed }) => (
+              <View
+                style={[
+                  styles.projectIconActionButton,
+                  (Boolean(hovered) || pressed) &&
+                    !loading &&
+                    styles.projectIconActionButtonHovered,
+                ]}
+              >
+                {loading ? (
+                  <ThemedLoadingSpinner size={14} uniProps={foregroundMutedColorMapping} />
+                ) : (
+                  <ThemedPlus
+                    size={15}
+                    uniProps={
+                      hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping
+                    }
+                  />
+                )}
+              </View>
+            )}
           </Pressable>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="center" offset={8}>
@@ -2700,6 +2723,12 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: 2,
     flexShrink: 0,
+    // Daseo delta 155: on touch the actions take the row's full height (through its 8 px
+    // padding), so the "+" slot below can be a 40 px target. Android only delivers a touch to a
+    // view inside every ancestor's bounds, so the target cannot just overhang a 24 px box.
+    ...(platformIsNative
+      ? { alignSelf: "stretch" as const, marginVertical: -theme.spacing[2] }
+      : {}),
     // MoreVertical paints only around the center of its 14px SVG. Keep the 24px controls,
     // but pull their painted edge through the unused view-box space onto the row rail.
     marginRight: -6,
@@ -2719,11 +2748,24 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   projectTrailingControlSlot: {
-    width: 24,
-    height: 24,
+    width: platformIsNative ? 40 : 24,
+    height: platformIsNative ? undefined : 24,
+    alignSelf: platformIsNative ? "stretch" : undefined,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  // Daseo delta 155: the "+" hit box around its 24 px look. Desktop: the row's full 40 px height
+  // and 2 px either side (stopping at the kebab's edge; the browser hit-tests the overhang).
+  // Touch: the whole 40 x 40 slot.
+  projectNewWorktreeHitBox: {
+    position: "absolute",
+    alignItems: "center",
+    justifyContent: "center",
+    top: platformIsNative ? 0 : -8,
+    bottom: platformIsNative ? 0 : -8,
+    left: platformIsNative ? 0 : -2,
+    right: platformIsNative ? 0 : -2,
   },
   projectActionTooltipRow: {
     flexDirection: "row",
