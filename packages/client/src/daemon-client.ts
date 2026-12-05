@@ -131,6 +131,7 @@ import type {
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import type { AgentInterruptSource } from "@getpaseo/protocol/agent-interrupt";
 import type { E2EEV2ClientConfig } from "@getpaseo/relay/e2ee";
 import { terminalSubscriptionKey } from "@getpaseo/protocol/terminal-subscription-key";
 import {
@@ -693,6 +694,11 @@ export interface AgentForkContextOptions {
 type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
 type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloadSchema>;
 type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
+export interface CancelAgentOptions {
+  /** Daseo delta 157: what asked for the interrupt; the daemon logs it and shows it in the chat. */
+  source?: AgentInterruptSource;
+}
+
 export interface ShutdownServerOptions {
   requestId?: string;
   timeout?: number;
@@ -3620,12 +3626,13 @@ export class DaemonClient {
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<void> {
+  async cancelAgent(agentId: string, options?: CancelAgentOptions): Promise<void> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "cancel_agent_request",
       agentId,
       requestId,
+      ...(options?.source ? { source: options.source } : {}),
     });
     const payload = await this.sendRequest({
       requestId,

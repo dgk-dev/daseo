@@ -3920,6 +3920,41 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      composer's value and the native text are empty. The input keeps its accessibility label.
      Web keeps the native placeholder. - **Key files:** `packages/app/src/composer/input/input.tsx`.
 
+156. **Escape interrupts on the second press; every interrupt names its cause in the chat**
+     (delta 157) — the owner kept finding sessions "stopped for no reason": on 2026-12-06 01:35
+     KST the daemon logged `Cancel request received` from the Mac app 20 s after a message was sent,
+     one of 32 cancel requests in 8 days, none with a known source. A single Escape anywhere in
+     the pane (focus scope `message-input` or `other`) interrupted with no confirmation. -
+     **Double Escape.** The first Escape while the agent runs arms the interrupt for 2 s and the
+     hint line's `interrupt` word turns into `esc again to interrupt` (accent); a second Escape
+     inside the window interrupts. The window ending, the run ending, another agent, or the pane
+     losing focus disarms. The pure unit is `composer/interrupt-arming.ts` (clock injected). The
+     interrupt word, the send button while running, and the MCP tool stay one press; phones have
+     no Escape. - **Escape another surface takes.** The global shortcut listener and the web
+     overlay listener (menus, lightbox, modal sheets) are both window capture listeners, so an
+     overlay's `stopImmediatePropagation` did not reliably keep Escape away from the interrupt
+     binding: Escape that closed a menu also interrupted. The dispatcher now leaves Escape to an
+     open web overlay; an Escape the open autocomplete takes neither arms nor counts and clears
+     an armed interrupt; IME composition was already skipped. - **Source on the wire.**
+     `cancel_agent_request` gains an optional `source` (an open string: `escape`, `button`,
+     `voice`, `tool`, `other`; normalized after validation in `protocol/agent-interrupt.ts`).
+     The daemon logs it as a structured field (`source: "unknown"` from older clients). - **The
+     line in the chat.** When a client or the MCP tool interrupts and the turn ends canceled,
+     the daemon appends one marker row: an assistant row with empty text, `turnOutcome:
+"canceled"`, and `interrupt: { source }`; the app shows it as a muted system line
+     `interrupted (esc)` / `(button)` / `(voice)` / `(tool)` / `(other)` / `interrupted`. It is
+     a timeline row, so a reload or another device shows it. A new item type would make an
+     older app reject the whole timeline page; an older app already reads an empty canceled
+     assistant row as "mark this turn's answer canceled" and shows nothing. The daemon's own
+     cancels before reload, replace, or rewind add no marker. The marker row is never merged
+     into the answer before it, and the last-answer pick (`lastAssistantRun`) skips an empty
+     run, so a parent's finished notice still quotes the real answer. - **Key files:**
+     `packages/app/src/composer/{interrupt-arming,index,actions,hint-line}.ts(x)`,
+     `packages/app/src/hooks/use-keyboard-shortcuts.ts`, `packages/app/src/types/stream.ts`,
+     `packages/protocol/src/{agent-interrupt,messages,agent-types,wait-noted}.ts`,
+     `packages/server/src/server/agent/{agent-manager,lifecycle-command,timeline-projection}.ts`,
+     `packages/server/src/server/session.ts`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including

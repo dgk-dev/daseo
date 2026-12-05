@@ -23,7 +23,7 @@ describe("isWaitNotedReply", () => {
 
 describe("lastAssistantRun", () => {
   interface Item {
-    role: "assistant" | "user";
+    role: "assistant" | "user" | "tool";
     text: string;
   }
   const run = (items: Item[]) =>
@@ -57,5 +57,22 @@ describe("lastAssistantRun", () => {
     ).toEqual({ text: "report", startIndex: 0 });
     expect(run([{ role: "assistant", text: "[wait noted]" }])).toBeNull();
     expect(run([])).toBeNull();
+  });
+
+  it("skips an empty run such as the interrupt marker row after a tool call", () => {
+    expect(
+      run([
+        { role: "assistant", text: "partial answer" },
+        { role: "tool", text: "" },
+        { role: "assistant", text: "" },
+      ]),
+    ).toEqual({ text: "partial answer", startIndex: 0 });
+    expect(
+      run([
+        { role: "assistant", text: "answer" },
+        { role: "assistant", text: "" },
+      ]),
+    ).toEqual({ text: "answer", startIndex: 0 });
+    expect(run([{ role: "assistant", text: "" }])).toBeNull();
   });
 });

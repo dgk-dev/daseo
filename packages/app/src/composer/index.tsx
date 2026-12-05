@@ -61,6 +61,13 @@ import {
   type QuickAskComposerRequest,
 } from "./input/input";
 import type { ImageAttachment, MessagePayload } from "./types";
+import {
+  IDLE_INTERRUPT_ARMING,
+  INTERRUPT_ARM_WINDOW_MS,
+  pressInterruptEscape,
+  type InterruptArming,
+} from "./interrupt-arming";
+import type { AgentInterruptSource } from "@getpaseo/protocol/agent-interrupt";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
 import { encodeImages } from "@/utils/encode-images";
@@ -583,7 +590,8 @@ interface DispatchComposerKeyboardActionArgs {
   isAgentRunning: boolean;
   isCancellingAgent: boolean;
   isConnected: boolean;
-  handleCancelAgent: () => void;
+  /** Daseo delta 157: one Escape arms the interrupt, the second inside the window interrupts. */
+  handleInterruptEscape: () => void;
   focusMessageInputForKeyboardAction: () => void;
 }
 
@@ -595,7 +603,7 @@ function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs
     isAgentRunning,
     isCancellingAgent,
     isConnected,
-    handleCancelAgent,
+    handleInterruptEscape,
     focusMessageInputForKeyboardAction,
   } = args;
   if (!isPaneFocused) return false;
@@ -603,7 +611,7 @@ function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs
   if (action.id === "agent.interrupt") {
     if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return true;
     if (!isAgentRunning || isCancellingAgent || !isConnected) return false;
-    handleCancelAgent();
+    handleInterruptEscape();
     return true;
   }
 
@@ -1073,6 +1081,8 @@ interface ComposerCancelButtonProps {
   handleCancelAgent: () => void;
   isConnected: boolean;
   isCancellingAgent: boolean;
+  /** Daseo delta 157: the first Escape armed the interrupt; the word asks for the second. */
+  isInterruptArmed: boolean;
   agentInterruptKeys: ReturnType<typeof useShortcutKeys>;
   t: TFunction;
 }
@@ -1082,6 +1092,7 @@ function ComposerCancelButton({
   handleCancelAgent,
   isConnected,
   isCancellingAgent,
+  isInterruptArmed,
   agentInterruptKeys,
   t,
 }: ComposerCancelButtonProps) {
@@ -1103,7 +1114,11 @@ function ComposerCancelButton({
           <>
             {isCancellingAgent ? <ThemedStopSpinner size="small" /> : null}
             <HintKeycap chord={agentInterruptKeys} />
-            <HintWord active={Boolean(hovered) || pressed}>{HINT_LINE_LABELS.interrupt}</HintWord>
+            {isInterruptArmed ? (
+              <HintWord accent>{HINT_LINE_LABELS.interruptArmed}</HintWord>
+            ) : (
+              <HintWord active={Boolean(hovered) || pressed}>{HINT_LINE_LABELS.interrupt}</HintWord>
+            )}
           </>
         )}
       </TooltipTrigger>
@@ -1470,6 +1485,9 @@ export function Composer({
   });
   const autocompleteOnKeyPressRef = useRef(autocomplete.onKeyPress);
   autocompleteOnKeyPressRef.current = autocomplete.onKeyPress;
+  // The open autocomplete takes Escape (use-autocomplete closes it), so it never arms an interrupt.
+  const autocompleteOwnsEscapeRef = useRef(false);
+  autocompleteOwnsEscapeRef.current = autocomplete.isVisible && autocomplete.options.length > 0;
 
   // Clear the send error when the user edits the input, not when a failed message is restored.
   const sendErrorAnchorRef = useRef<SendErrorAnchor | null>(null);
@@ -2002,39 +2020,74 @@ export function Composer({
     [openAttachment],
   );
 
-  const handleCancelAgent = useCallback(() => {
-    if (!isComposerOwner()) return;
-    const targetAgentId = agentIdRef.current;
-    const cancellation = cancelComposerAgent({
+  const cancelAgentFrom = useCallback(
+    (source: AgentInterruptSource) => {
+      if (!isComposerOwner()) return;
+      const targetAgentId = agentIdRef.current;
+      const cancellation = cancelComposerAgent({
+        client,
+        agentId: targetAgentId,
+        isAgentRunning,
+        isCancellingAgent,
+        isConnected,
+        source,
+      });
+      if (!cancellation) return;
+      const requestId = beginAgentCancellation(serverId, targetAgentId);
+      void cancellation
+        .catch((error) => {
+          const message = resolveErrorMessage(error);
+          if (message && message.trim().length > 0) {
+            toastErrorRef.current(message);
+          }
+        })
+        .finally(() => {
+          settleAgentCancellation(serverId, targetAgentId, requestId);
+        });
+      if (isPaneFocusedRef.current) messageInputRef.current?.focus();
+    },
+    [
+      beginAgentCancellation,
       client,
-      agentId: targetAgentId,
       isAgentRunning,
       isCancellingAgent,
       isConnected,
+      isComposerOwner,
+      serverId,
+      settleAgentCancellation,
+    ],
+  );
+  const handleCancelAgent = useCallback(() => cancelAgentFrom("button"), [cancelAgentFrom]);
+
+  // Daseo delta 157: Escape interrupts on the second press inside the window. The ref answers a
+  // second press that lands before React re-renders; the state drives the hint line.
+  const interruptArmingRef = useRef<InterruptArming>(IDLE_INTERRUPT_ARMING);
+  const [isInterruptArmed, setIsInterruptArmed] = useState(false);
+  const disarmInterrupt = useCallback(() => {
+    interruptArmingRef.current = IDLE_INTERRUPT_ARMING;
+    setIsInterruptArmed(false);
+  }, []);
+  const handleInterruptEscape = useCallback(() => {
+    const result = pressInterruptEscape(interruptArmingRef.current, {
+      now: Date.now(),
+      agentId: agentIdRef.current,
+      consumed: autocompleteOwnsEscapeRef.current,
     });
-    if (!cancellation) return;
-    const requestId = beginAgentCancellation(serverId, targetAgentId);
-    void cancellation
-      .catch((error) => {
-        const message = resolveErrorMessage(error);
-        if (message && message.trim().length > 0) {
-          toastErrorRef.current(message);
-        }
-      })
-      .finally(() => {
-        settleAgentCancellation(serverId, targetAgentId, requestId);
-      });
-    if (isPaneFocusedRef.current) messageInputRef.current?.focus();
-  }, [
-    beginAgentCancellation,
-    client,
-    isAgentRunning,
-    isCancellingAgent,
-    isConnected,
-    isComposerOwner,
-    serverId,
-    settleAgentCancellation,
-  ]);
+    interruptArmingRef.current = result.arming;
+    setIsInterruptArmed(result.arming.status === "armed");
+    if (result.interrupt) cancelAgentFrom("escape");
+  }, [cancelAgentFrom]);
+  useEffect(() => {
+    if (!isInterruptArmed) return undefined;
+    const timer = setTimeout(disarmInterrupt, INTERRUPT_ARM_WINDOW_MS);
+    return () => clearTimeout(timer);
+  }, [disarmInterrupt, isInterruptArmed]);
+  useEffect(() => {
+    disarmInterrupt();
+  }, [agentId, disarmInterrupt]);
+  useEffect(() => {
+    if (!isAgentRunning || !isPaneFocused) disarmInterrupt();
+  }, [disarmInterrupt, isAgentRunning, isPaneFocused]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef, isComposerOwner);
@@ -2049,12 +2102,12 @@ export function Composer({
         isAgentRunning,
         isCancellingAgent,
         isConnected,
-        handleCancelAgent,
+        handleInterruptEscape,
         focusMessageInputForKeyboardAction,
       }),
     [
       focusMessageInputForKeyboardAction,
-      handleCancelAgent,
+      handleInterruptEscape,
       isAgentRunning,
       isCancellingAgent,
       isConnected,
@@ -2268,11 +2321,20 @@ export function Composer({
         handleCancelAgent={handleCancelAgent}
         isConnected={isConnected}
         isCancellingAgent={isCancellingAgent}
+        isInterruptArmed={isInterruptArmed}
         agentInterruptKeys={agentInterruptKeys}
         t={t}
       />
     ),
-    [agentInterruptKeys, cancelButtonStyle, handleCancelAgent, isCancellingAgent, isConnected, t],
+    [
+      agentInterruptKeys,
+      cancelButtonStyle,
+      handleCancelAgent,
+      isCancellingAgent,
+      isConnected,
+      isInterruptArmed,
+      t,
+    ],
   );
 
   const rightContent = useMemo(

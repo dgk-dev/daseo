@@ -17,7 +17,8 @@ export function isWaitNotedReply(text: string): boolean {
 
 /**
  * The text of the last contiguous run of assistant messages, skipping runs that are only the
- * wait-noted reply. `items` is read newest-first through `at`; non-assistant items separate runs.
+ * wait-noted reply or empty (the daemon's interrupt marker row, Daseo delta 157, has no text).
+ * `items` is read newest-first through `at`; non-assistant items separate runs.
  */
 export function lastAssistantRun<T>(
   length: number,
@@ -32,7 +33,7 @@ export function lastAssistantRun<T>(
     if (text === null) {
       if (chunks.length === 0) continue;
       const joined = chunks.toReversed().join("");
-      if (!isWaitNotedReply(joined)) return { text: joined, startIndex };
+      if (isReportableRun(joined)) return { text: joined, startIndex };
       chunks = [];
       continue;
     }
@@ -41,5 +42,9 @@ export function lastAssistantRun<T>(
   }
   if (chunks.length === 0) return null;
   const joined = chunks.toReversed().join("");
-  return isWaitNotedReply(joined) ? null : { text: joined, startIndex };
+  return isReportableRun(joined) ? { text: joined, startIndex } : null;
+}
+
+function isReportableRun(text: string): boolean {
+  return text.length > 0 && !isWaitNotedReply(text);
 }

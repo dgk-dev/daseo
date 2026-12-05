@@ -1119,7 +1119,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         console.warn("[Session] cancelAgent skipped: daemon unavailable");
         return;
       }
-      void client.cancelAgent(agentId).catch((error) => {
+      void client.cancelAgent(agentId, { source: "other" }).catch((error) => {
         console.error("[Session] Failed to cancel agent:", error);
       });
     },

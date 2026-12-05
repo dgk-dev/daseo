@@ -1,3 +1,4 @@
+import { hasActiveWebOverlay } from "@/lib/overlay-root";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
 import { getIsElectronRuntime } from "@/constants/layout";
@@ -323,6 +324,14 @@ export function useKeyboardShortcuts({
       // During IME composition, Enter confirms the candidate selection and must
       // not route through global shortcuts like message send.
       if (isImeComposingKeyboardEvent(event)) {
+        return;
+      }
+
+      // Daseo delta 157: an open web overlay (menu, lightbox, modal sheet) closes on Escape in
+      // its own window capture listener. Which of the two listeners runs first depends on when
+      // each attached, so the overlay's stopImmediatePropagation does not reliably keep Escape
+      // from the agent interrupt binding. Escape belongs to the overlay.
+      if (event.key === "Escape" && hasActiveWebOverlay()) {
         return;
       }
 

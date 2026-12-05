@@ -343,24 +343,29 @@ const passthroughEncodeImages = async (images: AttachmentMetadata[]) =>
 
 describe("cancelComposerAgent", () => {
   function baseInput(): {
-    client: ComposerCancelClient & { canceledIds: string[] };
+    client: ComposerCancelClient & { canceledIds: string[]; sources: Array<string | undefined> };
     agentId: string;
     isAgentRunning: boolean;
     isCancellingAgent: boolean;
     isConnected: boolean;
+    source: "escape" | "button";
   } {
     const canceledIds: string[] = [];
+    const sources: Array<string | undefined> = [];
     return {
       client: {
         canceledIds,
-        cancelAgent: async (id) => {
+        sources,
+        cancelAgent: async (id, options) => {
           canceledIds.push(id);
+          sources.push(options?.source);
         },
       },
       agentId: "agent",
       isAgentRunning: true,
       isCancellingAgent: false,
       isConnected: true,
+      source: "button",
     };
   }
 
@@ -370,6 +375,13 @@ describe("cancelComposerAgent", () => {
     expect(result).not.toBeNull();
     await result;
     expect(input.client.canceledIds).toEqual(["agent"]);
+    expect(input.client.sources).toEqual(["button"]);
+  });
+
+  it("sends the interrupt source with the cancel request", async () => {
+    const input = { ...baseInput(), source: "escape" as const };
+    await cancelComposerAgent(input);
+    expect(input.client.sources).toEqual(["escape"]);
   });
 
   it("returns a rejected cancel request to the composer", async () => {

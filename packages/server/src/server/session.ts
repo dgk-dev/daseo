@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
 import { homedir } from "node:os";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
+import { normalizeAgentInterruptSource } from "@getpaseo/protocol/agent-interrupt";
 import {
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
@@ -2405,7 +2406,7 @@ export class Session {
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
       case "cancel_agent_request":
-        return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
+        return this.handleCancelAgentRequest(msg.agentId, msg.requestId, msg.source);
       case "agent_permission_response":
         return this.handleAgentPermissionResponse(msg.agentId, msg.requestId, msg.response);
       case "clear_agent_attention":
@@ -4096,13 +4097,23 @@ export class Session {
     }
   }
 
-  private async handleCancelAgentRequest(agentId: string, requestId?: string): Promise<void> {
-    this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
+  private async handleCancelAgentRequest(
+    agentId: string,
+    requestId?: string,
+    rawSource?: string,
+  ): Promise<void> {
+    // Daseo delta 157: an older client sends no source; it is logged as "unknown".
+    const source = normalizeAgentInterruptSource(rawSource);
+    this.sessionLogger.info(
+      { agentId, source: source ?? "unknown" },
+      `Cancel request received for agent ${agentId}`,
+    );
 
     try {
       await cancelAgentRunCommand(
         { agentManager: this.agentManager, logger: this.sessionLogger },
         agentId,
+        { interrupt: { source } },
       );
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);

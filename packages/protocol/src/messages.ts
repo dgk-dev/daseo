@@ -730,6 +730,10 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     phase: z.enum(["commentary", "final_answer"]).optional(),
     turnOutcome: z.enum(["completed", "failed", "canceled"]).optional(),
+    // Daseo delta 157: the daemon's interrupt marker row (empty text, turnOutcome canceled). An
+    // older app treats an empty canceled assistant row as "this turn was canceled" and shows
+    // nothing; a newer app shows `interrupted (<source>)`. source is an open string.
+    interrupt: z.object({ source: z.string().nullable().optional() }).optional(),
   }),
   z.object({
     type: z.literal("reasoning"),
@@ -1675,6 +1679,10 @@ export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
   agentId: z.string(),
   requestId: z.string().optional(),
+  // Daseo delta 157: what asked for the interrupt (escape, button, voice, tool, other). An open
+  // string so a newer app's value never fails an older daemon; normalized after validation by
+  // normalizeAgentInterruptSource. Absent from older clients.
+  source: z.string().optional(),
 });
 
 export const RestartServerRequestMessageSchema = z.object({

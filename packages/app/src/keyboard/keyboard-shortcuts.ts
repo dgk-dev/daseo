@@ -1152,7 +1152,7 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     help: {
       id: "agent-interrupt",
       section: "agent-input",
-      label: "Interrupt agent",
+      label: "Interrupt agent (press twice)",
     },
   },
   {

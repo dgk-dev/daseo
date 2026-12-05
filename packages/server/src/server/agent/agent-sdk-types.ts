@@ -4,6 +4,7 @@ import type {
   AgentTaskItem,
   AssistantMessagePhase,
   AssistantTurnOutcome,
+  AgentInterruptMarkerPayload,
   ProviderOptions,
   ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
@@ -407,6 +408,8 @@ export type AgentTimelineItem =
       messageId?: string;
       phase?: AssistantMessagePhase;
       turnOutcome?: AssistantTurnOutcome;
+      /** Daseo delta 157: set only on the daemon's interrupt marker row (empty text). */
+      interrupt?: AgentInterruptMarkerPayload;
     }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem

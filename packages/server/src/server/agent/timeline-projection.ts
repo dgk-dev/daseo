@@ -229,9 +229,13 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
     const crossesTerminalBoundary =
       previousAssistant.turnOutcome !== undefined &&
       previousAssistant.turnOutcome !== entryAssistant.turnOutcome;
+    // Daseo delta 157: the interrupt marker row stays its own row so its marker survives.
+    const isInterruptMarker =
+      previousAssistant.interrupt !== undefined || entryAssistant.interrupt !== undefined;
     if (
       hasConflictingPhase ||
       crossesTerminalBoundary ||
+      isInterruptMarker ||
       previousAssistant.messageId !== entryAssistant.messageId
     ) {
       output.push(entry);

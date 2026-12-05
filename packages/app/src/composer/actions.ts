@@ -1,4 +1,5 @@
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
+import type { AgentInterruptSource } from "@getpaseo/protocol/agent-interrupt";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
@@ -94,7 +95,10 @@ export interface ComposerSendClient {
 }
 
 export interface ComposerCancelClient {
-  cancelAgent: (agentId: string) => Promise<void> | void;
+  cancelAgent: (
+    agentId: string,
+    options?: { source?: AgentInterruptSource },
+  ) => Promise<void> | void;
 }
 
 export interface MessageSubmissionWriter {
@@ -258,13 +262,15 @@ export interface CancelComposerAgentInput {
   isAgentRunning: boolean;
   isCancellingAgent: boolean;
   isConnected: boolean;
+  /** Daseo delta 157: what asked for the interrupt; the daemon logs it and shows it in the chat. */
+  source: AgentInterruptSource;
 }
 
 export function cancelComposerAgent(input: CancelComposerAgentInput): Promise<void> | null {
   if (!input.isAgentRunning || input.isCancellingAgent) return null;
   if (!input.isConnected || !input.client) return null;
   try {
-    return Promise.resolve(input.client.cancelAgent(input.agentId));
+    return Promise.resolve(input.client.cancelAgent(input.agentId, { source: input.source }));
   } catch (error) {
     return Promise.reject(error);
   }

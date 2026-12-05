@@ -40,6 +40,30 @@ describe("projectTimelineRows", () => {
     expect(projected[0]?.collapsed).toContain("assistant_merge");
   });
 
+  test("keeps the interrupt marker row apart from the canceled answer before it", () => {
+    const rows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: "2026-12-06T00:00:00.000Z",
+        item: { type: "assistant_message", text: "partial", turnOutcome: "canceled" },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-12-06T00:00:00.100Z",
+        item: {
+          type: "assistant_message",
+          text: "",
+          turnOutcome: "canceled",
+          interrupt: { source: "escape" },
+        },
+      },
+    ];
+
+    const projected = projectTimelineRows({ rows, mode: "projected" });
+
+    expect(projected.map((entry) => entry.item)).toEqual([rows[0]!.item, rows[1]!.item]);
+  });
+
   test("merges adjacent assistant chunks with the same message id in projected mode", () => {
     const rows: AgentTimelineRow[] = [
       {

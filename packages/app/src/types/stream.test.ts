@@ -2665,3 +2665,57 @@ describe("turn lifecycle events", () => {
     );
   });
 });
+
+// Daseo delta 157: the daemon's interrupt marker row.
+describe("interrupt marker row", () => {
+  function timeline(item: Extract<AgentStreamEventPayload, { type: "timeline" }>["item"]) {
+    return {
+      type: "timeline",
+      provider: "claude",
+      item,
+    } as const satisfies AgentStreamEventPayload;
+  }
+
+  it("shows one muted line naming the source and marks the turn's answer canceled", () => {
+    const state = hydrateStreamState([
+      { event: timeline({ type: "user_message", text: "go" }), timestamp: new Date(1_000) },
+      {
+        event: timeline({ type: "assistant_message", text: "partial" }),
+        timestamp: new Date(2_000),
+      },
+      {
+        event: timeline({
+          type: "assistant_message",
+          text: "",
+          turnOutcome: "canceled",
+          interrupt: { source: "escape" },
+        }),
+        timestamp: new Date(3_000),
+      },
+    ]);
+
+    expect(state.map((item) => item.kind)).toEqual([
+      "user_message",
+      "assistant_message",
+      "activity_log",
+    ]);
+    expect(state[1]).toMatchObject({ text: "partial", turnOutcome: "canceled" });
+    expect(state[2]).toMatchObject({ activityType: "system", message: "interrupted (esc)" });
+  });
+
+  it("says only interrupted when the client did not name a source", () => {
+    const state = hydrateStreamState([
+      {
+        event: timeline({
+          type: "assistant_message",
+          text: "",
+          turnOutcome: "canceled",
+          interrupt: { source: null },
+        }),
+        timestamp: new Date(1_000),
+      },
+    ]);
+    expect(state).toHaveLength(1);
+    expect(state[0]).toMatchObject({ kind: "activity_log", message: "interrupted" });
+  });
+});

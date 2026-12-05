@@ -16,6 +16,7 @@ import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { isWaitNotedReply, lastAssistantRun } from "@getpaseo/protocol/wait-noted";
+import type { AgentInterruptMarker } from "@getpaseo/protocol/agent-interrupt";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
@@ -70,7 +71,11 @@ import {
 } from "./agent-stream-coalescer.js";
 import type { AssistantImageSnapshotter } from "../assistant-image-snapshots/assistant-image-snapshotter.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { AgentRunState, type ForegroundTurnWaiter } from "./agent-run-state.js";
+import {
+  AgentRunState,
+  type ForegroundTurnWaiter,
+  type TrackedAgentRun,
+} from "./agent-run-state.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import { withSystemPromptOrigin } from "./agent-prompt.js";
 import { stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtime-mcp-config.js";
@@ -142,6 +147,14 @@ export class AgentRunCancellationError extends Error {
     );
     this.name = "AgentRunCancellationError";
   }
+}
+
+export interface CancelAgentRunOptions {
+  /**
+   * Daseo delta 157: set when a client or tool asked for this interrupt (never for the daemon's
+   * own cancels before reload, replace, or rewind); a canceled turn then shows the marker.
+   */
+  interrupt?: AgentInterruptMarker;
 }
 
 export type AgentRunCancellationResult =
@@ -762,6 +775,11 @@ export class AgentManager {
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   /** Agents whose "finished" attention is held until their background waits have woken them. */
   private readonly deferredFinishes = new Set<string>();
+  /**
+   * Daseo delta 157: a client asked to interrupt this agent's run. The terminal event of that
+   * run consumes it; a canceled turn gets an interrupt marker row naming the source.
+   */
+  private readonly pendingInterruptMarkers = new Map<string, AgentInterruptMarker>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
@@ -3103,7 +3121,10 @@ export class AgentManager {
     }
   }
 
-  async cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
+  async cancelAgentRun(
+    agentId: string,
+    options?: CancelAgentRunOptions,
+  ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -3112,6 +3133,22 @@ export class AgentManager {
       return { status: "not_running" };
     }
 
+    if (!options?.interrupt) {
+      return await this.interruptRun(agent, run);
+    }
+    this.pendingInterruptMarkers.set(agentId, options.interrupt);
+    try {
+      return await this.interruptRun(agent, run);
+    } finally {
+      this.pendingInterruptMarkers.delete(agentId);
+    }
+  }
+
+  private async interruptRun(
+    agent: ActiveManagedAgent,
+    run: TrackedAgentRun,
+  ): Promise<AgentRunCancellationResult> {
+    const agentId = agent.id;
     const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
@@ -4247,6 +4284,14 @@ export class AgentManager {
       terminalDisposition,
       fromHistory: options?.fromHistory === true,
     });
+    // After the outcome mark, so the turn's own answer row is the one marked canceled.
+    this.recordInterruptMarkerIfNeeded({
+      agent,
+      event,
+      eventTurnId,
+      terminalDisposition,
+      fromHistory: options?.fromHistory === true,
+    });
 
     if (!options?.fromHistory) {
       if (isTurnTerminalEvent(event)) {
@@ -4904,6 +4949,55 @@ export class AgentManager {
       terminalTurnOutcome(input.event.type),
     );
     if (row) this.enqueueDurableTimelineUpdate(input.agentId, row);
+  }
+
+  /**
+   * Daseo delta 157: the run a client asked to interrupt ended. A canceled turn gets one marker
+   * row (empty assistant text, turnOutcome canceled, interrupt.source) that the app shows as
+   * `interrupted (esc)`. An older app reads an empty canceled assistant row as "this turn was
+   * canceled" and shows nothing. Any other terminal outcome only drops the pending marker.
+   */
+  private recordInterruptMarkerIfNeeded(input: {
+    agent: ManagedAgent;
+    event: AgentStreamEvent;
+    eventTurnId: string | undefined;
+    terminalDisposition: ActiveTurnTerminalDisposition;
+    fromHistory: boolean;
+  }): void {
+    const { agent, event, eventTurnId } = input;
+    if (input.fromHistory || input.terminalDisposition === "stale" || !isTurnTerminalEvent(event)) {
+      return;
+    }
+    const marker = this.pendingInterruptMarkers.get(agent.id);
+    if (!marker) return;
+    this.pendingInterruptMarkers.delete(agent.id);
+    if (event.type !== "turn_canceled" || !this.timelineStore.has(agent.id)) return;
+
+    const item: AgentTimelineItem = {
+      type: "assistant_message",
+      text: "",
+      turnOutcome: "canceled",
+      interrupt: { source: marker.source },
+    };
+    const row = this.recordTimeline(
+      agent.id,
+      item,
+      eventTurnId ? { turnId: eventTurnId } : undefined,
+    );
+    this.dispatchStream(
+      agent.id,
+      {
+        type: "timeline",
+        item,
+        provider: agent.provider,
+        ...(eventTurnId ? { turnId: eventTurnId } : {}),
+      },
+      {
+        seq: row.seq,
+        epoch: this.timelineStore.getEpoch(agent.id),
+        timestamp: row.timestamp,
+      },
+    );
   }
 
   private formatTurnFailedMessage(

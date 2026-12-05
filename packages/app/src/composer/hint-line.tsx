@@ -31,6 +31,8 @@ export const HINT_LINE_LABELS = {
   mute: "mute",
   unmute: "unmute",
   interrupt: "interrupt",
+  // Daseo delta 157: the first Escape armed the interrupt; the second inside the window sends it.
+  interruptArmed: "esc again to interrupt",
   bottom: "bottom",
   bottomArrow: "↓",
 } as const;

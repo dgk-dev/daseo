@@ -6,6 +6,11 @@ export type AgentProvider = string;
 export type AssistantMessagePhase = "commentary" | "final_answer";
 export type AssistantTurnOutcome = "completed" | "failed" | "canceled";
 
+/** Wire shape of an interrupt marker; `source` is an open string (see agent-interrupt.ts). */
+export interface AgentInterruptMarkerPayload {
+  source?: string | null;
+}
+
 export interface AgentMetadata {
   [key: string]: unknown;
 }
@@ -406,6 +411,8 @@ export type AgentTimelineItem =
       phase?: AssistantMessagePhase;
       /** Canonical terminal state for the turn ending at this assistant item. */
       turnOutcome?: AssistantTurnOutcome;
+      /** Daseo delta 157: set only on the daemon's interrupt marker row (empty text). */
+      interrupt?: AgentInterruptMarkerPayload;
     }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem

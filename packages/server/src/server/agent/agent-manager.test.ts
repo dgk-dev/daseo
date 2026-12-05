@@ -1777,6 +1777,119 @@ test("cancelAgentRun succeeds when the provider queues completion before rejecti
   }
 });
 
+// Daseo delta 157: a client-requested interrupt leaves a marker row naming its source.
+function interruptMarkers(manager: AgentManager, agentId: string) {
+  return manager
+    .getTimeline(agentId)
+    .filter((item) => item.type === "assistant_message" && item.interrupt !== undefined);
+}
+
+async function cancelingInterruptFixture(name: string, agentId: string, turnId: string) {
+  return await createControlledInterruptFixture({
+    name,
+    agentId,
+    turnId,
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "timeline",
+        provider: session.provider,
+        turnId,
+        item: { type: "assistant_message", text: "partial answer" },
+      });
+      session.pushEvent({
+        type: "turn_canceled",
+        provider: session.provider,
+        turnId,
+        reason: "interrupted",
+      });
+    },
+  });
+}
+
+test("cancelAgentRun with an interrupt source appends one marker row after the answer", async () => {
+  const fixture = await cancelingInterruptFixture(
+    "interrupt-marker",
+    "00000000-0000-4000-8000-000000000307",
+    "marker-turn",
+  );
+  try {
+    await fixture.startForegroundRun();
+    await expect(
+      fixture.manager.cancelAgentRun(fixture.agentId, { interrupt: { source: "escape" } }),
+    ).resolves.toEqual({ status: "settled" });
+
+    const timeline = fixture.manager.getTimeline(fixture.agentId);
+    expect(timeline.at(-2)).toMatchObject({
+      type: "assistant_message",
+      text: "partial answer",
+      turnOutcome: "canceled",
+    });
+    expect(timeline.at(-1)).toEqual({
+      type: "assistant_message",
+      text: "",
+      turnOutcome: "canceled",
+      interrupt: { source: "escape" },
+    });
+    expect(interruptMarkers(fixture.manager, fixture.agentId)).toHaveLength(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("cancelAgentRun records an unknown source as a marker without one", async () => {
+  const fixture = await cancelingInterruptFixture(
+    "interrupt-marker-unknown",
+    "00000000-0000-4000-8000-000000000308",
+    "marker-unknown-turn",
+  );
+  try {
+    await fixture.startForegroundRun();
+    await fixture.manager.cancelAgentRun(fixture.agentId, { interrupt: { source: null } });
+    expect(interruptMarkers(fixture.manager, fixture.agentId)).toEqual([
+      { type: "assistant_message", text: "", turnOutcome: "canceled", interrupt: { source: null } },
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("the daemon's own cancel without an interrupt leaves no marker row", async () => {
+  const fixture = await cancelingInterruptFixture(
+    "interrupt-no-marker",
+    "00000000-0000-4000-8000-000000000309",
+    "no-marker-turn",
+  );
+  try {
+    await fixture.startForegroundRun();
+    await fixture.manager.cancelAgentRun(fixture.agentId);
+    expect(interruptMarkers(fixture.manager, fixture.agentId)).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("an interrupt whose turn completes instead leaves no marker row", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "interrupt-completed-instead",
+    agentId: "00000000-0000-4000-8000-000000000310",
+    turnId: "completed-instead-turn",
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_completed",
+        provider: session.provider,
+        turnId: "completed-instead-turn",
+      });
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    await fixture.manager.cancelAgentRun(fixture.agentId, { interrupt: { source: "button" } });
+    expect(interruptMarkers(fixture.manager, fixture.agentId)).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("listProviderAvailability uses registered client keys, including custom providers", async () => {
   const customClient: AgentClient = {
     provider: "zai",

@@ -2315,6 +2315,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       const { cancelled } = await cancelAgentRunCommand(
         { agentManager, logger: childLogger },
         agentId,
+        { interrupt: { source: "tool" } },
       );
       return {
         content: [],

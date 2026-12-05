@@ -5,6 +5,7 @@ import type {
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { formatAgentInterruptLabel } from "@getpaseo/protocol/agent-interrupt";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 import { splitMarkdownBlocks } from "@/utils/split-markdown-blocks";
@@ -1534,6 +1535,29 @@ function appendAgentToolCall(
   return [...state, item];
 }
 
+/**
+ * Daseo delta 157: the daemon's interrupt marker row becomes one muted system line,
+ * `interrupted (esc)`, after the turn it ended. Like the empty canceled row an older app
+ * receives, it also marks this turn's answer canceled.
+ */
+function appendInterruptMarker(
+  state: StreamItem[],
+  source: string | null | undefined,
+  timestamp: Date,
+  timelineCursor: TimelinePosition | undefined,
+): StreamItem[] {
+  const message = formatAgentInterruptLabel(source);
+  const activity: ActivityLogItem = {
+    kind: "activity_log",
+    id: createTimelineId("interrupt", message, timestamp),
+    ...(timelineCursor ? { timelineCursor } : {}),
+    timestamp,
+    activityType: "system",
+    message,
+  };
+  return appendActivityLog(markLastTurnAssistantOutcome(state, "canceled"), activity);
+}
+
 function appendActivityLog(state: StreamItem[], entry: ActivityLogItem): StreamItem[] {
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index >= 0) {
@@ -1814,6 +1838,11 @@ function reduceTimelineEvent(
         ),
       );
     case "assistant_message":
+      if (item.interrupt) {
+        return finalizeActiveThoughts(
+          appendInterruptMarker(state, item.interrupt.source, timestamp, timelineCursor),
+        );
+      }
       return finalizeActiveThoughts(
         appendAssistantMessage(
           state,
@@ -1988,7 +2017,7 @@ function getEventItemKind(event: AgentStreamEventPayload): StreamItem["kind"] | 
     case "user_message":
       return "user_message";
     case "assistant_message":
-      return "assistant_message";
+      return event.item.interrupt ? "activity_log" : "assistant_message";
     case "reasoning":
       return "thought";
     case "tool_call":
