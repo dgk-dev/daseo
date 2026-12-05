@@ -3896,7 +3896,7 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      top (`textAlignVertical: top`, padding 0, `includeFontPadding: false`), the marker is
      top-aligned too, so the input's height no longer moves the line. The paste input never got
      the patched default font (delta 53), so typed text and placeholder were in the system face
-     beside a D2Coding `$`; it now names the UI font. - **Sidebar "+".** The project row's "+" was
+     beside a D2Coding `$`; it now names the UI font, but on the Fold 7 (0.5.168) the placeholder is still drawn in the system face (typed text not checked), so the font half is open. Device check 0.5.168: `~$` top 1359 px, input top 1359 px with the placeholder showing (before: about one line apart). - **Sidebar "+".** The project row's "+" was
      a 24 px target that only took a press on the icon square: in a real-mouse test (Playwright,
      dev web) 2 of 7 presses opened New workspace (centre, and after the context menu); presses
      16 px above or below centre, 13 px left, and any 10–20 px drift failed (the row is a dnd-kit
