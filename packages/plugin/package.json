@@ -1,6 +1,6 @@
 {
   "name": "@paseo/plugin",
-  "version": "0.5.167",
+  "version": "0.5.168",
   "private": true,
   "files": [
     "dist",
