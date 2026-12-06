@@ -150,6 +150,20 @@ describe("a sent prompt stays sent (Daseo delta 96)", () => {
     expect(createPendingNativeTextReplacement("", "", settled.pending)).toBeNull();
   });
 
+  // Daseo delta 159: a clear on native swaps the input, the new input never reports "", and a
+  // guard left pending would treat the same prompt pasted again as a late commit. The composer
+  // therefore drops the guard after a reset; with no guard the paste is taken.
+  it("needs no guard after a reset for the sent prompt to be pasted again", () => {
+    const prompt = "엄청 긴 프롬프트를 붙여넣어서 보낸 다음 같은 글을 다시 붙여넣는다";
+    const sent = createPendingNativeTextReplacement(prompt, "");
+
+    expect(resolveNativeTextChangeAfterReplacement(sent, prompt).action).toBe("reassert");
+    expect(resolveNativeTextChangeAfterReplacement(null, prompt)).toEqual({
+      action: "accept",
+      pending: null,
+    });
+  });
+
   it("starts a new guard for a different replacement", () => {
     const sent = createPendingNativeTextReplacement("prompt", "");
 

@@ -226,6 +226,8 @@ export interface MessageInputRef {
 const MIN_INPUT_HEIGHT_MOBILE = 30;
 const MIN_INPUT_HEIGHT_DESKTOP = 46;
 const MIN_INPUT_HEIGHT = isWeb ? MIN_INPUT_HEIGHT_DESKTOP : MIN_INPUT_HEIGHT_MOBILE;
+/** How long after a native clear the `[composer-clear]` phone log reads the result. */
+const COMPOSER_CLEAR_LOG_DELAY_MS = 500;
 type WebTextInputKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
     metaKey?: boolean;
@@ -1328,6 +1330,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const pendingNativeReplacementRef = useRef<PendingNativeTextReplacement | null>(null);
     const nativeReassertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const appliedTextReplacementKeyRef = useRef(textReplacementKey);
+    const lastContentHeightRef = useRef<number | null>(null);
+    const composerClearLogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     isPaneFocusedRef.current = isPaneFocused;
 
     const replaceNativeText = useCallback(
@@ -1336,6 +1340,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           clearTimeout(nativeReassertTimerRef.current);
           nativeReassertTimerRef.current = null;
         }
+        const previousText = valueRef.current;
         // Only a native input can drop a replacement as stale (Fabric event counts); the web
         // input writes the DOM value at once, so a guard there would only reject a paste of the
         // text just sent.
@@ -1347,7 +1352,40 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             )
           : null;
         valueRef.current = nextText;
-        textInputRef.current?.replaceText(nextText, selection);
+        const input = textInputRef.current;
+        // Daseo delta 159: emptying a composer that holds text (a send, a queued send, a slash
+        // command) swaps the native input for a new, empty one. A clear command can be dropped
+        // as stale, and an accepted one does not make Fabric measure the input again, so the
+        // emptied field kept the sent prompt's height. The guard above still covers a late IME
+        // event for the sent text.
+        const isNativeClear =
+          isNative && nextText === "" && (previousText !== "" || (input?.getText() ?? "") !== "");
+        if (!isNativeClear) {
+          input?.replaceText(nextText, selection);
+          return;
+        }
+        const nativeRefBefore = input?.getNativeRef();
+        const didReset = Boolean(input?.reset);
+        if (input?.reset) {
+          input.reset();
+          // No guard after a reset: the input that held the sent text is gone and the leaf drops
+          // its late changes, and the new input never reports the empty text that would settle a
+          // guard. One left pending would throw away a paste or dictation of the text just sent.
+          pendingNativeReplacementRef.current = null;
+        } else {
+          input?.replaceText(nextText, selection);
+        }
+        if (composerClearLogTimerRef.current) clearTimeout(composerClearLogTimerRef.current);
+        composerClearLogTimerRef.current = setTimeout(() => {
+          composerClearLogTimerRef.current = null;
+          const current = textInputRef.current;
+          const height = lastContentHeightRef.current;
+          const remounted = current ? current.getNativeRef() !== nativeRefBefore : false;
+          // Kept on purpose: `phone_logs` shows what each clear left in the native field.
+          console.info(
+            `[composer-clear] after 500 ms: native text length ${current?.getText().length ?? "none"}, content height ${height === null ? "none" : height.toFixed(1)}, reset ${didReset ? "ran" : "not available"}, input ${remounted ? "remounted" : "not remounted"}`,
+          );
+        }, COMPOSER_CLEAR_LOG_DELAY_MS);
       },
       [],
     );
@@ -1431,6 +1469,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (nativeReassertTimerRef.current) {
           clearTimeout(nativeReassertTimerRef.current);
           nativeReassertTimerRef.current = null;
+        }
+        if (composerClearLogTimerRef.current) {
+          clearTimeout(composerClearLogTimerRef.current);
+          composerClearLogTimerRef.current = null;
         }
         onFocusChange?.(false);
       };
@@ -1796,6 +1838,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleContentSizeChange = useCallback(
       (event: NativeSyntheticEvent<TextInputContentSizeChangeEventData>) => {
         if (isWeb) return;
+        lastContentHeightRef.current = event.nativeEvent.contentSize.height;
         setBoundedInputHeight(event.nativeEvent.contentSize.height);
       },
       [setBoundedInputHeight],

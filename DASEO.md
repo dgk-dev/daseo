@@ -4031,6 +4031,41 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `android-app-links.test.ts`, `open-external-url.test.ts`. Desktop changes need a Mac
        release; the phone change needs an APK.
 
+158. **The phone composer is empty and one line tall after a send** (delta 159) — the owner's
+     third report of this family on 2026-12-06 (Fold 7, 0.5.171): after a long typed or dictated
+     prompt was sent, the input stayed at the prompt's height. Not reproduced on a device; the
+     cause below is the best-supported one. The native input is uncontrolled and its height is
+     whatever Fabric measures. A send cleared it with one replace command, which ReactEditText
+     drops when its event count is stale, and an accepted command sets text without the watcher
+     that asks Yoga to measure again; delta 96 re-sends on a recognised late IME event but never
+     confirms the field is empty. Ports upstream #4946 (`0e8a71a5f`) as restored in `e3e96b6b6`
+     into the native leaf: - **Per-edit render.** The leaf renders again after every edit, so
+     `defaultValue` carries the current text and Fabric measures the input again. Upstream
+     measured an emptied Android composer at 649 px before and 217 px after (Gboard
+     hold-to-delete). The written value is exactly the current text: an equal text keeps the IME
+     composing span, so Korean composition is not ended. - **Reset on a clear.** When the
+     composer empties a native input that holds text (send, queued send after its durable write,
+     slash command, a draft switch to an empty draft), the leaf's `reset()` swaps the input for a
+     new empty one through a leaf-level `key`. Focus is carried by the new input's `autoFocus`:
+     Fabric runs view commands before mount items, so a focus command sent with the swap is lost.
+     A change event from the input being replaced is dropped (it can only be the IME's late
+     commit of the sent text), and the delta 96 guard is cleared after a reset: the new input
+     never reports the empty text that used to settle it, and a guard left pending threw away
+     the same prompt pasted again. Every non-empty replacement, and a clear where `reset` is
+     unavailable, keeps the delta 18/96 command and guard. Preserve-and-lock does not clear and
+     is untouched. Dictation keeps its own remount
+     (the composer's `inputGeneration` key, delta 18): it needs the transcript as initial text,
+     the cursor at the end, and a refocus after the remount, which that path has shown on the
+     device; the send reset needs only empty text and carried focus, which the leaf owns without
+     waiting for the parent's `value` prop. The two keys sit on different elements and do not
+     compete: a dictation remount mounts a fresh leaf. - **Phone log.** 500 ms after each native
+     clear, `[composer-clear]` logs the text length the leaf holds, the last content-size height,
+     whether the reset ran, and whether the input instance changed, for `phone_logs`. Web and
+     Electron keep their input (the handle's `reset` is native only). - **Not verified:** the
+     device check (before and after on the Fold 7 with a 30+ line prompt) is pending. - **Key
+     files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
+     `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including
@@ -4178,8 +4213,8 @@ Reviewed for 0.5.31 and deliberately not adopted:
 - #4442 / #4844 / #4839 / #4895 / #4926 / #4737 (creation, layout, catalog, and older-host paths
   Daseo replaced in deltas 7 and 9; no observed symptom).
 - #4646 (overlaps delta 1's hidden-pane unsubscribe). Revisited and adopted for 0.5.43, below.
-- #4824 / #4902 / #4946 / #4845 / #4958 / #4927 (composer and voice paths overlap delta 18/native
-  composer).
+- #4824 / #4902 / #4845 / #4958 / #4927 (composer and voice paths overlap delta 18/native
+  composer). #4946 was adopted later, below.
 - #4596 / #4470 / #4575 (213-/31-/195-file architecture changes).
 
 Adopted for 0.5.32 (upstream 0.9.1–0.9.2 plus 2026-09-25 main, reviewed 2026-09-25):
@@ -4307,6 +4342,11 @@ dependency, and no protocol break):
   15's path). #9079 closing an agent tab keeps its unsent text and attachments; only agent
   deletion clears the draft (hand-port into Daseo's agent-directory-sync). #9015 a mouse click on
   Send gives focus back to the composer; touch layouts keep the keyboard dismissed (port).
+
+Adopted with delta 159 (2026-12-06), hand-ported: #4946 (`0e8a71a5f`, with the per-edit write
+as restored in `e3e96b6b6`), the native leaf's per-edit render and its `reset()` swap, used for
+every native clear of a non-empty composer; Daseo's late-IME guard (delta 96) and dictation
+remount kept.
 
 Adopted with delta 128 (2026-11-18), hand-ported: #8651 (`412550c36`) and #9086 (`f539ccf1c`),
 the foreground liveness cycle, on the fork's transport without upstream's chunked transport or
