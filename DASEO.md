@@ -77,7 +77,8 @@ exception: it uses `sh.paseo.dgk` for parallel install.
    in the merge. The rule covers what agents read, because they repeat the name to the user:
    MCP and browser tool descriptions, injected prompts, and daemon and CLI messages say Daseo,
    and a chat tool row that shows the raw `mcp__paseo` proxy name displays `mcp__daseo`
-   (`packages/protocol/src/tool-call-display.ts`; stored names stay). Process titles such as
+   (`packages/protocol/src/tool-call-display.ts`; stored names stay; shipped in 0.5.172, Android
+   APK from 7874500f and Mac from fe563780, the Mac activating at the idle swap). Process titles such as
    `Paseo Voice` stay because daemon recovery and crash reports match them. The command names live in
    `packages/desktop/src/integrations/cli-install/links.ts`, the desktop shim is
    `packages/desktop/bin/daseo` with `paseo` forwarding to it, the npm package maps both names
@@ -4066,7 +4067,7 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      whether the reset ran, and whether the input instance changed, for `phone_logs`. Web and
      Electron keep their input (the handle's `reset` is native only). - **Not verified:** the
      device check (before and after on the Fold 7 with a 30+ line prompt) is pending. Shipped
-     Android-only in 0.5.172 (2026-12-07, Mac stays 0.5.171); the 12-07 03:00 night check found
+     in the 0.5.172 APK (2026-12-07; the Mac followed as 0.5.172 the same morning); the 12-07 03:00 night check found
      the phone off the tailnet for its whole 60-minute window, so neither the before nor the
      after measurement ran and 0.5.172 is not installed on the phone yet. - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
