@@ -4065,7 +4065,10 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      clear, `[composer-clear]` logs the text length the leaf holds, the last content-size height,
      whether the reset ran, and whether the input instance changed, for `phone_logs`. Web and
      Electron keep their input (the handle's `reset` is native only). - **Not verified:** the
-     device check (before and after on the Fold 7 with a 30+ line prompt) is pending. - **Key
+     device check (before and after on the Fold 7 with a 30+ line prompt) is pending. Shipped
+     Android-only in 0.5.172 (2026-12-07, Mac stays 0.5.171); the 12-07 03:00 night check found
+     the phone off the tailnet for its whole 60-minute window, so neither the before nor the
+     after measurement ran and 0.5.172 is not installed on the phone yet. - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
 
