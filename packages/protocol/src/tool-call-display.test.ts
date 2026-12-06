@@ -155,6 +155,26 @@ describe("shared tool-call display mapping", () => {
     expect(display.displayName).toBe("Create agent");
   });
 
+  it("shows the Paseo MCP proxy tool name as daseo", () => {
+    const display = buildToolCallDisplayModel({
+      name: "mcp__paseo",
+      status: "running",
+      error: null,
+      detail: { type: "unknown", input: { tool: "create_agent" }, output: null },
+    });
+    expect(display.displayName).toBe("mcp__daseo");
+  });
+
+  it("keeps other MCP proxy tool names unchanged", () => {
+    const display = buildToolCallDisplayModel({
+      name: "mcp__paseo_dev",
+      status: "running",
+      error: null,
+      detail: { type: "unknown", input: null, output: null },
+    });
+    expect(display.displayName).toBe("mcp__paseo_dev");
+  });
+
   it("humanizes list_agents Paseo tool", () => {
     const display = buildToolCallDisplayModel({
       name: "mcp__paseo__list_agents",

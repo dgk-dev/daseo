@@ -21,7 +21,7 @@ const WAIT_CONDITION_MESSAGE =
   "browser_wait requires one condition (text, url, selector, script, load, download, or settled), or timeoutMs alone to pause";
 const HTTP_URL_MESSAGE = "URL must use http/https only";
 const WORKSPACE_CONTEXT_MESSAGE =
-  "This browser tool needs a workspace. Start the agent from a Paseo workspace before calling browser_new_tab or browser_list_tabs.";
+  "This browser tool needs a workspace. Start the agent from a Daseo workspace before calling browser_new_tab or browser_list_tabs.";
 
 interface RegisteredTool {
   config: PaseoToolConfig;
@@ -1711,7 +1711,7 @@ describe("registerBrowserTools", () => {
     expect(response.content).toEqual([
       {
         type: "text",
-        text: `Found 1 Paseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${BROWSER_ID} active title="Example" url=https://example.com`,
+        text: `Found 1 Daseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${BROWSER_ID} active title="Example" url=https://example.com`,
       },
     ]);
   });
@@ -1744,7 +1744,7 @@ describe("registerBrowserTools", () => {
     expect(response.content).toEqual([
       {
         type: "text",
-        text: `Found 1 Paseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${POPUP_BROWSER_ID} popup rootBrowserId=${BROWSER_ID} openerBrowserId=${BROWSER_ID} title="Sign in" url=https://login.example.com`,
+        text: `Found 1 Daseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${POPUP_BROWSER_ID} popup rootBrowserId=${BROWSER_ID} openerBrowserId=${BROWSER_ID} title="Sign in" url=https://login.example.com`,
       },
     ]);
   });
@@ -1775,7 +1775,7 @@ describe("registerBrowserTools", () => {
     expect(response.content).toEqual([
       {
         type: "text",
-        text: `Found 1 Paseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${BROWSER_ID} loading=183s title="Untitled" url=https://slow.example.com/admin`,
+        text: `Found 1 Daseo browser target. Use these browserId values for target-scoped browser tools.\n- browserId=${BROWSER_ID} loading=183s title="Untitled" url=https://slow.example.com/admin`,
       },
     ]);
   });

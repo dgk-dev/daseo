@@ -28,6 +28,11 @@ function readString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+// The MCP server alias stays `paseo` on the wire and in stored names (prompts, runbooks, and
+// grants call it), but a row that shows the raw namespaced name, such as Pi's `mcp__paseo`
+// proxy tool, reads Daseo.
+const PASEO_MCP_PROXY_NAME_REGEX = /^mcp__paseo(?=__|$)/i;
+
 function humanizeToolName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -40,7 +45,7 @@ function humanizeToolName(name: string): string {
     }
   }
   if (/[:./]/.test(trimmed) || trimmed.includes("__")) {
-    return trimmed;
+    return trimmed.replace(PASEO_MCP_PROXY_NAME_REGEX, "mcp__daseo");
   }
 
   return trimmed

@@ -37,7 +37,7 @@ elif [ -x "${RESOURCES_DIR}/../Paseo.bin" ]; then
 elif [ -x "${RESOURCES_DIR}/../Paseo" ]; then
   APP_EXECUTABLE="${RESOURCES_DIR}/../Paseo"
 else
-  echo "Bundled Paseo executable not found relative to ${RESOURCES_DIR}" >&2
+  echo "Bundled Daseo executable not found relative to ${RESOURCES_DIR}" >&2
   exit 1
 fi
 

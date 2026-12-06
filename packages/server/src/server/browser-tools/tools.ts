@@ -69,7 +69,7 @@ const REF_LIFETIME =
 const REF_SOURCE =
   "refs come from browser_snapshot or browser_find of the same tab and stay valid while the element stays on the page.";
 const WORKSPACE_CONTEXT_MESSAGE =
-  "This browser tool needs a workspace. Start the agent from a Paseo workspace before calling browser_new_tab or browser_list_tabs.";
+  "This browser tool needs a workspace. Start the agent from a Daseo workspace before calling browser_new_tab or browser_list_tabs.";
 const URL_WHITESPACE_PATTERN = /\s/;
 const NON_HTTP_EXPLICIT_SCHEME_PATTERN = /^(?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\//i;
 
@@ -478,7 +478,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "List browser tabs",
       description:
-        "List open Paseo browser targets for this agent's workspace across connected browser automation hosts. Popups include kind=popup with rootBrowserId and openerBrowserId; use every returned browserId with tab-scoped tools without bringing it to the foreground.",
+        "List open Daseo browser targets for this agent's workspace across connected browser automation hosts. Popups include kind=popup with rootBrowserId and openerBrowserId; use every returned browserId with tab-scoped tools without bringing it to the foreground.",
       inputSchema: {},
     },
     async () => {
@@ -505,7 +505,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Browser tab report",
       description:
-        "Report every resident Paseo browser tab on this Mac, across workspaces, with its memory state: lifecycle state (active, throttled after 2 minutes unused, frozen after 15, discarded: renderer ended, reloads when next used), whether a pane, command, or phone stream holds it, minutes since last use, renderer process id and memory footprint, and what keeps its page when it is due for a discard (edited, downloading, freeze-exempt, shared-renderer, popup). Read-only: it wakes no tab and counts as no use. Tabs never shown since launch have no renderer and are not listed; browser_list_tabs lists the workspace's tabs.",
+        "Report every resident Daseo browser tab on this Mac, across workspaces, with its memory state: lifecycle state (active, throttled after 2 minutes unused, frozen after 15, discarded: renderer ended, reloads when next used), whether a pane, command, or phone stream holds it, minutes since last use, renderer process id and memory footprint, and what keeps its page when it is due for a discard (edited, downloading, freeze-exempt, shared-renderer, popup). Read-only: it wakes no tab and counts as no use. Tabs never shown since launch have no renderer and are not listed; browser_list_tabs lists the workspace's tabs.",
       inputSchema: {},
     },
     async () => {
@@ -525,7 +525,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Create a new Paseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. When your task is done, close the tabs you opened with browser_close_tab, unless the user should look at them.",
+        "Create a new Daseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. When your task is done, close the tabs you opened with browser_close_tab, unless the user should look at them.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
         ...BrowserSnapshotAfterInputSchema,
@@ -580,7 +580,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Snapshot browser page",
       description:
-        "Return a model-readable snapshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Return a model-readable snapshot of a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_LIFETIME +
         " Iframe content appears under its iframe node. Refs inside a cross-origin iframe look like @f1e3 and work with click, fill, type, select, hover, keypress, scroll, find, evaluate, and read, not drag, upload, styles, or screenshot; an iframe under 2px or placed off the page shows only its src. ref (from an earlier snapshot or browser_find) shows only that element's subtree; interactive true keeps only elements with refs and the named containers around them. Both still refresh every ref on the page.",
       inputSchema: {
@@ -614,7 +614,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Read browser page",
       description:
-        "Read a Paseo browser tab as Markdown: headings, lists, tables, and links with absolute URLs; images appear as alt text only. scope main (default) picks the main content with Readability and falls back to the whole page when it finds none; page reads the whole page minus page-level navigation, header, footer, and sidebars; ref (from browser_snapshot or browser_find) reads one element. Same-origin iframes are included and hidden elements are left out. Product, offer, article, and organization data from JSON-LD and Open Graph or product meta tags is summarized first. links false keeps link text only. maxChars defaults to 40000 (max 120000). Use this instead of browser_evaluate to read page text; use browser_snapshot to act on elements. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Read a Daseo browser tab as Markdown: headings, lists, tables, and links with absolute URLs; images appear as alt text only. scope main (default) picks the main content with Readability and falls back to the whole page when it finds none; page reads the whole page minus page-level navigation, header, footer, and sidebars; ref (from browser_snapshot or browser_find) reads one element. Same-origin iframes are included and hidden elements are left out. Product, offer, article, and organization data from JSON-LD and Open Graph or product meta tags is summarized first. links false keeps link text only. maxChars defaults to 40000 (max 120000). Use this instead of browser_evaluate to read page text; use browser_snapshot to act on elements. Use browserId from browser_new_tab or browser_list_tabs.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         scope: BrowserAutomationReadScopeSchema.optional(),
@@ -655,7 +655,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Click browser element",
       description:
-        "Click an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Click an element in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE +
         " The result says what the click caused, seen within half a second: a navigation that started, a popup, tab, download, or page dialog, a dialog or menu that appeared (still fading in: find and snapshot mark it appearing=true for a moment), content or state that changed near the element, a submit the page cancelled, or no change (the click may not have activated the element; retry or press Enter on it). Page dialogs: an alert is accepted on its own and reported; a confirm or prompt is held open and the result says so (openDialog), answer it with browser_handle_dialog, or pass dialog accept or dismiss (with promptText for a prompt) to answer one this call raises at once. Never override window.confirm or window.prompt.",
       inputSchema: {
@@ -701,7 +701,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Fill browser element",
       description:
-        "Fill an input-like element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Fill an input-like element in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
       inputSchema: {
         ref: BrowserRefInputSchema,
@@ -740,7 +740,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Wait for browser condition",
       description:
-        "Wait for one condition in a Paseo browser tab: text the page contains (its iframes included), a URL fragment, a CSS selector that matches an element (attached, visible or not; searches same-origin iframes and open shadow roots), a JavaScript script expression or function polled until it returns a truthy value (a throw fails at once), or load: load for the load event or networkidle for no requests in flight for 500ms (long polling or streaming keeps some pages from ever going idle), or download: true for the tab's pending or next download to finish (files an agent-driven tab downloads go to ~/Downloads/Daseo without a dialog; returns the path), or settled: true (see its description). Pass only timeoutMs to pause. Use browserId from browser_new_tab or browser_list_tabs; conditions wait up to 5s by default and timeoutMs is capped at 30000.",
+        "Wait for one condition in a Daseo browser tab: text the page contains (its iframes included), a URL fragment, a CSS selector that matches an element (attached, visible or not; searches same-origin iframes and open shadow roots), a JavaScript script expression or function polled until it returns a truthy value (a throw fails at once), or load: load for the load event or networkidle for no requests in flight for 500ms (long polling or streaming keeps some pages from ever going idle), or download: true for the tab's pending or next download to finish (files an agent-driven tab downloads go to ~/Downloads/Daseo without a dialog; returns the path), or settled: true (see its description). Pass only timeoutMs to pause. Use browserId from browser_new_tab or browser_list_tabs; conditions wait up to 5s by default and timeoutMs is capped at 30000.",
       inputSchema: BrowserWaitInputSchema,
     },
     async (
@@ -803,7 +803,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Find browser elements",
       description:
-        "Find elements in a Paseo browser tab by ARIA role and accessible name, as Playwright's getByRole does. name matches case-insensitively as a substring; exact true requires the whole name; /pattern/flags is a regular expression. Actionable matches return a ref that browser_click, browser_fill, and the other ref tools accept, the same ref browser_snapshot shows for that element; other matches (headings, cells) return role, name, and text. Each match names the landmark or dialog around it, to tell same-named buttons apart. limit defaults to 10 (max 50). Use browserId from browser_new_tab or browser_list_tabs.",
+        "Find elements in a Daseo browser tab by ARIA role and accessible name, as Playwright's getByRole does. name matches case-insensitively as a substring; exact true requires the whole name; /pattern/flags is a regular expression. Actionable matches return a ref that browser_click, browser_fill, and the other ref tools accept, the same ref browser_snapshot shows for that element; other matches (headings, cells) return role, name, and text. Each match names the landmark or dialog around it, to tell same-named buttons apart. limit defaults to 10 (max 50). Use browserId from browser_new_tab or browser_list_tabs.",
       inputSchema: BrowserFindInputSchema,
     },
     async ({ browserId, role, name, exact, limit }) => {
@@ -918,7 +918,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Navigate browser",
       description:
-        "Navigate a Paseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
+        "Navigate a Daseo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema,
         browserId: BrowserAutomationBrowserIdSchema,
@@ -955,21 +955,21 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       command: "back",
       title: "Browser back",
       description:
-        "Go back in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Go back in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
       name: "browser_forward",
       command: "forward",
       title: "Browser forward",
       description:
-        "Go forward in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Go forward in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
     {
       name: "browser_reload",
       command: "reload",
       title: "Browser reload",
       description:
-        "Reload a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Reload a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
     },
   ] as const) {
     registerTool(
@@ -1011,7 +1011,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Capture browser screenshot",
       description:
-        "Capture a PNG screenshot of a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs. Set fullPage to true to capture the full page, or ref (from browser_snapshot or browser_find) to capture one element, scrolled into view and clipped to the viewport. Set savePath to also write the PNG to a file (relative paths resolve against the agent's cwd; ~/ is the home directory).",
+        "Capture a PNG screenshot of a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs. Set fullPage to true to capture the full page, or ref (from browser_snapshot or browser_find) to capture one element, scrolled into view and clipped to the viewport. Set savePath to also write the PNG to a file (relative paths resolve against the agent's cwd; ~/ is the home directory).",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         fullPage: z.boolean().default(false),
@@ -1073,7 +1073,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Upload files in browser",
       description:
-        "Set workspace files on a file input in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Set workspace files on a file input in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
       inputSchema: {
         ref: BrowserRefInputSchema,
@@ -1107,7 +1107,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       command: "hover",
       title: "Hover browser element",
       description:
-        "Hover an element in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Hover an element in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
     },
   ] as const) {
@@ -1152,7 +1152,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Select browser option",
       description:
-        "Set a select element in a Paseo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Set a select element in a Daseo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
       inputSchema: {
         ref: BrowserRefInputSchema,
@@ -1191,7 +1191,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Drag browser element",
       description:
-        "Drag one element onto another in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Drag one element onto another in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
       inputSchema: {
         sourceRef: BrowserRefInputSchema,
@@ -1224,7 +1224,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Read browser logs",
       description:
-        "Read recent console messages (uncaught errors and unhandled rejections included) and the current page's resource requests with HTTP status for a Paseo browser tab. Messages logged before the tab's latest navigation or reload are marked previousPage. level keeps that severity and above: error, warning, info, or debug (all, the default). Use browserId from browser_new_tab or browser_list_tabs; maxEntries defaults to 50. For request methods, payloads, and response bodies use browser_network.",
+        "Read recent console messages (uncaught errors and unhandled rejections included) and the current page's resource requests with HTTP status for a Daseo browser tab. Messages logged before the tab's latest navigation or reload are marked previousPage. level keeps that severity and above: error, warning, info, or debug (all, the default). Use browserId from browser_new_tab or browser_list_tabs; maxEntries defaults to 50. For request methods, payloads, and response bodies use browser_network.",
       inputSchema: {
         maxEntries: BrowserLogsMaxEntriesInputSchema.optional(),
         level: BrowserAutomationConsoleLevelSchema.optional(),
@@ -1256,7 +1256,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Capture browser network",
       description:
-        "Capture a Paseo browser tab's requests and responses to learn the site's own API calls (method, URL, payload) and call them directly instead of scraping. Call with action start, trigger the page action, then list to look or export to keep or convert; stop when done (it discards the capture). Capture is per tab and off until started; start clears earlier entries. list returns completed requests oldest first with a cursor: pass it as since to read only newer ones. Filter with urlIncludes, method, and resourceType (xhr, fetch, document, other); includeBodies adds response bodies, includeRequestBodies request payloads (each capped at 64 KB), and includeResponseHeaders response headers. Cookie and Authorization values and password or one-time-code form fields read <redacted>. export writes the capture as one sanitized HAR 1.2 file (credentials, tokens, and JWTs replaced with <redacted-N> placeholders; API response bodies whole up to 2 MB each, kept across navigations; WebSocket frames) on the machine that runs the Daseo desktop app, to path (relative paths resolve against the agent's cwd; ~/ is the home directory; default ~/Downloads/Daseo/network-<host>-<time>.har) and returns the path and a summary; the capture keeps running. export takes the same filters, bodies (api, the default, or none), and overwrite to replace an existing file. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Capture a Daseo browser tab's requests and responses to learn the site's own API calls (method, URL, payload) and call them directly instead of scraping. Call with action start, trigger the page action, then list to look or export to keep or convert; stop when done (it discards the capture). Capture is per tab and off until started; start clears earlier entries. list returns completed requests oldest first with a cursor: pass it as since to read only newer ones. Filter with urlIncludes, method, and resourceType (xhr, fetch, document, other); includeBodies adds response bodies, includeRequestBodies request payloads (each capped at 64 KB), and includeResponseHeaders response headers. Cookie and Authorization values and password or one-time-code form fields read <redacted>. export writes the capture as one sanitized HAR 1.2 file (credentials, tokens, and JWTs replaced with <redacted-N> placeholders; API response bodies whole up to 2 MB each, kept across navigations; WebSocket frames) on the machine that runs the Daseo desktop app, to path (relative paths resolve against the agent's cwd; ~/ is the home directory; default ~/Downloads/Daseo/network-<host>-<time>.har) and returns the path and a summary; the capture keeps running. export takes the same filters, bodies (api, the default, or none), and overwrite to replace an existing file. Use browserId from browser_new_tab or browser_list_tabs.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         action: z.enum([...BrowserAutomationNetworkActionSchema.options, "export"], {
@@ -1359,7 +1359,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Evaluate browser JavaScript",
       description:
-        "Evaluate a JavaScript function in a Paseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; when ref is provided (from browser_snapshot or browser_find), the resolved element is passed as the first argument. Page dialogs: an alert is accepted on its own and reported; a confirm or prompt is held open and the result says so (openDialog), answer it with browser_handle_dialog, or pass dialog accept or dismiss (with promptText for a prompt) to answer one this call raises at once. Never override window.confirm or window.prompt. A function stopped by a held dialog returns no value.",
+        "Evaluate a JavaScript function in a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; when ref is provided (from browser_snapshot or browser_find), the resolved element is passed as the first argument. Page dialogs: an alert is accepted on its own and reported; a confirm or prompt is held open and the result says so (openDialog), answer it with browser_handle_dialog, or pass dialog accept or dismiss (with promptText for a prompt) to answer one this call raises at once. Never override window.confirm or window.prompt. A function stopped by a held dialog returns no value.",
       inputSchema: {
         function: z
           .string({
@@ -1400,7 +1400,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Scroll browser",
       description:
-        "Scroll a Paseo browser tab by deltaX/deltaY CSS pixels. Use browserId from browser_new_tab or browser_list_tabs; optional ref (from browser_snapshot or browser_find) centers the wheel input over that element.",
+        "Scroll a Daseo browser tab by deltaX/deltaY CSS pixels. Use browserId from browser_new_tab or browser_list_tabs; optional ref (from browser_snapshot or browser_find) centers the wheel input over that element.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         ref: BrowserRefInputSchema.optional(),
@@ -1440,7 +1440,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Resize browser viewport",
       description:
-        "Resize a Paseo browser tab or parked popup viewport. A popup currently visible inside the user's pane keeps its pane bounds and reports the actual size. mobile true also emulates a phone (touch, mobile viewport rules, DPR 3, an Android Chrome user agent with matching client hints); userAgent sets the user agent the tab reports, such as an in-app browser's; deviceScaleFactor overrides the DPR. Reload or navigate afterwards so the server sees the new user agent. A later resize without these fields turns the emulation off. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Resize a Daseo browser tab or parked popup viewport. A popup currently visible inside the user's pane keeps its pane bounds and reports the actual size. mobile true also emulates a phone (touch, mobile viewport rules, DPR 3, an Android Chrome user agent with matching client hints); userAgent sets the user agent the tab reports, such as an in-app browser's; deviceScaleFactor overrides the DPR. Reload or navigate afterwards so the server sees the new user agent. A later resize without these fields turns the emulation off. Use browserId from browser_new_tab or browser_list_tabs.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         width: z.number().int().positive(),
@@ -1478,7 +1478,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Close browser tab",
       description:
-        "Close a Paseo browser tab or popup target and unregister it from the browser automation host. Use browserId from browser_new_tab or browser_list_tabs.",
+        "Close a Daseo browser tab or popup target and unregister it from the browser automation host. Use browserId from browser_new_tab or browser_list_tabs.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
       },
@@ -1506,7 +1506,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Inspect element CSS",
       description:
-        "Show the CSS behind one element in a Paseo browser tab, as the DevTools Styles pane does: matched rules highest precedence first with their selector, stylesheet URL and line, and enclosing @media/@container/@layer conditions; declarations a higher rule beats are marked overridden and unparsable ones invalid; inherited properties from ancestors; then the computed values. Browser-default rules are counted, not listed. properties narrows to those properties (a shorthand also matches its longhands). Use instead of browser_evaluate with getComputedStyle or document.styleSheets, which cannot read cross-origin sheets or tell which rule wins. ref comes from browser_snapshot or browser_find; maxRules defaults to 30.",
+        "Show the CSS behind one element in a Daseo browser tab, as the DevTools Styles pane does: matched rules highest precedence first with their selector, stylesheet URL and line, and enclosing @media/@container/@layer conditions; declarations a higher rule beats are marked overridden and unparsable ones invalid; inherited properties from ancestors; then the computed values. Browser-default rules are counted, not listed. properties narrows to those properties (a shorthand also matches its longhands). Use instead of browser_evaluate with getComputedStyle or document.styleSheets, which cannot read cross-origin sheets or tell which rule wins. ref comes from browser_snapshot or browser_find; maxRules defaults to 30.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         ref: BrowserRefInputSchema,
@@ -1545,7 +1545,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Browser passkeys",
       description:
-        "Passkeys in the Paseo browser. Every tab carries an agent-owned software authenticator with no Touch ID or phone. A stored passkey never signs in on page load: a login page's passkey autofill request waits, so the page stays signed out and any account can still be typed. It signs in when you ask for it: click the site's passkey button ('Sign in with a passkey', security key) with browser_click, or call action use on the tab (needed on a page that offers passkeys only through autofill, and when the page navigated between your click and its request; status then shows reason navigated_after_gesture). When the site has two or more stored passkeys, name one with account (credentialId, user name, or display name); without it use lists the accounts and signs in with none. A passkey a site registers (create) is saved here, encrypted, and served to every later tab. A site with no stored passkey gets an immediate NotAllowedError instead of a hanging prompt, so take its password, code, or 'other method' option (browser_login fills saved passwords), or register a passkey for it once while signed in. action list (default) shows stored passkeys with credentialId, site and account, never keys; status says whether the tab's site has one, whether the authenticator is installed, and which passkey request the page waits on; use answers that request; delete removes one by credentialId.",
+        "Passkeys in the Daseo browser. Every tab carries an agent-owned software authenticator with no Touch ID or phone. A stored passkey never signs in on page load: a login page's passkey autofill request waits, so the page stays signed out and any account can still be typed. It signs in when you ask for it: click the site's passkey button ('Sign in with a passkey', security key) with browser_click, or call action use on the tab (needed on a page that offers passkeys only through autofill, and when the page navigated between your click and its request; status then shows reason navigated_after_gesture). When the site has two or more stored passkeys, name one with account (credentialId, user name, or display name); without it use lists the accounts and signs in with none. A passkey a site registers (create) is saved here, encrypted, and served to every later tab. A site with no stored passkey gets an immediate NotAllowedError instead of a hanging prompt, so take its password, code, or 'other method' option (browser_login fills saved passwords), or register a passkey for it once while signed in. action list (default) shows stored passkeys with credentialId, site and account, never keys; status says whether the tab's site has one, whether the authenticator is installed, and which passkey request the page waits on; use answers that request; delete removes one by credentialId.",
       inputSchema: {
         action: z.enum(["list", "status", "use", "delete"]).default("list"),
         browserId: BrowserAutomationBrowserIdSchema.optional(),
@@ -1609,7 +1609,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Answer browser dialog",
       description:
-        "Answer the confirm or prompt a page holds open in a Paseo browser tab (a result reported openDialog, or a tool said a dialog is open). accept true is OK, false is Cancel; promptText is what an accepted prompt returns (its default when omitted). The page then runs on; an alert it shows next is accepted and reported here, another confirm or prompt comes back as openDialog. A held dialog nobody answers is dismissed after 60 seconds and reported on the tab's next result. Alerts never need this: they are accepted on their own. While a dialog is open, tools that need the page say so at once; browser_navigate, browser_back, browser_forward, browser_reload, and browser_close_tab still work and dismiss it.",
+        "Answer the confirm or prompt a page holds open in a Daseo browser tab (a result reported openDialog, or a tool said a dialog is open). accept true is OK, false is Cancel; promptText is what an accepted prompt returns (its default when omitted). The page then runs on; an alert it shows next is accepted and reported here, another confirm or prompt comes back as openDialog. A held dialog nobody answers is dismissed after 60 seconds and reported on the tab's next result. Alerts never need this: they are accepted on their own. While a dialog is open, tools that need the page say so at once; browser_navigate, browser_back, browser_forward, browser_reload, and browser_close_tab still work and dismiss it.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         accept: z.boolean(),
@@ -2650,7 +2650,7 @@ function summarizeBrowserListTabs(
 ): string {
   const count = result.tabs.length;
   if (count === 0) {
-    return "No Paseo browser tabs are open. Call browser_new_tab to create one.";
+    return "No Daseo browser tabs are open. Call browser_new_tab to create one.";
   }
   const tabLines = result.tabs.map((tab) => {
     const active = tab.isActive ? " active" : "";
@@ -2663,7 +2663,7 @@ function summarizeBrowserListTabs(
   });
   const unseen = result.unseenOpenedByAgent;
   return [
-    `Found ${count} Paseo browser target${count === 1 ? "" : "s"}. Use these browserId values for target-scoped browser tools.`,
+    `Found ${count} Daseo browser target${count === 1 ? "" : "s"}. Use these browserId values for target-scoped browser tools.`,
     ...tabLines,
     ...(unseen
       ? [

@@ -176,7 +176,7 @@ describe.skipIf(isPlatform("win32"))("supervisor with a taken listen port (delta
     expect(stderr).toContain("Restarting worker in 400 ms");
     expect(stderr).toContain("Restarting worker in 800 ms");
     expect(stderr).toContain(holderCheck);
-    expect(stderr).toContain("not a Paseo daemon, leaving it alone");
+    expect(stderr).toContain("not a Daseo daemon, leaving it alone");
     expect(log).toContain(`"holderPid":${foreign.pid}`);
     expect(isRunning(foreign.pid ?? 0)).toBe(true);
   }, 30_000);

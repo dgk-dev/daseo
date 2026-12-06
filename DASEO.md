@@ -33,8 +33,7 @@ unchanged** to stay upstream-compatible and preserve state: internal identifiers
 (`productName`, `app.name`, `CFBundleName`, Electron userData path, `~/.paseo`, `PASEO_*`, Mac
 bundle IDs, launchd labels, "Paseo Helper" bundles, URL scheme `paseo://`, `paseo.json`,
 `@getpaseo/*` package names, code symbols and file names, i18n keys, storage keys, the `paseo`
-MCP server and `paseo_*` tool names, `<paseo-system>`, protocol names, tool descriptions sent to
-agents), links and references to upstream Paseo and its Hub service, and the design-system
+MCP server and `paseo_*` tool names, `<paseo-system>`, protocol names), links and references to upstream Paseo and its Hub service, and the design-system
 structure. Daseo UI text may stay English. The Android personal variant is the deliberate
 exception: it uses `sh.paseo.dgk` for parallel install.
 
@@ -75,7 +74,11 @@ exception: it uses `sh.paseo.dgk` for parallel install.
    bundled skill names say Daseo while state-bearing identifiers stay Paseo (the rule and its
    lists are in Identity above); a new user-facing string, i18n value, or CLI hint names Daseo
    or `daseo`, and an upstream merge that adds "Paseo" or a `paseo ...` hint to one is renamed
-   in the merge. The command names live in
+   in the merge. The rule covers what agents read, because they repeat the name to the user:
+   MCP and browser tool descriptions, injected prompts, and daemon and CLI messages say Daseo,
+   and a chat tool row that shows the raw `mcp__paseo` proxy name displays `mcp__daseo`
+   (`packages/protocol/src/tool-call-display.ts`; stored names stay). Process titles such as
+   `Paseo Voice` stay because daemon recovery and crash reports match them. The command names live in
    `packages/desktop/src/integrations/cli-install/links.ts`, the desktop shim is
    `packages/desktop/bin/daseo` with `paseo` forwarding to it, the npm package maps both names
    to the same entry, and the skill rename map

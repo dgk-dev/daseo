@@ -245,7 +245,7 @@ export async function recoverUnresponsiveDaemon(
     return { outcome: "gone", pid: options.pid };
   }
   if (!isPaseoDaemonCommand(target.command)) {
-    log("Unresponsive daemon recovery: process is not a Paseo daemon; not touching it", {
+    log("Unresponsive daemon recovery: process is not a Daseo daemon; not touching it", {
       pid: target.pid,
       command: target.command,
     });

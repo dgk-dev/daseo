@@ -576,7 +576,7 @@ function installBrowserWindowOpenHandler(input: {
           }
           if (popupContents.session !== getPaseoBrowserProfileSession(session)) {
             popupContents.close();
-            throw new Error("Popup WebContents did not inherit the Paseo browser profile");
+            throw new Error("Popup WebContents did not inherit the Daseo browser profile");
           }
 
           preparePaseoBrowserWebContents(popupContents, { popup: true });

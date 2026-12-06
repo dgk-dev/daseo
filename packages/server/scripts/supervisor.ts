@@ -462,7 +462,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       const paseo = isPaseoDaemonCommand(holder.command) && holder.pid !== process.pid;
       log(
         `Listen port ${listen} is held by PID ${holder.pid} (${holder.command})` +
-          (paseo ? "; checking the old Paseo daemon" : "; not a Paseo daemon, leaving it alone"),
+          (paseo ? "; checking the old Daseo daemon" : "; not a Daseo daemon, leaving it alone"),
       );
       writeLifecycleLog("Listen port holder", {
         listen,

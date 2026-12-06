@@ -55,7 +55,7 @@ const defaultRuntime: DaemonSelfUpdateRuntime = {
 };
 
 const DESKTOP_MANAGED_UPDATE_ERROR =
-  "This daemon is managed by Paseo Desktop. Update Paseo Desktop on the host.";
+  "This daemon is managed by Daseo Desktop. Update Daseo Desktop on the host.";
 const DISABLED_SELF_UPDATE_ERROR =
   "Daemon self-update is disabled until staged executable activation is available.";
 const DASEO_SELF_UPDATE_ERROR = "Daseo updates use signed local release artifacts.";
