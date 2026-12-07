@@ -4065,11 +4065,20 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      compete: a dictation remount mounts a fresh leaf. - **Phone log.** 500 ms after each native
      clear, `[composer-clear]` logs the text length the leaf holds, the last content-size height,
      whether the reset ran, and whether the input instance changed, for `phone_logs`. Web and
-     Electron keep their input (the handle's `reset` is native only). - **Not verified:** the
-     device check (before and after on the Fold 7 with a 30+ line prompt) is pending. Shipped
-     in the 0.5.172 APK (2026-12-07; the Mac followed as 0.5.172 the same morning); the 12-07 03:00 night check found
-     the phone off the tailnet for its whole 60-minute window, so neither the before nor the
-     after measurement ran and 0.5.172 is not installed on the phone yet. - **Key
+     Electron keep their input (the handle's `reset` is native only). - **Device check (2026-12-08 03:00, Fold 7 folded, Samsung
+     Keyboard, 40-line prompt typed with `adb shell input text` or cut and pasted):** the
+     symptom did not reproduce on 0.5.171: 0 of 5 sends (plus one send tapped in the same
+     command as the typing) left the input tall; each went from 707 px with 1,570-1,668
+     characters to 68 px and empty within 3 s. On 0.5.172 (installed on the phone that night)
+     all 13 sends of the same kinds also ended at 68 px and empty, the keyboard stayed up, the
+     next character landed in the field, and the placeholder came back. The fix is therefore
+     unverified against the owner's symptom, which may need real IME typing or dictation. One
+     0.5.172 run sent a garbled prompt (6,516 characters: every typed character doubled and
+     interleaved, the block twice) after a run whose field read empty in `uiautomator` while
+     holding text; 12 later runs of the same sequence were clean, so the cause (the per-edit
+     render, or injected input racing) is open. `phone_logs` held one `[composer-clear]` line
+     (`native text length 0, content height 21.3, reset ran, input remounted`) for 14 sends,
+     so later sends did not reach the logged native-clear branch. - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
 
