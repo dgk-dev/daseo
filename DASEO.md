@@ -4129,6 +4129,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `desktop-settings.test.ts` (fresh install `on`, `rehearse` migrated and written once,
        `off` kept, limit default and validation). The desktop browser E2E opens at most two
        agent tabs per workspace and is unchanged.
+     - **Shipped** in 0.5.174 (2026-12-08), Mac only from ebdfb4e7, staged for the idle swap;
+       0.5.173 was cut with the first default of 8 and never shipped. Android has no change
+       here and stays at the 0.5.172 APK.
      - **Key files:** `packages/app/src/desktop/browser/automation/handler.ts`,
        `packages/app/src/desktop/browser/provenance/state.ts`, `packages/app/src/desktop/host.ts`,
        `packages/desktop/src/{main,preload}.ts`, `packages/desktop/src/settings/desktop-settings.ts`,
