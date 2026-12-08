@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/relay",
-  "version": "0.5.173",
+  "version": "0.5.174",
   "description": "Paseo relay for bridging daemon and client connections",
   "files": [
     "dist",

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "0.5.173",
+  "version": "0.5.174",
   "private": true,
   "main": "index.ts",
   "scripts": {
