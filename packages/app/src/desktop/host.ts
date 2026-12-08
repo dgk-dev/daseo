@@ -267,6 +267,11 @@ export interface DesktopBrowserBridge {
   /** Delta 98: writes the sweep's would-close and closed lines to the Mac app log. */
   recordAutoClose?: (entries: DesktopBrowserAutoCloseLogEntry[]) => Promise<void>;
   /**
+   * Delta 160: how many agent-opened tabs one workspace may hold open at once (desktop setting
+   * `browser.maxAgentTabsPerWorkspace`). Null when main cannot read its settings.
+   */
+  agentTabLimit?: () => Promise<number | null>;
+  /**
    * Delta 137: these workspaces were archived; main discards their tabs at once (kept in the
    * workspace, reloaded when used again) and resolves with how many it discarded.
    */

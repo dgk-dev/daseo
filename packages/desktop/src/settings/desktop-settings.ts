@@ -31,11 +31,17 @@ export interface DesktopSettings {
     /**
      * Daseo delta 98: browser tabs an agent opened and no person ever looked at are closed once
      * their agent is archived or has sent no browser command for `autoCloseAgentTabsAfterHours`,
-     * into the workspace's recently closed list. `rehearse` (the default until it has run a week)
-     * only logs `would close`; `on` closes; `off` does neither. File-only; no UI.
+     * into the workspace's recently closed list. `on` (the default since delta 160) closes;
+     * `rehearse` only logs `would close`; `off` does neither. File-only; no UI.
      */
     autoCloseAgentTabs: BrowserAutoCloseMode;
     autoCloseAgentTabsAfterHours: number;
+    /**
+     * Daseo delta 160: how many tabs opened by agents one workspace may hold open at once. An
+     * agent's `browser_new_tab` past it is refused with the list of tabs it may close; a person's
+     * open never is. Whole number, at least 1. File-only; no UI.
+     */
+    maxAgentTabsPerWorkspace: number;
   };
 }
 
@@ -66,8 +72,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   browser: {
     suspendIdleTabs: true,
     discardIdleTabsAfterMinutes: 180,
-    autoCloseAgentTabs: "rehearse",
+    autoCloseAgentTabs: "on",
     autoCloseAgentTabsAfterHours: 24,
+    maxAgentTabsPerWorkspace: 8,
   },
 };
 
@@ -104,6 +111,11 @@ const BrowserSchema = z
       .int()
       .positive()
       .catch(DEFAULT_DESKTOP_SETTINGS.browser.autoCloseAgentTabsAfterHours),
+    maxAgentTabsPerWorkspace: z
+      .number()
+      .int()
+      .positive()
+      .catch(DEFAULT_DESKTOP_SETTINGS.browser.maxAgentTabsPerWorkspace),
   })
   .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.browser }));
 
@@ -120,10 +132,12 @@ const MigrationsSchema = z
   .looseObject({
     legacyRendererSettingsImported: z.boolean().catch(false),
     daemonStopOnQuitDefaultApplied: z.boolean().catch(false),
+    agentTabAutoCloseOnApplied: z.boolean().catch(false),
   })
   .catch(() => ({
     legacyRendererSettingsImported: false,
     daemonStopOnQuitDefaultApplied: false,
+    agentTabAutoCloseOnApplied: false,
   }));
 
 const PersistedDocumentSchema = z
@@ -174,6 +188,7 @@ function buildDefaultDocument(): PersistedDesktopSettingsDocument {
     migrations: {
       legacyRendererSettingsImported: false,
       daemonStopOnQuitDefaultApplied: true,
+      agentTabAutoCloseOnApplied: true,
     },
   };
 }
@@ -191,6 +206,7 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
       discardIdleTabsAfterMinutes: stored.browser.discardIdleTabsAfterMinutes,
       autoCloseAgentTabs: stored.browser.autoCloseAgentTabs,
       autoCloseAgentTabsAfterHours: stored.browser.autoCloseAgentTabsAfterHours,
+      maxAgentTabsPerWorkspace: stored.browser.maxAgentTabsPerWorkspace,
     },
   };
 }
@@ -254,6 +270,12 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
     if (autoCloseAgentTabsAfterHours !== null && autoCloseAgentTabsAfterHours > 0) {
       browserPatch.autoCloseAgentTabsAfterHours = autoCloseAgentTabsAfterHours;
     }
+    const maxAgentTabsPerWorkspace = coerceNonNegativeInteger(
+      input.browser.maxAgentTabsPerWorkspace,
+    );
+    if (maxAgentTabsPerWorkspace !== null && maxAgentTabsPerWorkspace > 0) {
+      browserPatch.maxAgentTabsPerWorkspace = maxAgentTabsPerWorkspace;
+    }
     if (Object.keys(browserPatch).length > 0) {
       patch.browser = browserPatch;
     }
@@ -300,23 +322,47 @@ function hasLegacyRendererOwnedPatch(patch: DesktopSettingsPatch): boolean {
   return patch.releaseChannel !== undefined || patch.daemon?.manageBuiltInDaemon !== undefined;
 }
 
-function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
-  const document = PersistedDocumentSchema.parse(input);
-  if (document.migrations.daemonStopOnQuitDefaultApplied) {
-    return document;
-  }
+interface CoercedDocument {
+  document: PersistedDesktopSettingsDocument;
+  /** A migration changed a stored value that must reach the file now, not at the next patch. */
+  persist: boolean;
+}
 
-  return {
-    ...document,
-    settings: {
-      ...document.settings,
-      daemon: {
-        ...document.settings.daemon,
-        keepRunningAfterQuit: DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit,
+function coerceDocument(input: unknown): CoercedDocument {
+  let document = PersistedDocumentSchema.parse(input);
+  let persist = false;
+  if (!document.migrations.daemonStopOnQuitDefaultApplied) {
+    document = {
+      ...document,
+      settings: {
+        ...document.settings,
+        daemon: {
+          ...document.settings.daemon,
+          keepRunningAfterQuit: DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit,
+        },
       },
-    },
-    migrations: { ...document.migrations, daemonStopOnQuitDefaultApplied: true },
-  };
+      migrations: { ...document.migrations, daemonStopOnQuitDefaultApplied: true },
+    };
+  }
+  // Delta 160: `rehearse` was the default; turning it on was approved on 2026-11-20, but the app
+  // wrote its cached `rehearse` back over the edited file the same day. Move a stored `rehearse`
+  // to `on` once and write it at once, so the file shows the mode that runs. `off` stays `off`,
+  // and a `rehearse` set after this migration ran stays.
+  if (!document.migrations.agentTabAutoCloseOnApplied) {
+    const wasRehearsing = document.settings.browser.autoCloseAgentTabs === "rehearse";
+    document = {
+      ...document,
+      settings: wasRehearsing
+        ? {
+            ...document.settings,
+            browser: { ...document.settings.browser, autoCloseAgentTabs: "on" },
+          }
+        : document.settings,
+      migrations: { ...document.migrations, agentTabAutoCloseOnApplied: true },
+    };
+    persist = wasRehearsing;
+  }
+  return { document, persist };
 }
 
 export function createDesktopSettingsStore({
@@ -357,8 +403,11 @@ export function createDesktopSettingsStore({
       await persistDocument(document);
       return document;
     }
-    const document = coerceDocument(JSON.parse(raw));
+    const { document, persist } = coerceDocument(JSON.parse(raw));
     cachedDocument = document;
+    if (persist) {
+      await persistDocument(document);
+    }
     return document;
   }
 

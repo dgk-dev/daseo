@@ -126,6 +126,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ipcRenderer.invoke("paseo:browser:auto-close-check", browserIds),
     recordAutoClose: (entries: unknown[]) =>
       ipcRenderer.invoke("paseo:browser:auto-close-record", entries),
+    agentTabLimit: () => ipcRenderer.invoke("paseo:browser:agent-tab-limit"),
     discardArchivedWorkspaceTabs: (workspaceIds: string[]) =>
       ipcRenderer.invoke("paseo:browser:discard-archived-workspace-tabs", workspaceIds),
     listPopupTargets: (rootBrowserId: string) =>

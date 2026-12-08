@@ -126,6 +126,11 @@ class FakeBrowserBridge {
     return this.resizePopupResult;
   };
 
+  /** Delta 160: main's `browser.maxAgentTabsPerWorkspace`; null makes the app use its default. */
+  public agentTabLimitSetting: number | null = null;
+
+  public agentTabLimit = async (): Promise<number | null> => this.agentTabLimitSetting;
+
   public setWorkspaceActiveBrowser = async (input: {
     browserId: string | null;
     workspaceId: string;
@@ -344,6 +349,55 @@ useWorkspaceLayoutStore.persist.setOptions({
 useBrowserProvenanceStore.persist.setOptions({
   storage: createJSONStorage(() => browserAutomationStorage),
 });
+
+// Delta 160 helpers: agent new_tab requests and the opened ids.
+function newTab(input: {
+  requestId: string;
+  agentId?: string;
+  workspaceId?: string;
+  url?: string;
+}): BrowserAutomationExecuteRequest {
+  return {
+    type: "browser.automation.execute.request",
+    requestId: input.requestId,
+    ...(input.agentId ? { agentId: input.agentId } : {}),
+    workspaceId: input.workspaceId ?? "wks_workspace_a",
+    command: { command: "new_tab", args: { url: input.url ?? "https://example.com" } },
+  };
+}
+
+function openedBrowserId(payload: BrowserAutomationResponsePayload): string {
+  if (!payload.ok || payload.result.command !== "new_tab") {
+    throw new Error(`Expected browser_new_tab success, got ${JSON.stringify(payload)}`);
+  }
+  return payload.result.browserId;
+}
+
+async function openAgentTabs(
+  harness: BrowserAutomationHandlerHarness,
+  count: number,
+  input: { agentId?: string; workspaceId?: string; prefix?: string } = {},
+): Promise<string[]> {
+  const ids: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const before = harness.client.sentResponses.length;
+    harness.receive(
+      newTab({
+        requestId: `${input.prefix ?? "open"}-${index}`,
+        agentId: input.agentId ?? "agent-1",
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        url: `https://shop${index}.example/item`,
+      }),
+    );
+    await flushAsyncWork();
+    ids.push(openedBrowserId(harness.client.payloadAt(before)));
+  }
+  return ids;
+}
+
+function lastPayload(harness: BrowserAutomationHandlerHarness): BrowserAutomationResponsePayload {
+  return harness.client.payloadAt(harness.client.sentResponses.length - 1);
+}
 
 describe("mountBrowserAutomationHandler", () => {
   beforeEach(async () => {
@@ -1251,6 +1305,190 @@ describe("mountBrowserAutomationHandler", () => {
       await flushAsyncWork();
       expect(harness.client.payloadAt(0)).toMatchObject({ requestId: "req-shot", ok: true });
     });
+  });
+
+  test("agent tab limit (delta 160): with defaults the 9th agent tab is refused, names the tabs to close, and opens nothing", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    const opened = await openAgentTabs(harness, 8);
+
+    harness.receive(newTab({ requestId: "ninth", agentId: "agent-1" }));
+    await flushAsyncWork();
+
+    const refusal = lastPayload(harness);
+    expect(refusal).toMatchObject({
+      requestId: "ninth",
+      ok: false,
+      error: { code: "browser_denied", retryable: false },
+    });
+    if (refusal.ok) throw new Error("Expected refusal");
+    expect(refusal.error.message).toContain(
+      "this workspace already has 8 open browser tabs opened by agents that nobody has looked at, and the limit is 8",
+    );
+    expect(refusal.error.message).toContain(
+      "Close the ones you no longer need with browser_close_tab, then retry browser_new_tab.",
+    );
+    for (const [index, browserId] of opened.entries()) {
+      expect(refusal.error.message).toContain(
+        `- ${browserId} shop${index}.example (yours, opened 0 min ago)`,
+      );
+    }
+    expect(Object.keys(useBrowserStore.getState().browsersById)).toHaveLength(8);
+    expect(harness.resident.ensuredWebviews).toHaveLength(8);
+  });
+
+  test("agent tab limit (delta 160): closing one of the 8 frees a slot for the next open", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    const opened = await openAgentTabs(harness, 8);
+
+    harness.receive({ ...browserCloseTabRequest(opened[3] ?? ""), requestId: "close-one" });
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({ requestId: "close-one", ok: true });
+
+    harness.receive(newTab({ requestId: "after-close", agentId: "agent-1" }));
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({ requestId: "after-close", ok: true });
+  });
+
+  test("agent tab limit (delta 160): a person's open is never refused and a person's tab is not counted", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    await openAgentTabs(harness, 8);
+
+    // The phone's remote open arrives without an agent id.
+    harness.receive(newTab({ requestId: "phone-open" }));
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({ requestId: "phone-open", ok: true });
+
+    const fresh = new BrowserAutomationHandlerHarness();
+    useBrowserStore.setState({ browsersById: {} });
+    useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
+    fresh.mount({ serverId: "server-1" });
+    for (let index = 0; index < 10; index += 1) {
+      fresh.receive(newTab({ requestId: `person-${index}` }));
+      await flushAsyncWork();
+    }
+    fresh.receive(newTab({ requestId: "agent-after-people", agentId: "agent-1" }));
+    await flushAsyncWork();
+    expect(lastPayload(fresh)).toMatchObject({ requestId: "agent-after-people", ok: true });
+    expect(fresh.client.sentResponses.every((response) => response.payload.ok)).toBe(true);
+  });
+
+  test("agent tab limit (delta 160): another workspace's agent tabs are not counted", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    await openAgentTabs(harness, 8);
+
+    harness.receive(
+      newTab({
+        requestId: "other-workspace",
+        agentId: "agent-1",
+        workspaceId: "wks_workspace_b",
+      }),
+    );
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({ requestId: "other-workspace", ok: true });
+  });
+
+  test("agent tab limit (delta 160): two concurrent opens at one free slot do not both pass", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.browser.agentTabLimitSetting = 2;
+    harness.mount({ serverId: "server-1" });
+    await openAgentTabs(harness, 1);
+
+    harness.receive(newTab({ requestId: "race-a", agentId: "agent-1" }));
+    harness.receive(newTab({ requestId: "race-b", agentId: "agent-2" }));
+    await flushAsyncWork();
+
+    const results = harness.client.sentResponses
+      .map((response) => response.payload)
+      .filter((payload) => payload.requestId.startsWith("race-"));
+    expect(results.filter((payload) => payload.ok)).toHaveLength(1);
+    expect(results.filter((payload) => !payload.ok)).toEqual([
+      expect.objectContaining({
+        ok: false,
+        error: expect.objectContaining({ code: "browser_denied" }),
+      }),
+    ]);
+    expect(Object.keys(useBrowserStore.getState().browsersById)).toHaveLength(2);
+  });
+
+  test("agent tab limit (delta 160): respects the limit setting and lists the caller's tabs first", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.browser.agentTabLimitSetting = 3;
+    harness.mount({ serverId: "server-1" });
+    const [otherTab] = await openAgentTabs(harness, 1, { agentId: "agent-2", prefix: "other" });
+    const mine = await openAgentTabs(harness, 2, { prefix: "mine" });
+
+    harness.receive(newTab({ requestId: "fourth", agentId: "agent-1" }));
+    await flushAsyncWork();
+
+    const refusal = lastPayload(harness);
+    if (refusal.ok) throw new Error("Expected refusal");
+    expect(refusal.error.message).toContain(
+      "already has 3 open browser tabs opened by agents that nobody has looked at, and the limit is 3",
+    );
+    const listed = refusal.error.message.split("\n").slice(1);
+    expect(listed.slice(0, 2).toSorted()).toEqual(
+      [
+        `- ${mine[0]} shop0.example (yours, opened 0 min ago)`,
+        `- ${mine[1]} shop1.example (yours, opened 0 min ago)`,
+      ].toSorted(),
+    );
+    expect(listed[2]).toBe(`- ${otherTab} shop0.example (agent agent-2, opened 0 min ago)`);
+  });
+
+  test("agent tab limit (delta 160): seen agent tabs are not counted or listed, and seeing one frees a slot", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    const opened = await openAgentTabs(harness, 8);
+    const seenTab = opened[2] ?? "";
+
+    // A person had one of the 8 on screen: it no longer holds a slot.
+    useBrowserProvenanceStore.getState().humanUsed({ browserId: seenTab });
+    harness.receive(newTab({ requestId: "after-seen", agentId: "agent-1" }));
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({ requestId: "after-seen", ok: true });
+
+    // 8 unseen plus 1 seen: the next open is refused and the seen tab is not listed.
+    harness.receive(newTab({ requestId: "over-again", agentId: "agent-1" }));
+    await flushAsyncWork();
+    const refusal = lastPayload(harness);
+    if (refusal.ok) throw new Error("Expected refusal");
+    expect(refusal.error.message).toContain("already has 8 open browser tabs");
+    expect(refusal.error.message.split("\n").slice(1)).toHaveLength(8);
+    expect(refusal.error.message).not.toContain(seenTab);
+  });
+
+  test("agent tab limit (delta 160): the refusal gives each tab's age and when another agent's tab may be closed", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.browser.agentTabLimitSetting = 2;
+    harness.mount({ serverId: "server-1" });
+    const [otherTab] = await openAgentTabs(harness, 1, { agentId: "agent-2", prefix: "other" });
+    const [mine] = await openAgentTabs(harness, 1, { prefix: "mine" });
+    const state = useBrowserProvenanceStore.getState();
+    const other = state.provenanceByBrowserId[otherTab ?? ""];
+    if (!other) throw new Error("Expected provenance");
+    useBrowserProvenanceStore.setState({
+      provenanceByBrowserId: {
+        ...state.provenanceByBrowserId,
+        [otherTab ?? ""]: { ...other, openedAt: Date.now() - 42 * 60_000 - 5_000 },
+      },
+    });
+
+    harness.receive(newTab({ requestId: "third", agentId: "agent-1" }));
+    await flushAsyncWork();
+
+    const refusal = lastPayload(harness);
+    if (refusal.ok) throw new Error("Expected refusal");
+    expect(refusal.error.message).toContain(
+      "Another agent's tab may be closed when that agent has finished or the tab was opened more than 30 minutes ago.",
+    );
+    expect(refusal.error.message.split("\n").slice(1)).toEqual([
+      `- ${mine} shop0.example (yours, opened 0 min ago)`,
+      `- ${otherTab} shop0.example (agent agent-2, opened 42 min ago)`,
+    ]);
   });
 
   test("workspace list_tabs keeps the tab events the desktop host hands out (delta 92)", async () => {

@@ -89,8 +89,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
   });
@@ -117,8 +118,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
     expect(files).toEqual(["desktop-settings.json"]);
@@ -290,8 +292,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
@@ -338,8 +341,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
   });
@@ -360,8 +364,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
   });
@@ -375,8 +380,9 @@ describe("desktop-settings", () => {
       browser: {
         suspendIdleTabs: true,
         discardIdleTabsAfterMinutes: 180,
-        autoCloseAgentTabs: "rehearse",
+        autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
+        maxAgentTabsPerWorkspace: 8,
       },
     });
     await expect(
@@ -404,13 +410,18 @@ describe("desktop-settings", () => {
     }
   });
 
-  it("ships agent tab auto-close in rehearsal and accepts only known modes and whole hours", async () => {
+  it("ships agent tab auto-close on and accepts only known modes and whole hours", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
     const store = createDesktopSettingsStore({ userDataPath });
 
     await expect(store.get()).resolves.toMatchObject({
-      browser: { autoCloseAgentTabs: "rehearse", autoCloseAgentTabsAfterHours: 24 },
+      browser: { autoCloseAgentTabs: "on", autoCloseAgentTabsAfterHours: 24 },
+    });
+    await expect(
+      store.patch({ browser: { autoCloseAgentTabs: "rehearse", autoCloseAgentTabsAfterHours: 6 } }),
+    ).resolves.toMatchObject({
+      browser: { autoCloseAgentTabs: "rehearse", autoCloseAgentTabsAfterHours: 6 },
     });
     await expect(
       store.patch({ browser: { autoCloseAgentTabs: "on", autoCloseAgentTabsAfterHours: 12 } }),
@@ -430,7 +441,78 @@ describe("desktop-settings", () => {
       }),
     );
     await expect(createDesktopSettingsStore({ userDataPath }).get()).resolves.toMatchObject({
-      browser: { autoCloseAgentTabs: "rehearse", autoCloseAgentTabsAfterHours: 24 },
+      browser: { autoCloseAgentTabs: "on", autoCloseAgentTabsAfterHours: 24 },
+    });
+  });
+
+  it("moves a stored rehearse to on once, writes it back, and keeps off", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    await writeFile(
+      settingsFilePath(userDataPath),
+      JSON.stringify({
+        version: 1,
+        settings: { browser: { autoCloseAgentTabs: "rehearse", autoCloseAgentTabsAfterHours: 12 } },
+        migrations: { legacyRendererSettingsImported: true, daemonStopOnQuitDefaultApplied: true },
+      }),
+    );
+
+    const migrated = await createDesktopSettingsStore({ userDataPath }).get();
+    const persisted = JSON.parse(await readFile(settingsFilePath(userDataPath), "utf8")) as {
+      settings: { browser: { autoCloseAgentTabs: string; autoCloseAgentTabsAfterHours: number } };
+      migrations: Record<string, boolean>;
+    };
+
+    expect(migrated.browser.autoCloseAgentTabs).toBe("on");
+    expect(persisted.settings.browser.autoCloseAgentTabs).toBe("on");
+    expect(persisted.settings.browser.autoCloseAgentTabsAfterHours).toBe(12);
+    expect(persisted.migrations.agentTabAutoCloseOnApplied).toBe(true);
+
+    // A rehearse chosen after the migration ran stays.
+    await createDesktopSettingsStore({ userDataPath }).patch({
+      browser: { autoCloseAgentTabs: "rehearse" },
+    });
+    await expect(createDesktopSettingsStore({ userDataPath }).get()).resolves.toMatchObject({
+      browser: { autoCloseAgentTabs: "rehearse" },
+    });
+
+    const offPath = await createTempUserDataDir();
+    directories.add(offPath);
+    const offRaw = JSON.stringify({
+      version: 1,
+      settings: { browser: { autoCloseAgentTabs: "off" } },
+      migrations: { legacyRendererSettingsImported: true, daemonStopOnQuitDefaultApplied: true },
+    });
+    await writeFile(settingsFilePath(offPath), offRaw);
+    await expect(
+      createDesktopSettingsStore({ userDataPath: offPath }).get(),
+    ).resolves.toMatchObject({ browser: { autoCloseAgentTabs: "off" } });
+    expect(await readFile(settingsFilePath(offPath), "utf8")).toBe(offRaw);
+  });
+
+  it("caps agent tabs per workspace at 8 by default and accepts only whole numbers from 1", async () => {
+    const userDataPath = await createTempUserDataDir();
+    directories.add(userDataPath);
+    const store = createDesktopSettingsStore({ userDataPath });
+
+    await expect(store.get()).resolves.toMatchObject({
+      browser: { maxAgentTabsPerWorkspace: 8 },
+    });
+    await expect(store.patch({ browser: { maxAgentTabsPerWorkspace: 3 } })).resolves.toMatchObject({
+      browser: { maxAgentTabsPerWorkspace: 3 },
+    });
+    await expect(store.patch({ browser: { maxAgentTabsPerWorkspace: 0 } })).resolves.toMatchObject({
+      browser: { maxAgentTabsPerWorkspace: 3 },
+    });
+    await expect(
+      store.patch({ browser: { maxAgentTabsPerWorkspace: 2.5 } }),
+    ).resolves.toMatchObject({ browser: { maxAgentTabsPerWorkspace: 3 } });
+    await writeFile(
+      settingsFilePath(userDataPath),
+      JSON.stringify({ version: 1, settings: { browser: { maxAgentTabsPerWorkspace: -1 } } }),
+    );
+    await expect(createDesktopSettingsStore({ userDataPath }).get()).resolves.toMatchObject({
+      browser: { maxAgentTabsPerWorkspace: 8 },
     });
   });
 

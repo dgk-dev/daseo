@@ -2342,10 +2342,10 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       command, capture, or phone stream holds, that was typed into, is downloading, capturing
       network, holding a dialog, playing sound, or has a popup open. Each close is re-checked
       against the stores and main right before it happens.
-    - **Rehearsal.** `browser.autoCloseAgentTabs` is `rehearse` by default: main logs a
-      `[browser-auto-close] would close` line (browser id, workspace id, reason, creator agent id,
-      idle hours, host) once a day per tab and nothing closes. `on` closes and logs `closed`;
-      `off` does neither. File-only; no UI.
+    - **Modes.** `browser.autoCloseAgentTabs` is `on` by default since delta 160 (it shipped as
+      `rehearse`): `on` closes and logs `[browser-auto-close] closed`; `rehearse` logs a
+      `would close` line (browser id, workspace id, reason, creator agent id, idle hours, host)
+      once a day per tab and closes nothing; `off` does neither. File-only; no UI.
     - **Recently closed.** A closed tab goes to its workspace's list (URL, title, time, reason) for
       14 days, at most 50. The tab row's ∨ menu shows the newest ten under "Recently closed tabs"
       only when the list is not empty; choosing one reopens it focused at its URL as a person's
@@ -4081,6 +4081,55 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      so later sends did not reach the logged native-clear branch. - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
+
+159. **Agents hold at most 8 open browser tabs per workspace; agent-tab auto-close is on**
+     (delta 160) — on 2026-12-08 one workspace's agents opened 46 tabs in 10 minutes (48 open at
+     once, shop storefront pages). Daseo's renderers went from the usual 2-3 processes
+     (0.7-1.2 GB) to 11-12 (5.9-7.1 GB), the GPU process from 0.3 to 1.3-1.9 GB, and the 24 GB
+     Mac froze for 7 minutes until it was power-cycled. Nothing limited how many tabs agents kept
+     open, and delta 98's auto-close was still rehearsing: turning it `on` was approved on
+     2026-11-20, but main's cached settings document was written back over the edited file the
+     same afternoon, so it stayed `rehearse` for 18 days (76 `would close` tabs that day, up to
+     590 idle hours).
+     - **Rule.** An agent's `browser_new_tab` is refused when its workspace already holds
+       `browser.maxAgentTabsPerWorkspace` (default 8, whole number from 1; file-only, no UI)
+       open tabs that delta 98 provenance says an agent opened and no person has seen or used,
+       in any lifecycle state (throttled, frozen, and discarded tabs count). Not counted: agent
+       tabs a person has looked at (they are never auto-closed, so in a long-lived workspace
+       they pile up for weeks and would hold the limit for good, and closing them would take
+       pages from the owner), tabs a person opened (the phone's remote open, reopening from
+       Recently closed), and tabs of unknown origin. The limit is for bursts of unseen
+       background tabs. A request
+       without an agent id (the phone) and a person's open in the app are never refused. Other
+       workspaces are not counted.
+     - **Refusal.** A `browser_denied` error, not retryable as is, that gives the count and the
+       limit, says to close the tabs it no longer needs with `browser_close_tab` and retry, and
+       lists the workspace's unseen agent-opened tabs with id, host, and age ("opened 42 min
+       ago"), the caller's own first (oldest first), naming the agent of each other tab. It says
+       another agent's tab may be closed when that agent has finished or the tab is older than
+       30 minutes: an archived implementer's unseen tabs stay for the 6-hour auto-close grace,
+       and the caller cannot see the other agent's state. An existing error
+       code on an existing call, so no protocol change. `browser_new_tab`'s description states
+       the limit.
+     - **Concurrency.** The app's handler reads the limit from main
+       (`paseo:browser:agent-tab-limit`; the app's own default 8 when main cannot read its
+       settings), then counts and records the new tab's provenance with no await in between, so
+       two concurrent opens at one free slot cannot both pass. The provenance is recorded with
+       the layout tab, before registration, and forgotten when the open fails.
+     - **Auto-close on.** The default of `browser.autoCloseAgentTabs` is `on`. A settings file
+       that still holds `rehearse` is moved to `on` once at load (migration flag
+       `agentTabAutoCloseOnApplied`) and written back at once; `off` stays `off`, and a
+       `rehearse` set after the migration ran stays.
+     - **Checks.** `handler.test.ts` (the 9th agent tab refused and nothing opened, closing one
+       frees a slot, a person's open never refused and not counted, seen agent tabs not counted
+       or listed and marking one of 8 seen frees a slot, another workspace not counted, two concurrent opens at one slot, the limit setting and the list order) and
+       `desktop-settings.test.ts` (fresh install `on`, `rehearse` migrated and written once,
+       `off` kept, limit default and validation). The desktop browser E2E opens at most two
+       agent tabs per workspace and is unchanged.
+     - **Key files:** `packages/app/src/desktop/browser/automation/handler.ts`,
+       `packages/app/src/desktop/browser/provenance/state.ts`, `packages/app/src/desktop/host.ts`,
+       `packages/desktop/src/{main,preload}.ts`, `packages/desktop/src/settings/desktop-settings.ts`,
+       `packages/server/src/server/browser-tools/tools.ts`.
 
 ## Local reliability contracts
 

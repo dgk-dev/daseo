@@ -944,6 +944,18 @@ ipcMain.handle("paseo:browser:auto-close-record", (_event, rawEntries: unknown) 
   }
 });
 
+// Delta 160: the app asks how many agent-opened tabs one workspace may hold before it opens an
+// agent's tab. Null when the settings file cannot be read; the app then uses its own default.
+ipcMain.handle("paseo:browser:agent-tab-limit", async (): Promise<number | null> => {
+  try {
+    const settings = await getDesktopSettingsStore().get();
+    return settings.browser.maxAgentTabsPerWorkspace;
+  } catch (error) {
+    log.warn("[browser-agent-tab-limit] settings unavailable; the app default applies", error);
+    return null;
+  }
+});
+
 // Delta 137: the app learned these workspaces were archived; their tabs give their memory back.
 ipcMain.handle(
   "paseo:browser:discard-archived-workspace-tabs",

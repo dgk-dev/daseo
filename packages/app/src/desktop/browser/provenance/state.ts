@@ -240,6 +240,36 @@ export function pruneBrowserProvenance<S extends BrowserProvenanceState>(state: 
   return changed ? { ...state, recentlyClosedByWorkspace, agentLastCommandAt } : state;
 }
 
+export interface UnseenAgentOpenedTab {
+  browserId: string;
+  creatorAgentId: string;
+  openedAt: number;
+}
+
+/**
+ * Delta 160: the tabs in `browserIds` an agent opened and no person has seen or used, in their
+ * given order. Not listed: tabs a person opened, tabs of unknown origin, and agent tabs a person
+ * has looked at (those are never auto-closed and would hold the limit for weeks).
+ */
+export function listUnseenAgentOpenedTabs(
+  state: BrowserProvenanceState,
+  browserIds: readonly string[],
+): UnseenAgentOpenedTab[] {
+  return browserIds.flatMap((browserId) => {
+    const provenance = state.provenanceByBrowserId[browserId];
+    if (provenance?.openedBy !== "agent" || !provenance.creatorAgentId || provenance.humanTouched) {
+      return [];
+    }
+    return [
+      {
+        browserId,
+        creatorAgentId: provenance.creatorAgentId,
+        openedAt: provenance.openedAt,
+      },
+    ];
+  });
+}
+
 /** Agent-opened tabs in `browserIds` that no person has seen, opened by `agentId`. */
 export function countUnseenTabsOpenedByAgent(
   state: BrowserProvenanceState,

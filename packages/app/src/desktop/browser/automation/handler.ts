@@ -24,7 +24,10 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useBrowserProvenanceStore } from "@/desktop/browser/provenance";
 import { mountBrowserAutoCloseSweeper } from "@/desktop/browser/provenance/sweeper";
-import { countUnseenTabsOpenedByAgent } from "@/desktop/browser/provenance/state";
+import {
+  countUnseenTabsOpenedByAgent,
+  listUnseenAgentOpenedTabs,
+} from "@/desktop/browser/provenance/state";
 import { logBrowserTabStage } from "@/desktop/browser/tab-stage-log";
 import { noteScreenshotFollowsPane } from "./screenshot-viewport";
 
@@ -137,7 +140,7 @@ export function mountBrowserAutomationHandler(
       hostPingTimeoutMs: options.hostPingTimeoutMs ?? BROWSER_HOST_PING_TIMEOUT_MS,
     });
   });
-  // Delta 98: the desktop app closes agent-opened tabs nobody looked at (rehearsal by default).
+  // Delta 98: the desktop app closes agent-opened tabs nobody looked at (on by default, delta 160).
   const fetchAgent = options.client.fetchAgent?.bind(options.client);
   const unmountAutoClose =
     options.serverId && fetchAgent && getHost()?.browser?.autoCloseCheck
@@ -842,8 +845,6 @@ async function openBrowserTabForRequest(params: {
     });
   }
 
-  const url = command.args.url ?? DEFAULT_BROWSER_URL;
-  const { browserId, url: normalizedUrl } = createWorkspaceBrowser({ initialUrl: url });
   const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   if (!workspaceKey) {
     return browserAutomationFailure({
@@ -852,10 +853,41 @@ async function openBrowserTabForRequest(params: {
       message: "Cannot create a browser tab without a workspace context.",
     });
   }
+  // Delta 160: an agent's open is checked against the workspace's agent-tab limit. The limit is
+  // read first; from the count to the provenance record below nothing awaits, so the check and
+  // the reservation are one step and concurrent opens cannot both take the last slot.
+  const agentTabLimit = request.agentId ? await readAgentTabLimit(browserHost) : null;
+  if (request.agentId && agentTabLimit !== null) {
+    const refusal = refuseAgentTabOverLimit({
+      requestId: request.requestId,
+      agentId: request.agentId,
+      workspaceKey,
+      limit: agentTabLimit,
+    });
+    if (refusal) {
+      logBrowserTabStage("new_tab refused over agent tab limit", {
+        requestId: request.requestId,
+        workspaceId,
+        limit: agentTabLimit,
+      });
+      return refusal;
+    }
+  }
+
+  const url = command.args.url ?? DEFAULT_BROWSER_URL;
+  const { browserId, url: normalizedUrl } = createWorkspaceBrowser({ initialUrl: url });
   const tabId = useWorkspaceLayoutStore.getState().openTabInBackground(workspaceKey, {
     kind: "browser",
     browserId,
   });
+  // Delta 98: an agent's tab starts unseen; one the phone opened (no agent id) was a person's.
+  // Recorded with the layout tab (delta 160) so it holds its slot while it registers; a failed
+  // open forgets it again.
+  if (request.agentId) {
+    useBrowserProvenanceStore.getState().agentOpened({ browserId, agentId: request.agentId });
+  } else {
+    useBrowserProvenanceStore.getState().humanOpened({ browserId });
+  }
   const stageFields = () => ({
     browserId,
     requestId: request.requestId,
@@ -898,12 +930,6 @@ async function openBrowserTabForRequest(params: {
     throw error;
   }
 
-  // Delta 98: an agent's tab starts unseen; one the phone opened (no agent id) was a person's.
-  if (request.agentId) {
-    useBrowserProvenanceStore.getState().agentOpened({ browserId, agentId: request.agentId });
-  } else {
-    useBrowserProvenanceStore.getState().humanOpened({ browserId });
-  }
   logBrowserTabStage("new_tab ok", stageFields());
   return {
     requestId: request.requestId,
@@ -922,12 +948,91 @@ async function rollbackFailedBrowserTabOpen(input: {
     useWorkspaceLayoutStore.getState().closeTab(input.workspaceKey, input.tabId);
   }
   useBrowserStore.getState().removeBrowser(input.browserId);
+  useBrowserProvenanceStore.getState().forget(input.browserId);
   removeResidentBrowserWebview(input.browserId);
   try {
     await input.browserHost?.unregisterWorkspaceBrowser?.(input.browserId);
   } catch {
     // The local stores and guest are already gone. Registry destruction is
     // best-effort so a cleanup error never masks the original open failure.
+  }
+}
+
+/** Delta 160: the limit when the desktop host does not report `browser.maxAgentTabsPerWorkspace`. */
+export const DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE = 8;
+
+async function readAgentTabLimit(
+  browserHost: DesktopHostBridge["browser"] | undefined,
+): Promise<number> {
+  try {
+    const limit = await browserHost?.agentTabLimit?.();
+    if (typeof limit === "number" && Number.isInteger(limit) && limit >= 1) {
+      return limit;
+    }
+  } catch {
+    // An unreadable setting falls back to the default; the limit always applies to agents.
+  }
+  return DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE;
+}
+
+/**
+ * Delta 160: the refusal for an agent's browser_new_tab when the workspace already holds
+ * `limit` open tabs opened by agents, or null when there is room. Synchronous on purpose: the
+ * caller records the new tab right after it without awaiting anything in between.
+ */
+function refuseAgentTabOverLimit(input: {
+  requestId: string;
+  agentId: string;
+  workspaceKey: string;
+  limit: number;
+}): BrowserAutomationFailurePayload | null {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[input.workspaceKey];
+  if (!layout) return null;
+  const browserIds = [
+    ...new Set(
+      collectAllTabs(layout.root).flatMap((tab) =>
+        tab.target.kind === "browser" ? [tab.target.browserId] : [],
+      ),
+    ),
+  ];
+  const agentTabs = listUnseenAgentOpenedTabs(useBrowserProvenanceStore.getState(), browserIds);
+  if (agentTabs.length < input.limit) return null;
+  // The caller's own tabs first, oldest first within each group.
+  const byAge = [...agentTabs].sort((a, b) => a.openedAt - b.openedAt);
+  const ordered = [
+    ...byAge.filter((tab) => tab.creatorAgentId === input.agentId),
+    ...byAge.filter((tab) => tab.creatorAgentId !== input.agentId),
+  ];
+  const now = Date.now();
+  const lines = ordered.map((tab) => {
+    const owner = tab.creatorAgentId === input.agentId ? "yours" : `agent ${tab.creatorAgentId}`;
+    const age = describeTabAge(now - tab.openedAt);
+    return `- ${tab.browserId} ${describeTabHost(tab.browserId)} (${owner}, opened ${age})`;
+  });
+  return browserAutomationFailure({
+    requestId: input.requestId,
+    code: "browser_denied",
+    message:
+      `browser_new_tab refused: this workspace already has ${agentTabs.length} open browser tabs opened by agents that nobody has looked at, and the limit is ${input.limit}. ` +
+      "Close the ones you no longer need with browser_close_tab, then retry browser_new_tab. " +
+      "Another agent's tab may be closed when that agent has finished or the tab was opened more than 30 minutes ago. " +
+      "Unseen agent-opened tabs in this workspace, yours first:\n" +
+      lines.join("\n"),
+  });
+}
+
+function describeTabAge(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 120) return `${minutes} min ago`;
+  return `${Math.floor(minutes / 60)} h ago`;
+}
+
+function describeTabHost(browserId: string): string {
+  const url = getBrowserRecord(browserId)?.url ?? "";
+  try {
+    return new URL(url).host || url || "(no URL)";
+  } catch {
+    return url || "(no URL)";
   }
 }
 

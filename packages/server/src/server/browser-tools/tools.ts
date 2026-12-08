@@ -525,7 +525,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Create a new Daseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. When your task is done, close the tabs you opened with browser_close_tab, unless the user should look at them.",
+        "Create a new Daseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. When your task is done, close the tabs you opened with browser_close_tab, unless the user should look at them. Each workspace holds at most 8 agent-opened tabs the user has not looked at by default; past that this call is refused with the tabs you may close, so close the ones you no longer need and retry.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
         ...BrowserSnapshotAfterInputSchema,
