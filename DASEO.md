@@ -4082,7 +4082,7 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
 
-159. **Agents hold at most 8 open browser tabs per workspace; agent-tab auto-close is on**
+159. **Agents hold at most 20 open browser tabs per workspace; agent-tab auto-close is on**
      (delta 160) — on 2026-12-08 one workspace's agents opened 46 tabs in 10 minutes (48 open at
      once, shop storefront pages). Daseo's renderers went from the usual 2-3 processes
      (0.7-1.2 GB) to 11-12 (5.9-7.1 GB), the GPU process from 0.3 to 1.3-1.9 GB, and the 24 GB
@@ -4092,14 +4092,17 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      same afternoon, so it stayed `rehearse` for 18 days (76 `would close` tabs that day, up to
      590 idle hours).
      - **Rule.** An agent's `browser_new_tab` is refused when its workspace already holds
-       `browser.maxAgentTabsPerWorkspace` (default 8, whole number from 1; file-only, no UI)
+       `browser.maxAgentTabsPerWorkspace` (default 20, whole number from 1; file-only, no UI)
        open tabs that delta 98 provenance says an agent opened and no person has seen or used,
        in any lifecycle state (throttled, frozen, and discarded tabs count). Not counted: agent
        tabs a person has looked at (they are never auto-closed, so in a long-lived workspace
        they pile up for weeks and would hold the limit for good, and closing them would take
        pages from the owner), tabs a person opened (the phone's remote open, reopening from
        Recently closed), and tabs of unknown origin. The limit is for bursts of unseen
-       background tabs. A request
+       background tabs. The default is 20, not the first build's 8 (David-Daniel 2026-12-08):
+       sub-agents share their lead's workspace, so five parallel lanes with a few tabs each need
+       more than 8; accepted cost: about 20 heavy storefront tabs can still take several GB on the
+       24 GB Mac. A request
        without an agent id (the phone) and a person's open in the app are never refused. Other
        workspaces are not counted.
      - **Refusal.** A `browser_denied` error, not retryable as is, that gives the count and the
@@ -4112,7 +4115,7 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        code on an existing call, so no protocol change. `browser_new_tab`'s description states
        the limit.
      - **Concurrency.** The app's handler reads the limit from main
-       (`paseo:browser:agent-tab-limit`; the app's own default 8 when main cannot read its
+       (`paseo:browser:agent-tab-limit`; the app's own default 20 when main cannot read its
        settings), then counts and records the new tab's provenance with no await in between, so
        two concurrent opens at one free slot cannot both pass. The provenance is recorded with
        the layout tab, before registration, and forgotten when the open fails.
@@ -4120,9 +4123,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        that still holds `rehearse` is moved to `on` once at load (migration flag
        `agentTabAutoCloseOnApplied`) and written back at once; `off` stays `off`, and a
        `rehearse` set after the migration ran stays.
-     - **Checks.** `handler.test.ts` (the 9th agent tab refused and nothing opened, closing one
+     - **Checks.** `handler.test.ts` (the 21st agent tab refused and nothing opened, closing one
        frees a slot, a person's open never refused and not counted, seen agent tabs not counted
-       or listed and marking one of 8 seen frees a slot, another workspace not counted, two concurrent opens at one slot, the limit setting and the list order) and
+       or listed and marking one of 20 seen frees a slot, another workspace not counted, two concurrent opens at one slot, the limit setting and the list order) and
        `desktop-settings.test.ts` (fresh install `on`, `rehearse` migrated and written once,
        `off` kept, limit default and validation). The desktop browser E2E opens at most two
        agent tabs per workspace and is unchanged.

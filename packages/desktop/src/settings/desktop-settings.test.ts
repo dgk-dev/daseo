@@ -91,7 +91,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
   });
@@ -120,7 +120,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
     expect(files).toEqual(["desktop-settings.json"]);
@@ -294,7 +294,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
@@ -343,7 +343,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
   });
@@ -366,7 +366,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
   });
@@ -382,7 +382,7 @@ describe("desktop-settings", () => {
         discardIdleTabsAfterMinutes: 180,
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
-        maxAgentTabsPerWorkspace: 8,
+        maxAgentTabsPerWorkspace: 20,
       },
     });
     await expect(
@@ -490,13 +490,13 @@ describe("desktop-settings", () => {
     expect(await readFile(settingsFilePath(offPath), "utf8")).toBe(offRaw);
   });
 
-  it("caps agent tabs per workspace at 8 by default and accepts only whole numbers from 1", async () => {
+  it("caps agent tabs per workspace at 20 by default and accepts only whole numbers from 1", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
     const store = createDesktopSettingsStore({ userDataPath });
 
     await expect(store.get()).resolves.toMatchObject({
-      browser: { maxAgentTabsPerWorkspace: 8 },
+      browser: { maxAgentTabsPerWorkspace: 20 },
     });
     await expect(store.patch({ browser: { maxAgentTabsPerWorkspace: 3 } })).resolves.toMatchObject({
       browser: { maxAgentTabsPerWorkspace: 3 },
@@ -512,7 +512,7 @@ describe("desktop-settings", () => {
       JSON.stringify({ version: 1, settings: { browser: { maxAgentTabsPerWorkspace: -1 } } }),
     );
     await expect(createDesktopSettingsStore({ userDataPath }).get()).resolves.toMatchObject({
-      browser: { maxAgentTabsPerWorkspace: 8 },
+      browser: { maxAgentTabsPerWorkspace: 20 },
     });
   });
 

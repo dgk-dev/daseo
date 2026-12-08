@@ -74,7 +74,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     discardIdleTabsAfterMinutes: 180,
     autoCloseAgentTabs: "on",
     autoCloseAgentTabsAfterHours: 24,
-    maxAgentTabsPerWorkspace: 8,
+    maxAgentTabsPerWorkspace: 20,
   },
 };
 

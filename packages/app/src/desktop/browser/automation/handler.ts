@@ -959,7 +959,7 @@ async function rollbackFailedBrowserTabOpen(input: {
 }
 
 /** Delta 160: the limit when the desktop host does not report `browser.maxAgentTabsPerWorkspace`. */
-export const DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE = 8;
+export const DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE = 20;
 
 async function readAgentTabLimit(
   browserHost: DesktopHostBridge["browser"] | undefined,
