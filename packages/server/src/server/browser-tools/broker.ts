@@ -31,6 +31,10 @@ export interface BrowserToolsExecuteInput {
 interface PendingBrowserToolsRequest {
   clientId: string;
   rememberAffinity: boolean;
+  /** Delta 161: the tab the command targets, forgotten when the host says it is gone. */
+  browserId: string | null;
+  /** Delta 161: an unscoped list_tabs answers with every tab the host has. */
+  fullTabList: boolean;
   timeout: ReturnType<typeof setTimeout>;
   resolve: (payload: BrowserToolsResponsePayload) => void;
 }
@@ -46,9 +50,25 @@ export interface BrowserToolsBrokerOptions {
   createRequestId?: () => string;
   /** Delta 92: asked when a host did not answer; true adds the security-prompt hint. */
   securityPromptProbe?: SecurityPromptProbe;
+  /** Delta 161: how long a disconnected host's tabs are remembered for its reconnect. */
+  strandedTabTtlMs?: number;
+  now?: () => number;
+}
+
+interface StrandedBrowserTab {
+  clientId: string;
+  strandedAt: number;
 }
 
 const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
+// Daseo delta 161: a desktop app that reconnects (sleep, update, reload) does so within minutes;
+// after this its tabs are treated as unknown, and their entries stop accumulating.
+const DEFAULT_STRANDED_TAB_TTL_MS = 30 * 60_000;
+// Host answers that mean the tab no longer exists there.
+const TAB_GONE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "browser_tab_closed",
+  "browser_tab_not_found",
+]);
 // How long before a tab-scoped request times out the broker asks the host
 // whether that tab is still loading. Electron's executeJavaScript waits for a
 // load to stop, so a tab that never finishes loading times out every
@@ -93,7 +113,9 @@ export class BrowserToolsBroker {
   private readonly clients = new Map<string, RegisteredBrowserHost>();
   private readonly pending = new Map<string, PendingBrowserToolsRequest>();
   private readonly browserHostByBrowserId = new Map<string, string>();
-  private readonly strandedBrowserHostByBrowserId = new Map<string, string>();
+  private readonly strandedBrowserHostByBrowserId = new Map<string, StrandedBrowserTab>();
+  private readonly strandedTabTtlMs: number;
+  private readonly now: () => number;
   private registrationSequence = 0;
   private readonly securityPromptProbe: SecurityPromptProbe | null;
   private stallListener: BrowserHostStallListener | null = null;
@@ -102,6 +124,29 @@ export class BrowserToolsBroker {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_BROWSER_TOOLS_TIMEOUT_MS;
     this.createRequestId = options.createRequestId ?? (() => `browser_${randomUUID()}`);
     this.securityPromptProbe = options.securityPromptProbe ?? null;
+    this.strandedTabTtlMs = options.strandedTabTtlMs ?? DEFAULT_STRANDED_TAB_TTL_MS;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Delta 161: tabs whose host affinity is remembered, connected and stranded. */
+  public getRememberedTabCount(): { connected: number; stranded: number } {
+    this.pruneStrandedTabs();
+    return {
+      connected: this.browserHostByBrowserId.size,
+      stranded: this.strandedBrowserHostByBrowserId.size,
+    };
+  }
+
+  private pruneStrandedTabs(): void {
+    const cutoff = this.now() - this.strandedTabTtlMs;
+    for (const [browserId, stranded] of this.strandedBrowserHostByBrowserId) {
+      if (stranded.strandedAt <= cutoff) this.strandedBrowserHostByBrowserId.delete(browserId);
+    }
+  }
+
+  private forgetBrowserTab(browserId: string): void {
+    this.browserHostByBrowserId.delete(browserId);
+    this.strandedBrowserHostByBrowserId.delete(browserId);
   }
 
   /** Delta 92: told when a browser host stalls and when a command is answered again. */
@@ -126,13 +171,15 @@ export class BrowserToolsBroker {
       return;
     }
     this.clients.delete(clientId);
+    this.pruneStrandedTabs();
 
+    const strandedAt = this.now();
     for (const [browserId, ownerClientId] of this.browserHostByBrowserId) {
       if (ownerClientId !== clientId) {
         continue;
       }
       this.browserHostByBrowserId.delete(browserId);
-      this.strandedBrowserHostByBrowserId.set(browserId, clientId);
+      this.strandedBrowserHostByBrowserId.set(browserId, { clientId, strandedAt });
     }
 
     for (const [requestId, pending] of this.pending) {
@@ -162,6 +209,7 @@ export class BrowserToolsBroker {
 
   public async execute(input: BrowserToolsExecuteInput): Promise<BrowserToolsResponsePayload> {
     const requestId = input.requestId ?? this.createRequestId();
+    this.pruneStrandedTabs();
 
     const request = BrowserAutomationExecuteRequestSchema.safeParse({
       type: "browser.automation.execute.request",
@@ -249,7 +297,12 @@ export class BrowserToolsBroker {
     };
   }
 
-  public receiveResponse(response: BrowserAutomationExecuteResponse): boolean {
+  /**
+   * Takes the host's answer. Delta 161: also an answer the WebSocket layer could not validate
+   * (`unknown`), so the waiting tool call fails at once with the validation error instead of
+   * timing out.
+   */
+  public receiveResponse(response: unknown): boolean {
     const parsed = BrowserAutomationExecuteResponseSchema.safeParse(response);
     if (!parsed.success) {
       const requestId = getBrowserAutomationResponseRequestId(response);
@@ -281,11 +334,37 @@ export class BrowserToolsBroker {
 
     this.pending.delete(parsed.data.payload.requestId);
     clearTimeout(pending.timeout);
+    this.forgetClosedTabs(pending, parsed.data.payload);
     if (pending.rememberAffinity) {
-      this.rememberBrowserHostForPayload(pending.clientId, parsed.data.payload);
+      this.rememberBrowserHostForPayload(pending.clientId, parsed.data.payload, {
+        fullTabList: pending.fullTabList,
+      });
     }
     pending.resolve(parsed.data.payload);
     return true;
+  }
+
+  /**
+   * Delta 161: a tab closed by a person or by auto-close never goes through close_tab; the host
+   * reports it as a tab_closed event, or answers a command on it with a tab-gone error.
+   */
+  private forgetClosedTabs(
+    pending: PendingBrowserToolsRequest,
+    payload: BrowserAutomationExecuteResponse["payload"],
+  ): void {
+    if (payload.ok) {
+      for (const event of payload.events ?? []) {
+        if (event.type === "tab_closed") this.forgetBrowserTab(event.browserId);
+      }
+      return;
+    }
+    if (
+      pending.browserId &&
+      TAB_GONE_ERROR_CODES.has(payload.error.code) &&
+      this.browserHostByBrowserId.get(pending.browserId) === pending.clientId
+    ) {
+      this.forgetBrowserTab(pending.browserId);
+    }
   }
 
   private async executeListTabs(params: {
@@ -343,7 +422,9 @@ export class BrowserToolsBroker {
     }
 
     for (const { host, payload } of answered) {
-      this.rememberBrowserHostForPayload(host.client.id, payload);
+      this.rememberBrowserHostForPayload(host.client.id, payload, {
+        fullTabList: params.request.workspaceId === undefined,
+      });
     }
 
     return {
@@ -391,7 +472,7 @@ export class BrowserToolsBroker {
       };
     }
 
-    const strandedOwnerClientId = this.strandedBrowserHostByBrowserId.get(browserId);
+    const strandedOwnerClientId = this.strandedBrowserHostByBrowserId.get(browserId)?.clientId;
     if (strandedOwnerClientId) {
       const reconnectedHost = this.clients.get(strandedOwnerClientId);
       if (reconnectedHost) {
@@ -535,12 +616,22 @@ export class BrowserToolsBroker {
   private rememberBrowserHostForPayload(
     clientId: string,
     payload: BrowserToolsResponsePayload,
+    options: { fullTabList: boolean },
   ): void {
     if (!payload.ok) {
       return;
     }
 
     if (payload.result.command === "list_tabs") {
+      if (options.fullTabList) {
+        // Delta 161: an unscoped list is every tab this host has; the rest are gone.
+        const listed = new Set(payload.result.tabs.map((tab) => tab.browserId));
+        for (const [browserId, ownerClientId] of this.browserHostByBrowserId) {
+          if (ownerClientId === clientId && !listed.has(browserId)) {
+            this.browserHostByBrowserId.delete(browserId);
+          }
+        }
+      }
       for (const tab of payload.result.tabs) {
         this.browserHostByBrowserId.set(tab.browserId, clientId);
         this.strandedBrowserHostByBrowserId.delete(tab.browserId);
@@ -629,6 +720,8 @@ export class BrowserToolsBroker {
       this.pending.set(request.requestId, {
         clientId: client.id,
         rememberAffinity: params.rememberAffinity ?? true,
+        browserId: getBrowserIdForCommand(request.command),
+        fullTabList: request.command.command === "list_tabs" && request.workspaceId === undefined,
         timeout,
         resolve,
       });

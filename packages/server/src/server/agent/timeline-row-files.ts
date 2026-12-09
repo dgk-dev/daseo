@@ -199,6 +199,8 @@ export interface RawTimelineRow {
   /** The row exactly as JSON.parse returned it, unvalidated. */
   raw: unknown;
   source: "bundle" | "loose";
+  /** Daseo delta 161: characters of the stored JSON text, the cache's size estimate. */
+  textLength: number;
 }
 
 export interface RawTimelineRead {
@@ -227,11 +229,13 @@ export async function readRawTimelineRows(directory: string): Promise<RawTimelin
           seq: line.seq,
           raw: parseJson(line.text, directory, line.lineNumber),
           source: "bundle",
+          textLength: line.text.length,
         });
       }
     }
     for (const seq of listing.looseSeqs) {
-      rows.push({ seq, raw: JSON.parse(await readLooseRowText(directory, seq)), source: "loose" });
+      const text = await readLooseRowText(directory, seq);
+      rows.push({ seq, raw: JSON.parse(text), source: "loose", textLength: text.length });
     }
     rows.sort((left, right) => left.seq - right.seq);
     return {

@@ -2440,6 +2440,9 @@ export class VoiceAssistantWebSocketServer {
   }): void {
     const { ws, parsed, parsedMessage, pendingConnection, activeConnection, log } = args;
     this.incrementRuntimeCounter("validationFailed");
+    if (activeConnection?.kind === "trusted") {
+      this.rejectInvalidBrowserAutomationResponse(parsed);
+    }
     if (pendingConnection) {
       pendingConnection.connectionLogger.warn(
         { error: parsedMessage.error.message },
@@ -2501,6 +2504,20 @@ export class VoiceAssistantWebSocketServer {
         },
       }),
     );
+  }
+
+  /**
+   * Daseo delta 161: a browser host's answer that fails validation still names the request it
+   * answers. Handing it to the broker fails that tool call at once with the validation error;
+   * before, the answer was dropped here and the agent waited out the 15 s timeout.
+   */
+  private rejectInvalidBrowserAutomationResponse(parsed: unknown): void {
+    if (!this.browserToolsBroker || typeof parsed !== "object" || parsed === null) return;
+    const message = (parsed as { type?: unknown; message?: unknown }).message;
+    if ((parsed as { type?: unknown }).type !== "session") return;
+    if (typeof message !== "object" || message === null) return;
+    if ((message as { type?: unknown }).type !== "browser.automation.execute.response") return;
+    this.browserToolsBroker.receiveResponse(message);
   }
 
   private maybeHandleBinaryFrame(params: {

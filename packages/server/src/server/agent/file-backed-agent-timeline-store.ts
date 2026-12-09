@@ -25,6 +25,7 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
   AgentTimelineStore,
+  TimelineCacheStats,
 } from "./agent-timeline-store-types.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 
@@ -53,6 +54,29 @@ interface CachedTimelineState {
   epoch: string;
   nextSeq: number;
   rows: AgentTimelineRow[];
+  /** Daseo delta 161: characters of the rows' JSON, the cache's size estimate. */
+  textLength: number;
+}
+
+interface CachedTimelineEntry {
+  state: CachedTimelineState;
+  lastUsedAt: number;
+}
+
+export interface FileBackedAgentTimelineStoreOptions {
+  /** Daseo delta 161: estimated size of cached rows kept for agents that are not loaded. */
+  maxCachedChars?: number;
+  /** How long a timeline larger than the whole budget stays cached after its last use. */
+  oversizedIdleMs?: number;
+  now?: () => number;
+}
+
+/** About 256 MB of mostly ASCII JSON. */
+const DEFAULT_MAX_CACHED_CHARS = 256 * 1024 * 1024;
+const DEFAULT_OVERSIZED_IDLE_MS = 60_000;
+
+function rowTextLength(row: AgentTimelineRow): number {
+  return JSON.stringify(row).length;
 }
 
 function cloneRow(row: AgentTimelineRow): AgentTimelineRow {
@@ -137,12 +161,29 @@ function yieldToEventLoop(): Promise<void> {
 }
 
 export class FileBackedAgentTimelineStore implements AgentTimelineStore {
-  private readonly cache = new Map<string, CachedTimelineState>();
+  /**
+   * Daseo delta 161: least recently used first. Agents the manager has loaded are retained and
+   * never evicted; the rest share `maxCachedChars`. A single timeline larger than the whole
+   * budget (a long browser-automation agent reached 884 MB) stays while it is being paged and
+   * goes `oversizedIdleMs` after its last use.
+   */
+  private readonly cache = new Map<string, CachedTimelineEntry>();
+  private readonly retained = new Set<string>();
   private readonly mutationTails = new Map<string, Promise<void>>();
   private readonly committedChangeListeners = new Set<(agentId: string) => void>();
+  private readonly maxCachedChars: number;
+  private readonly oversizedIdleMs: number;
+  private readonly now: () => number;
+  private idleSweep: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly baseDir: string) {
+  constructor(
+    private readonly baseDir: string,
+    options: FileBackedAgentTimelineStoreOptions = {},
+  ) {
     ensurePrivateDirectory(baseDir);
+    this.maxCachedChars = options.maxCachedChars ?? DEFAULT_MAX_CACHED_CHARS;
+    this.oversizedIdleMs = options.oversizedIdleMs ?? DEFAULT_OVERSIZED_IDLE_MS;
+    this.now = options.now ?? Date.now;
   }
 
   async appendCommitted(
@@ -159,6 +200,7 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       };
       state.nextSeq += 1;
       state.rows.push(row);
+      state.textLength += rowTextLength(row);
       await this.writeRow(agentId, row);
       await this.writeState(agentId, state);
       result = cloneRow(row);
@@ -212,10 +254,45 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     // On the agent's queue, so a compaction never reads a half-removed directory
     // and writes a bundle back into it. Removes rows.jsonl and any leftover temp.
     await this.runExclusive(agentId, async () => {
+      this.retained.delete(agentId);
       this.cache.delete(agentId);
       await fs.rm(this.agentDirectory(agentId), { recursive: true, force: true });
     });
     this.notifyCommittedChange(agentId);
+  }
+
+  /**
+   * Daseo delta 161: the cache holds every committed row of an agent, tool outputs included
+   * (one browser-automation agent reached 884 MB on disk), so it must not outlive the agent's
+   * time in memory. Runs on the agent's queue, after its pending writes, which are already on
+   * disk when they settle; a read that races the release just loads from disk again.
+   */
+  async releaseAgent(agentId: string): Promise<void> {
+    this.retained.delete(agentId);
+    await this.runExclusive(agentId, async () => {
+      if (this.retained.has(agentId)) return;
+      this.cache.delete(agentId);
+    });
+  }
+
+  /**
+   * Daseo delta 161: the agent is loaded and appends to its timeline, so its cached rows are
+   * kept whatever their size until `releaseAgent`.
+   */
+  retainAgent(agentId: string): void {
+    assertSafeAgentId(agentId);
+    this.retained.add(agentId);
+  }
+
+  /** Number of agents whose committed rows are held in memory. */
+  getCachedAgentCount(): number {
+    return this.cache.size;
+  }
+
+  getCacheStats(): TimelineCacheStats {
+    let cachedChars = 0;
+    for (const entry of this.cache.values()) cachedChars += entry.state.textLength;
+    return { cachedAgents: this.cache.size, retainedAgents: this.retained.size, cachedChars };
   }
 
   /**
@@ -251,6 +328,9 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       const bySeq = new Map(state.rows.map((row) => [row.seq, row]));
       for (const candidate of [...rows].sort((left, right) => left.seq - right.seq)) {
         const row = PersistedTimelineRowSchema.parse(candidate);
+        const replaced = bySeq.get(row.seq);
+        if (replaced) state.textLength -= rowTextLength(replaced);
+        state.textLength += rowTextLength(row);
         bySeq.set(row.seq, cloneRow(row));
         await this.writeRow(agentId, row);
       }
@@ -268,6 +348,7 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       if (index < 0) {
         throw new Error(`Cannot update missing timeline row ${parsed.seq} for '${agentId}'`);
       }
+      state.textLength += rowTextLength(parsed) - rowTextLength(state.rows[index]!);
       state.rows[index] = cloneRow(parsed);
       await this.writeRow(agentId, parsed);
     });
@@ -303,6 +384,7 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     await this.runExclusive(agentId, async () => {
       const state = await this.load(agentId);
       await mutation(state);
+      this.evictOverBudget();
     });
   }
 
@@ -498,13 +580,18 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
   private async load(agentId: string): Promise<CachedTimelineState> {
     assertSafeAgentId(agentId);
     const cached = this.cache.get(agentId);
-    if (cached) return cached;
+    if (cached) {
+      this.touch(agentId, cached);
+      return cached.state;
+    }
 
     const directory = this.agentDirectory(agentId);
     ensurePrivateDirectory(directory);
     // Bundle plus loose overlay, one row per seq by construction.
     const read = await readRawTimelineRows(directory);
     const rows = read.rows.map((entry) => this.parseStoredRow(agentId, entry));
+    let textLength = 0;
+    for (const entry of read.rows) textLength += entry.textLength;
 
     const persisted = await this.readState(agentId);
     const minimumNextSeq = (rows.at(-1)?.seq ?? 0) + 1;
@@ -512,12 +599,59 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       epoch: persisted?.epoch ?? randomUUID(),
       nextSeq: Math.max(persisted?.nextSeq ?? 1, minimumNextSeq),
       rows,
+      textLength,
     };
-    this.cache.set(agentId, state);
+    this.cache.set(agentId, { state, lastUsedAt: this.now() });
+    this.evictOverBudget();
     if (!persisted || persisted.nextSeq !== state.nextSeq) {
       await this.writeState(agentId, state);
     }
     return state;
+  }
+
+  private touch(agentId: string, entry: CachedTimelineEntry): void {
+    entry.lastUsedAt = this.now();
+    // Map order is the recency order: least recently used first.
+    this.cache.delete(agentId);
+    this.cache.set(agentId, entry);
+  }
+
+  /**
+   * Evicts the least recently used timelines of agents that are not retained until the rest fit
+   * the budget. The most recently used one stays for `oversizedIdleMs` even when it alone is over
+   * the budget, so paging a large archived timeline does not reload it for every page; the idle
+   * sweep drops it after that. Evicting is safe at any time: every committed row is on disk
+   * before its write settles.
+   */
+  private evictOverBudget(): void {
+    let total = this.getCacheStats().cachedChars;
+    if (total <= this.maxCachedChars) return;
+    const now = this.now();
+    const mostRecent = [...this.cache.keys()].at(-1);
+    for (const [agentId, entry] of this.cache) {
+      if (total <= this.maxCachedChars) break;
+      if (this.retained.has(agentId)) continue;
+      if (agentId === mostRecent && now - entry.lastUsedAt < this.oversizedIdleMs) continue;
+      this.cache.delete(agentId);
+      total -= entry.state.textLength;
+    }
+    if (total > this.maxCachedChars) this.scheduleIdleSweep();
+  }
+
+  /** Runs eviction again when the timeline kept for being in use has been idle long enough. */
+  private scheduleIdleSweep(): void {
+    if (this.idleSweep) return;
+    let lastUsedAt: number | null = null;
+    for (const [agentId, entry] of this.cache) {
+      if (!this.retained.has(agentId)) lastUsedAt = entry.lastUsedAt;
+    }
+    if (lastUsedAt === null) return;
+    const delay = Math.max(0, lastUsedAt + this.oversizedIdleMs - this.now());
+    this.idleSweep = setTimeout(() => {
+      this.idleSweep = null;
+      this.evictOverBudget();
+    }, delay);
+    this.idleSweep.unref?.();
   }
 
   private async readState(

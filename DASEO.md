@@ -4136,6 +4136,63 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `packages/app/src/desktop/browser/provenance/state.ts`, `packages/app/src/desktop/host.ts`,
        `packages/desktop/src/{main,preload}.ts`, `packages/desktop/src/settings/desktop-settings.ts`,
        `packages/server/src/server/browser-tools/tools.ts`.
+160. **A closed or unloaded agent gives its timeline rows back to the daemon heap; the
+     browser broker forgets tabs that are gone** (delta 161) — on 2026-12-09 the 0.5.174 daemon
+     went from about 0.2 GB of heap to 2.2-2.5 GB during one agent's browser burst (01:36-02:03
+     KST, up to 2,168 `browser.automation.execute.response` per 30 s) and stayed at 1.33-1.49 GB
+     from 03:00 to 07:00 with no browser traffic, logging `daemon_heap_high` every 30 s. That
+     agent's committed timeline was 35,871 rows, 884 MB on disk (11,436 `codemode` calls carrying
+     758 MB of output, 10,921 `browser_evaluate`).
+     - **Cause.** Two copies of an agent's rows outlived it. The durable timeline store cached
+       every committed row of every agent it had read and dropped the cache only on agent
+       delete; and closing an agent (unlike an idle unload or an archive) kept its in-memory
+       timeline, which `timelineStats` did not count because the agent is no longer loaded. The
+       browser-tools path itself holds nothing: an isolated daemon answering 3,000 browser tool
+       calls from 4 agents (400 KB screenshots, 40 KB snapshots) peaked at 1,074 MB heap before
+       GC and was back at 167 MB after forced GC (173 MB before).
+     - **Timeline store.** `retainAgent` (called when the manager registers an agent) keeps a
+       loaded agent's rows cached whatever their size; `releaseAgent` (idle unload and close)
+       drops them after the agent's queued writes settle. Timelines read for agents that are not
+       loaded share a budget of about 256 MB (estimated as characters of the rows' JSON, option
+       `maxCachedChars`), least recently used out first. The most recently used one stays even
+       when it alone is over the budget, so paging a large archived timeline does not reload it
+       per page, and goes 60 s after its last use (`oversizedIdleMs`). Evicting is safe at any
+       time: every committed row is on disk before its write settles.
+     - **Agent manager.** On close, once in-flight timeline writes settle, the in-memory
+       timeline is dropped when a durable store exists, and a reopen seeds from disk as after an
+       idle unload. Without a durable store a closed agent keeps it, as before.
+     - **Browser broker.** The tab-to-host map forgets a tab when the host reports a
+       `tab_closed` event, when the tab's own host answers a command on it with
+       `browser_tab_closed` or `browser_tab_not_found`, and when an unscoped `list_tabs` (no
+       workspace) from that host leaves it out; a workspace-scoped list removes nothing, since it
+       is not the host's whole list. A disconnected host's tabs are remembered 30 minutes for its
+       reconnect (`strandedTabTtlMs`), then forgotten, so such a tab answers like any unknown tab.
+       A host answer that fails the daemon's WebSocket validation is handed to the broker, which
+       fails the waiting command at once with "Browser automation response is invalid: …"
+       instead of a 15 s timeout. No protocol change.
+     - **Metrics.** `timelineStats.durableCache` in the 30 s runtime metrics line gives
+       `cachedAgents`, `retainedAgents`, and `cachedChars`.
+     - **Measured.** One agent with 4,000 rows of 70 KB, then closed, forced GC: old code
+       58 → 333 → 333 MB (276 MB retained); new code 58 → 333 → 59 MB. Paging the 884 MB
+       timeline (an APFS clone, 10 pages of 50): first page 4,715 and 4,014 ms old vs 4,013 and
+       3,696 ms new, later pages about 155 ms both; heap 787 MB while paging, and 3.5 s after the
+       last page (idle set to 3 s for the measurement) 787 MB old vs 56 MB new. Single runs on the
+       loaded Mac varied from 3.7 to 27 s for the first page.
+     - **Checks.** `agent-manager.durable-timeline-release.test.ts` (release and reload from
+       disk; close and idle unload leave no cached agent, both fail on the old manager with
+       "expected 1 to be 0"; a closed agent reopens with the same epoch and rows; the size
+       budget, the retained agent, the oversized timeline's idle expiry),
+       `browser-tools/broker-affinity-cleanup.test.ts` (tab_closed event, tab-gone error,
+       unscoped list, stranded expiry, invalid answer), and
+       `websocket-server.browser-tools.test.ts` (an invalid answer over the real WebSocket fails
+       at once; it waited out the timeout before). That file's storage stub also gained
+       `onRecordChanged`: every test in it had failed since delta 139 called it.
+     - **Key files:** `packages/server/src/server/agent/file-backed-agent-timeline-store.ts`,
+       `packages/server/src/server/agent/timeline-row-files.ts`,
+       `packages/server/src/server/agent/agent-timeline-store-types.ts`,
+       `packages/server/src/server/agent/agent-manager.ts`,
+       `packages/server/src/server/browser-tools/broker.ts`,
+       `packages/server/src/server/websocket-server.ts`.
 
 ## Local reliability contracts
 

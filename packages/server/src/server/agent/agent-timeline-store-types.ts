@@ -45,6 +45,14 @@ export interface AgentTimelineFetchResult {
   rows: AgentTimelineRow[];
 }
 
+/** Daseo delta 161: what the durable store holds in memory, for the runtime metrics. */
+export interface TimelineCacheStats {
+  cachedAgents: number;
+  retainedAgents: number;
+  /** Characters of the cached rows' JSON; about one byte each for ASCII text. */
+  cachedChars: number;
+}
+
 export interface AgentTimelineStore {
   appendCommitted(
     agentId: string,
@@ -60,6 +68,14 @@ export interface AgentTimelineStore {
   getLastItem(agentId: string): Promise<AgentTimelineItem | null>;
   getLastAssistantMessage(agentId: string): Promise<string | null>;
   deleteAgent(agentId: string): Promise<void>;
+  /**
+   * Daseo delta 161: drop the agent's in-memory copy of its committed rows once its queued
+   * writes settle. The rows stay on disk; the next read or write loads them again.
+   */
+  releaseAgent(agentId: string): Promise<void>;
+  /** Daseo delta 161: the agent is loaded; keep its rows cached until `releaseAgent`. */
+  retainAgent(agentId: string): void;
+  getCacheStats(): TimelineCacheStats;
   bulkInsert(agentId: string, rows: readonly AgentTimelineRow[]): Promise<void>;
   updateCommittedRow(agentId: string, row: AgentTimelineRow): Promise<void>;
 }

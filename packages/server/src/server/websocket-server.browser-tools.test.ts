@@ -42,6 +42,8 @@ interface BrowserHostClientHandle {
   clientId: string;
   nextBrowserRequest(): Promise<BrowserAutomationExecuteRequest>;
   respondToBrowserRequest(response: BrowserAutomationExecuteResponse): void;
+  /** Sends a session message as written, past the client's own outbound validation. */
+  sendUnvalidatedSessionMessage(message: unknown): void;
   disconnect(): Promise<void>;
 }
 
@@ -247,6 +249,31 @@ describe("WebSocketServer browser tools wiring", () => {
     });
   });
 
+  it("fails a browser command at once when the host's answer does not validate", async () => {
+    const harness = await startBrowserToolsDaemonHarness();
+    const browserHost = await harness.connectBrowserHostClient();
+
+    const resultPromise = harness.broker.execute({
+      command: { command: "list_tabs", args: {} },
+      timeoutMs: 60_000,
+    });
+    const request = await browserHost.nextBrowserRequest();
+    browserHost.sendUnvalidatedSessionMessage({
+      type: "browser.automation.execute.response",
+      payload: {
+        requestId: request.requestId,
+        ok: true,
+        result: { command: "list_tabs", tabs: [{ browserId: "not-a-uuid" }] },
+      },
+    });
+
+    await expect(resultPromise).resolves.toMatchObject({
+      ok: false,
+      error: { code: "browser_unknown_error" },
+    });
+    expect(harness.broker.getPendingRequestCount()).toBe(0);
+  });
+
   it("unregisters capable clients on disconnect and clears pending browser commands", async () => {
     const harness = await startBrowserToolsDaemonHarness();
     const browserHost = await harness.connectBrowserHostClient();
@@ -371,6 +398,12 @@ async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarne
         nextBrowserRequest: () => requests.next(),
         respondToBrowserRequest: (response) =>
           client.sendBrowserAutomationExecuteResponse(response),
+        sendUnvalidatedSessionMessage: (message) => {
+          // An older or buggy desktop app can send what this client's schema would refuse.
+          const transport = (client as unknown as { transport: { send(frame: string): void } })
+            .transport;
+          transport.send(JSON.stringify({ type: "session", message }));
+        },
         async disconnect() {
           requests.close();
           clients.delete(client);
@@ -442,7 +475,7 @@ function createVoiceAssistantWebSocketServer(params: {
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChanged: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),

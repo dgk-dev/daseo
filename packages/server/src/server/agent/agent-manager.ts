@@ -64,6 +64,7 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
   AgentTimelineStore,
+  TimelineCacheStats,
 } from "./agent-timeline-store-types.js";
 import {
   AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
@@ -509,6 +510,11 @@ export interface AgentMetricsSnapshot {
   timelineStats: {
     totalItems: number;
     maxItemsPerAgent: number;
+    /**
+     * Daseo delta 161: rows the durable store holds in memory, closed and unloaded agents
+     * included, which `totalItems` (loaded agents only) does not show.
+     */
+    durableCache?: TimelineCacheStats;
   };
 }
 
@@ -991,6 +997,9 @@ export class AgentManager {
       timelineStats: {
         totalItems,
         maxItemsPerAgent,
+        ...(this.durableTimelineStore
+          ? { durableCache: this.durableTimelineStore.getCacheStats() }
+          : {}),
       },
     };
   }
@@ -1735,6 +1744,7 @@ export class AgentManager {
       persistError = error;
     }
     this.emitClosedAgent(closedAgent, { persist: false });
+    await this.dropClosedAgentTimeline(agentId);
     this.logger.trace(
       {
         agentId,
@@ -1819,6 +1829,7 @@ export class AgentManager {
       this.logger.warn({ err: error, agentId: agent.id }, "agent.manager.idle_unload.close_failed");
     }
     this.discardRetainedAgentState(agent.id);
+    await this.releaseDurableTimeline(agent.id);
     this.logger.info(
       { agentId: agent.id, provider: agent.provider, sessionId: agent.persistence?.sessionId },
       "agent.manager.idle_unload",
@@ -3678,6 +3689,9 @@ export class AgentManager {
       | undefined;
   }): Promise<{ durableTimelineHasRows: boolean }> {
     const { agentId, now, options } = params;
+    // Daseo delta 161: a loaded agent appends to its timeline, so the durable store keeps its rows
+    // cached outside the size budget until close or unload releases them.
+    this.durableTimelineStore?.retainAgent(agentId);
     const timelineAlreadyPrimed = this.timelineStore.has(agentId);
     const explicitTimelineSeed = buildExplicitTimelineSeedForRegister(now, options);
     const shouldSeedFromDurable =
@@ -3828,6 +3842,37 @@ export class AgentManager {
       finalizedForegroundTurnIds: new Set(),
       unsubscribeSession: null,
     };
+  }
+
+  /**
+   * Daseo delta 161: a closed agent is no longer in `agents`, so nothing reads its in-memory
+   * timeline (and the runtime metrics do not count it), yet it kept every row until the agent
+   * was archived or reloaded. With a durable store its rows are on disk once the in-flight writes
+   * settle, and a reopen seeds the timeline from there, as after an idle unload. Without one the
+   * in-memory copy is the only copy and stays.
+   */
+  private async dropClosedAgentTimeline(agentId: string): Promise<void> {
+    if (!this.durableTimelineStore) {
+      return;
+    }
+    await Promise.allSettled(this.backgroundTasks);
+    if (this.agents.has(agentId)) {
+      return;
+    }
+    this.timelineStore.delete(agentId);
+    await this.releaseDurableTimeline(agentId);
+  }
+
+  /**
+   * Daseo delta 161: an agent that leaves memory gives back the durable store's copy of its
+   * committed rows too. A failure only costs memory, so it is logged, not thrown.
+   */
+  private async releaseDurableTimeline(agentId: string): Promise<void> {
+    try {
+      await this.durableTimelineStore?.releaseAgent(agentId);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "agent.manager.release_timeline_failed");
+    }
   }
 
   private discardRetainedAgentState(agentId: string): void {
