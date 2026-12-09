@@ -4187,6 +4187,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `websocket-server.browser-tools.test.ts` (an invalid answer over the real WebSocket fails
        at once; it waited out the timeout before). That file's storage stub also gained
        `onRecordChanged`: every test in it had failed since delta 139 called it.
+     - **Shipped** in 0.5.175 (2026-12-09), Mac only from 7a13eb6c, staged for the idle swap
+       (activation script `~/.paseo/activate-daseo-0.5.175.sh`, predecessor 0.5.174). Android has
+       no change here and stays at the 0.5.172 APK.
      - **Key files:** `packages/server/src/server/agent/file-backed-agent-timeline-store.ts`,
        `packages/server/src/server/agent/timeline-row-files.ts`,
        `packages/server/src/server/agent/agent-timeline-store-types.ts`,
