@@ -1,6 +1,6 @@
 {
   "name": "paseo",
-  "version": "0.5.174",
+  "version": "0.5.175",
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
