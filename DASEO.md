@@ -4196,6 +4196,19 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `packages/server/src/server/agent/agent-manager.ts`,
        `packages/server/src/server/browser-tools/broker.ts`,
        `packages/server/src/server/websocket-server.ts`.
+161. **A settings-scope provider refresh reloads the workspace snapshots it empties** (delta 162)
+     — on 2026-12-11 switching Opus Only Mode from the menu bar (pi-local live policy sync, a
+     reload followed by a cwd-less `refresh_providers_snapshot` for Pi) left every open and new
+     composer on "Loading..." for 40 s and more: `refreshSettingsSnapshot` clears the provider in
+     every cwd snapshot and pushes that, but reloaded only the global one. Clients keep pushed
+     snapshots without re-reading (replica query, `staleTime: Infinity`), so a workspace stayed
+     empty until its model selector was opened or something read that cwd. The refresh now warms
+     every workspace snapshot it cleared after the global reload. pi-local also stopped sending
+     the refresh when the reload alone fixes the policy (pi-local 4a47981).
+     - **Not shipped yet:** rides the next release; until then only the settings screen's model
+       refresh can still trigger it.
+     - **Key files:** `packages/server/src/server/agent/provider-snapshot-manager.ts` (+ test
+       "settings refresh reloads the workspace snapshots it emptied").
 
 ## Local reliability contracts
 

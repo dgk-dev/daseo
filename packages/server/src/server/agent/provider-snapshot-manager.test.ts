@@ -1814,6 +1814,10 @@ describe("ProviderSnapshotManager lifecycle", () => {
   });
 });
 
+function findCodexEntry(entries: ProviderSnapshotEntry[]): ProviderSnapshotEntry | undefined {
+  return entries.find((entry) => entry.provider === "codex");
+}
+
 describe("ProviderSnapshotManager cwd routing", () => {
   test("settings refresh passes the semantic global scope to providers", async () => {
     const fetchCatalog = vi.fn(async () => ({
@@ -1833,6 +1837,43 @@ describe("ProviderSnapshotManager cwd routing", () => {
       await manager.refreshSettingsSnapshot({ providers: ["codex"] });
 
       expect(fetchCatalog.mock.calls[0]?.[0]).toMatchObject({ scope: "global", force: true });
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("settings refresh reloads the workspace snapshots it emptied", async () => {
+    const fetchCatalog = vi.fn(async () => ({
+      models: [{ id: "m1", label: "M1" }] as AgentModelDefinition[],
+      modes: [] as AgentMode[],
+    }));
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        codex: createExtraClient("codex", {
+          isAvailable: vi.fn(async () => true),
+          fetchCatalog,
+        }),
+      },
+    });
+    try {
+      const cwd = "/tmp/settings-refresh-workspace";
+      await manager.listProviders({ cwd, providers: ["codex"], wait: true });
+      expect(manager.getSnapshot(cwd).find((e) => e.provider === "codex")?.status).toBe("ready");
+
+      // Clients only see pushed changes; reading the snapshot would warm it by itself.
+      let pushed: ProviderSnapshotEntry | undefined;
+      manager.on("change", (entries, changedCwd) => {
+        if (changedCwd === resolveSnapshotCwd(cwd)) {
+          pushed = findCodexEntry(entries);
+        }
+      });
+      await manager.refreshSettingsSnapshot({ providers: ["codex"] });
+
+      await vi.waitFor(() => {
+        expect(pushed?.status).toBe("ready");
+        expect(pushed?.models).toHaveLength(1);
+      });
     } finally {
       manager.destroy();
     }

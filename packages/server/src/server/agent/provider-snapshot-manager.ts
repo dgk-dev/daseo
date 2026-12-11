@@ -266,10 +266,21 @@ export class ProviderSnapshotManager {
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
 
+    const workspaceCwds = Array.from(this.snapshots.keys()).filter((cwd) => cwd !== homeCwd);
     this.clearCachedProviders(providers);
     this.resetSnapshotToLoading(homeCwd, providers, { preserveExisting: false });
     this.emitChange(homeCwd);
     await this.refreshProviders(target, providersToRefresh);
+    // clearCachedProviders emptied these providers in every workspace snapshot too.
+    // Clients hold pushed snapshots without re-reading them, so a workspace nobody
+    // reloads stays "loading" in every open composer until its selector is opened
+    // (Daseo delta 162, 2026-12-11).
+    for (const cwd of workspaceCwds) {
+      const providersToWarm = this.resolveProvidersToWarm(cwd, providersToRefresh);
+      if (providersToWarm.length > 0) {
+        void this.warmUp(createWorkspaceSnapshotTarget(cwd), providersToWarm);
+      }
+    }
   }
 
   async warmUpSnapshotForCwd(options: ProviderSnapshotWarmUpOptions): Promise<void> {
