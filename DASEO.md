@@ -4206,8 +4206,8 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      every workspace snapshot it cleared after the global reload. pi-local also stopped sending
      the refresh when the reload alone fixes the policy (pi-local 4a47981).
      - **Shipped** in 0.5.176 (2026-12-11), Mac only from 52629379, staged for the idle swap
-       (activation script `~/.paseo/activate-daseo-0.5.176.sh`, predecessor 0.5.175). Android has
-       no change here and stays at the 0.5.172 APK.
+       (predecessor 0.5.175); 0.5.177 superseded it before activation and carries this delta to
+       the Mac. Android has no change here and stays at the 0.5.172 APK.
      - **Key files:** `packages/server/src/server/agent/provider-snapshot-manager.ts` (+ test
        "settings refresh reloads the workspace snapshots it emptied").
 162. **Cmd+[ / Cmd+] walk every visible workspace** (delta 163) — on 2026-12-11 David-Daniel
@@ -4215,8 +4215,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      the same list as Cmd+1-9, which `buildSidebarShortcutSections` capped at nine. The list now
      holds every workspace of the expanded sections in sidebar order; only the number badges and
      Cmd+1-9 stop at nine. Collapsed sections are still skipped.
-     - **Shipped** in 0.5.176 with delta 162 (Mac only). The phone has no Cmd shortcuts, so the
-       0.5.172 APK stays.
+     - **Shipped** in 0.5.176 with delta 162 (Mac only), reaching the Mac through 0.5.177, which
+       superseded 0.5.176 before activation. The phone has no Cmd shortcuts, so the 0.5.172 APK
+       stays.
      - **Key files:** `packages/app/src/utils/sidebar-shortcuts.ts` (+ test "numbers only the
        first 9 but keeps every workspace for relative navigation").
 
@@ -4548,6 +4549,10 @@ adopted separately above), #8735 (fewer full agent scans).
      in flight per workspace (every `createAgent` with a workspaceId, and a schedule run from
      the moment its workspace exists), and the discard check keeps such a workspace with reason
      `agent_starting`. The 6 lost rows were not restored (owner, 2026-12-11).
+     - **Shipped** in 0.5.177 (2026-12-11), Mac only from 31fc238f, staged for the idle swap
+       (activation script `~/.paseo/activate-daseo-0.5.177.sh`, predecessor 0.5.175; 0.5.176 was
+       superseded before activation and its watcher stopped). Daemon-only change, so Android stays
+       at the 0.5.172 APK.
      - **Key files:** `packages/server/src/server/agent/agent-manager.ts`
        (`markAgentCreationPending`), `packages/server/src/server/schedule/service.ts`,
        `packages/server/src/server/session.ts` (`findReasonToKeepWorkspace`, + test "discard
