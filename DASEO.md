@@ -4209,6 +4209,14 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        refresh can still trigger it.
      - **Key files:** `packages/server/src/server/agent/provider-snapshot-manager.ts` (+ test
        "settings refresh reloads the workspace snapshots it emptied").
+162. **Cmd+[ / Cmd+] walk every visible workspace** (delta 163) — on 2026-12-11 David-Daniel
+     found Cmd+] wrapping back to the top after the ninth sidebar row. Relative navigation read
+     the same list as Cmd+1-9, which `buildSidebarShortcutSections` capped at nine. The list now
+     holds every workspace of the expanded sections in sidebar order; only the number badges and
+     Cmd+1-9 stop at nine. Collapsed sections are still skipped.
+     - **Not shipped yet:** rides the next release.
+     - **Key files:** `packages/app/src/utils/sidebar-shortcuts.ts` (+ test "numbers only the
+       first 9 but keeps every workspace for relative navigation").
 
 ## Local reliability contracts
 
