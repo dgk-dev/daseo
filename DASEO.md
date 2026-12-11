@@ -4205,8 +4205,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      empty until its model selector was opened or something read that cwd. The refresh now warms
      every workspace snapshot it cleared after the global reload. pi-local also stopped sending
      the refresh when the reload alone fixes the policy (pi-local 4a47981).
-     - **Not shipped yet:** rides the next release; until then only the settings screen's model
-       refresh can still trigger it.
+     - **Shipped** in 0.5.176 (2026-12-11), Mac only from 52629379, staged for the idle swap
+       (activation script `~/.paseo/activate-daseo-0.5.176.sh`, predecessor 0.5.175). Android has
+       no change here and stays at the 0.5.172 APK.
      - **Key files:** `packages/server/src/server/agent/provider-snapshot-manager.ts` (+ test
        "settings refresh reloads the workspace snapshots it emptied").
 162. **Cmd+[ / Cmd+] walk every visible workspace** (delta 163) — on 2026-12-11 David-Daniel
@@ -4214,7 +4215,8 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      the same list as Cmd+1-9, which `buildSidebarShortcutSections` capped at nine. The list now
      holds every workspace of the expanded sections in sidebar order; only the number badges and
      Cmd+1-9 stop at nine. Collapsed sections are still skipped.
-     - **Not shipped yet:** rides the next release.
+     - **Shipped** in 0.5.176 with delta 162 (Mac only). The phone has no Cmd shortcuts, so the
+       0.5.172 APK stays.
      - **Key files:** `packages/app/src/utils/sidebar-shortcuts.ts` (+ test "numbers only the
        first 9 but keeps every workspace for relative navigation").
 
