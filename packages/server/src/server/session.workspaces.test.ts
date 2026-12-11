@@ -579,6 +579,7 @@ function createSessionForWorkspaceTests(
     unarchiveSnapshot: async () => true,
     clearAgentAttention: async () => {},
     notifyAgentState: () => {},
+    hasPendingAgentCreation: () => false,
     ...options.agentManager,
   });
   const workspaceRegistry: SessionOptions["workspaceRegistry"] = options.workspaceRegistry ?? {
@@ -9744,4 +9745,44 @@ test("discard empty workspace keeps a workspace that has an agent, a pin, or a m
       reason,
     });
   }
+});
+
+// Daseo delta 164: a schedule run or `paseo run --new-workspace` records its workspace seconds
+// before the agent exists. Leaving that workspace in the gap must not delete it.
+test("discard empty workspace keeps a workspace whose agent is still being created", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const workspace = emptyWorkspaceFixture();
+  const removed: string[] = [];
+  const realManager = new AgentManager({ logger: createTestLogger() });
+  const release = realManager.markAgentCreationPending(workspace.workspaceId);
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      hasPendingAgentCreation: (id: string) => realManager.hasPendingAgentCreation(id),
+    },
+  });
+  session.workspaceRegistry.get = async () => workspace;
+  session.workspaceRegistry.remove = async (id: string) => {
+    removed.push(id);
+  };
+  session.agentStorage.list = async () => [];
+
+  await session.handleMessage({
+    type: "workspace.discard_empty.request",
+    workspaceId: workspace.workspaceId,
+    requestId: "req-starting",
+  });
+  expect(removed).toEqual([]);
+  expect(findByType(emitted, "workspace.discard_empty.response").payload).toMatchObject({
+    discarded: false,
+    reason: "agent_starting",
+  });
+
+  release();
+  await session.handleMessage({
+    type: "workspace.discard_empty.request",
+    workspaceId: workspace.workspaceId,
+    requestId: "req-after-start-failed",
+  });
+  expect(removed).toEqual([workspace.workspaceId]);
 });

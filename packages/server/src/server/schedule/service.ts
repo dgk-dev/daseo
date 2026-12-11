@@ -285,6 +285,7 @@ type ScheduleAgentManager = AgentRunController &
     | "getRegisteredProviderIds"
     | "getTimeline"
     | "hydrateTimelineFromProvider"
+    | "markAgentCreationPending"
     | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
@@ -1173,8 +1174,11 @@ export class ScheduleService {
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     let retired = false;
+    let releasePendingAgent: (() => void) | null = null;
     try {
       workspace = await this.createScheduleRunWorkspace(config, schedule.prompt);
+      // Delta 164: keeps the new workspace from being discarded as empty before its agent exists.
+      releasePendingAgent = this.agentManager.markAgentCreationPending(workspace.workspaceId);
       await this.recordRunWorkspace({
         scheduleId: schedule.id,
         runId,
@@ -1201,6 +1205,7 @@ export class ScheduleService {
         background: true,
         notifyOnFinish: false,
       });
+      releasePendingAgent();
       const agent = created.snapshot;
       agentId = agent.id;
       await this.recordRunWorkspace({
@@ -1243,6 +1248,7 @@ export class ScheduleService {
       retired = retireOnFailure?.(error, agentId) ?? false;
       throw error;
     } finally {
+      releasePendingAgent?.();
       if (
         workspace &&
         (retired ||

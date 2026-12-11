@@ -4745,8 +4745,9 @@ export const WorkspaceDiscardEmptyResponseSchema = z.object({
     workspaceId: z.string(),
     discarded: z.boolean(),
     /**
-     * Why it was kept: not_found, pinned, renamed, has_agents, has_terminals, has_changes, or an
-     * error text. Daemons before Daseo delta 114 also send main_checkout.
+     * Why it was kept: not_found, pinned, renamed, agent_starting (delta 164), has_agents,
+     * has_terminals, has_changes, or an error text. Daemons before Daseo delta 114 also send
+     * main_checkout.
      */
     reason: z.string().nullable(),
   }),

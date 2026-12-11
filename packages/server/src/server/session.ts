@@ -6866,6 +6866,10 @@ export class Session {
     if (workspace.titleSource === "manual") {
       return "renamed";
     }
+    // Delta 164: a schedule run or `paseo run --new-workspace` is still creating its agent here.
+    if (this.agentManager.hasPendingAgentCreation(workspaceId)) {
+      return "agent_starting";
+    }
     const storedAgents = (await this.agentStorage.list()).filter(
       (record) => record.workspaceId === workspaceId,
     );

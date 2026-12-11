@@ -4537,6 +4537,22 @@ adopted separately above), #8735 (fewer full agent scans).
   increase only when that platform ships.
 - `0.4.0-local.23` was the final `local.N` artifact. New releases use ordinary SemVer.
 
+163. **A workspace whose agent is still being created is never discarded as empty** (delta 164)
+     — on 2026-12-11 David-Daniel found scheduled sessions vanishing from the sidebar when he
+     opened one and left right away. A schedule run records its workspace, then spends 6-9 s
+     spawning the agent (`paseo run --new-workspace`, used by the Slack inbox poller, about
+     2.5 s). Leaving the workspace in that window sent `workspace.discard_empty.request`, the
+     daemon found no agent yet and removed the record; the agent then ran attached to a deleted
+     workspace and never showed in the sidebar. The production logs had 6 such schedule runs
+     (12-07..12-11) and one Slack inbox session. The agent manager now counts agent creations
+     in flight per workspace (every `createAgent` with a workspaceId, and a schedule run from
+     the moment its workspace exists), and the discard check keeps such a workspace with reason
+     `agent_starting`. The 6 lost rows were not restored (owner, 2026-12-11).
+     - **Key files:** `packages/server/src/server/agent/agent-manager.ts`
+       (`markAgentCreationPending`), `packages/server/src/server/schedule/service.ts`,
+       `packages/server/src/server/session.ts` (`findReasonToKeepWorkspace`, + test "discard
+       empty workspace keeps a workspace whose agent is still being created").
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

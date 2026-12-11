@@ -788,6 +788,10 @@ export class AgentManager {
   private readonly pendingInterruptMarkers = new Map<string, AgentInterruptMarker>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
+  // Daseo delta 164: workspaces whose first agent is still being created. A schedule run or
+  // `paseo run --new-workspace` records the workspace seconds before the agent exists; the
+  // empty-workspace discard must not delete it in that window.
+  private readonly pendingAgentCreationsByWorkspace = new Map<string, number>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   /** Local fork (delta 33): epoch ms of the last stream event, state change, or wait change. */
   private readonly lastActivityAtByAgentId = new Map<string, number>();
@@ -1336,7 +1340,37 @@ export class AgentManager {
     agentId: string | undefined,
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
-    return this.trackAgentRegistrationOperation(this.createAgentInternal(config, agentId, options));
+    const release = options.workspaceId ? this.markAgentCreationPending(options.workspaceId) : null;
+    const result = this.trackAgentRegistrationOperation(
+      this.createAgentInternal(config, agentId, options),
+    );
+    if (release) {
+      void result.then(release, release);
+    }
+    return result;
+  }
+
+  /** Marks an agent creation in flight for a workspace; call the returned function once it settles. */
+  markAgentCreationPending(workspaceId: string): () => void {
+    const pending = this.pendingAgentCreationsByWorkspace;
+    pending.set(workspaceId, (pending.get(workspaceId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const remaining = (pending.get(workspaceId) ?? 1) - 1;
+      if (remaining > 0) {
+        pending.set(workspaceId, remaining);
+      } else {
+        pending.delete(workspaceId);
+      }
+    };
+  }
+
+  hasPendingAgentCreation(workspaceId: string): boolean {
+    return this.pendingAgentCreationsByWorkspace.has(workspaceId);
   }
 
   private async createAgentInternal(
