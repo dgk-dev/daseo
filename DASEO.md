@@ -4558,6 +4558,23 @@ adopted separately above), #8735 (fewer full agent scans).
        `packages/server/src/server/session.ts` (`findReasonToKeepWorkspace`, + test "discard
        empty workspace keeps a workspace whose agent is still being created").
 
+164. **Session titles follow the language of the latest prompt** (delta 165) — on 2026-12-12
+     David-Daniel, who writes to agents in Korean or English, found English prompts getting
+     Korean sidebar titles ("Pi update proceed" became "Pi 업데이트 진행", an English Meta
+     schedule prompt got a Korean title) and an English title cut mid-word ("…Titles and Repli").
+     Both title prompts (the prompt-path sidebar title and the first-agent title/branch prompt)
+     now share one language rule: the language of the latest message's own sentences; Korean
+     terms quoted in an English sentence, or English identifiers in a Korean one, do not switch
+     it, and earlier messages and the current title do not decide it. A/B on Luna low, 6 real
+     prompts x 2: old rule 8/12 in the right language, new rule 12/12. A title over 40
+     characters is now cut at the last word boundary (when it falls in the second half).
+     - **Shipped** in 0.5.178 (2026-12-12), Mac only from 52308e3f, staged for the idle swap
+       (activation script `~/.paseo/activate-daseo-0.5.178.sh`, predecessor 0.5.177). Daemon-only
+       change, so Android stays at the 0.5.172 APK.
+     - **Key files:** `packages/server/src/server/workspace-title-generator.ts`
+       (`TITLE_LANGUAGE_RULE`, `cleanGeneratedWorkspaceTitle`),
+       `packages/server/src/server/worktree-branch-name-generator.ts`, and their tests.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the
