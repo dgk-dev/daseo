@@ -9,6 +9,23 @@ import type {
   SlackScheduledFetchResult,
 } from "@/schedules/slack-scheduled";
 
+// Reanimated reads matchMedia at import; jsdom has none.
+vi.hoisted(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => false,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }),
+  });
+});
+
 vi.stubGlobal("React", React);
 
 // Both entry points record into one mock so a test sees the order of every URL opened.
@@ -138,8 +155,10 @@ describe("SlackScheduledList (delta 135)", () => {
   it("shows the empty state with the note about Slack-app schedules", () => {
     render([]);
     const empty = byTestId("slack-scheduled-empty");
-    expect(empty?.textContent).toContain("예약된 슬랙 메시지가 없습니다");
-    expect(empty?.textContent).toContain("슬랙 앱에서 직접 건 예약은 여기 나오지 않습니다");
+    expect(empty?.textContent).toContain("No scheduled Slack messages");
+    expect(empty?.textContent).toContain(
+      "Messages scheduled directly in the Slack app do not show here",
+    );
   });
 
   it("lists upcoming and past rows with recipient, sender, chip, and failure reason", () => {
@@ -157,13 +176,13 @@ describe("SlackScheduledList (delta 135)", () => {
     const up = byTestId("slack-scheduled-row-UP");
     expect(up?.textContent).toContain("이사님 내일 회의 자료입니다");
     expect(up?.textContent).toContain("김여미 이사 (DM)");
-    expect(up?.textContent).toContain("본인");
-    expect(up?.textContent).toContain("예정");
+    expect(up?.textContent).toContain("Me");
+    expect(up?.textContent).toContain("Scheduled");
     const failed = byTestId("slack-scheduled-row-FAIL");
-    expect(failed?.textContent).toContain("알림봇");
-    expect(failed?.textContent).toContain("실패");
+    expect(failed?.textContent).toContain("HYM bot");
+    expect(failed?.textContent).toContain("Failed");
     expect(failed?.textContent).toContain("channel_not_found");
-    expect(container.textContent).toContain("지난 30일");
+    expect(container.textContent).toContain("Last 30 days");
     expect(byTestId("slack-scheduled-empty")).toBeNull();
   });
 
@@ -258,7 +277,9 @@ describe("SlackScheduledList (delta 135)", () => {
 
     await act(async () => byTestId("slack-scheduled-cancel-UP")?.click());
     expect(confirmDialog).toHaveBeenLastCalledWith(
-      expect.objectContaining({ message: "이 예약을 취소할까요? 아무에게도 보내지 않습니다" }),
+      expect.objectContaining({
+        message: "Cancel this scheduled message? It will not be sent to anyone.",
+      }),
     );
     expect(actions.cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "UP" }));
     expect(byTestId("slack-scheduled-detail-UP")).toBeNull();
@@ -298,7 +319,7 @@ describe("SlackScheduledList (delta 135)", () => {
     );
     act(() => byTestId("slack-scheduled-row-LONG")?.click());
     expect(byTestId("slack-scheduled-edit-LONG")?.getAttribute("aria-disabled")).toBe("true");
-    expect(byTestId("slack-scheduled-too-long-LONG")?.textContent).toContain("너무 길어");
+    expect(byTestId("slack-scheduled-too-long-LONG")?.textContent).toContain("Too long to edit");
     act(() => byTestId("slack-scheduled-edit-LONG")?.click());
     expect(byTestId("slack-scheduled-text-editor-LONG")).toBeNull();
     act(() => byTestId("slack-scheduled-row-OK")?.click());
@@ -312,13 +333,13 @@ describe("SlackScheduledList (delta 135)", () => {
     act(() => byTestId("slack-scheduled-time-UP")?.click());
     const input = byTestId("slack-scheduled-time-input-UP") as HTMLInputElement;
     expect(input.value).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-    expect(byTestId("slack-scheduled-time-read-UP")?.textContent).toMatch(/시간 뒤$/);
+    expect(byTestId("slack-scheduled-time-read-UP")?.textContent).toMatch(/in \d+h$/);
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       setter?.call(input, "2020-01-01 09:00");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(byTestId("slack-scheduled-time-read-UP")?.textContent).toMatch(/지난 시각/);
+    expect(byTestId("slack-scheduled-time-read-UP")?.textContent).toMatch(/has passed/);
     expect(byTestId("slack-scheduled-time-save-UP")?.getAttribute("aria-disabled")).toBe("true");
   });
 });

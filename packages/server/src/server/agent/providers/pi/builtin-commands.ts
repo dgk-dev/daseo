@@ -293,37 +293,38 @@ export function suggestTypoCommands(
 
 export function formatUnknownSlashCommand(name: string, suggestions: readonly string[]): string {
   return [
-    `/${name} 명령은 없습니다. 모델에게 보내지 않았습니다.`,
-    `혹시 이 명령인가요: ${suggestions.map((suggestion) => `/${suggestion}`).join(", ")}`,
-    `명령이 아니라 글이었다면 앞에 낱말을 하나 붙여 다시 보내세요(예: "경로 /${name}").`,
+    `There is no /${name} command. Nothing was sent to the model.`,
+    `Did you mean: ${suggestions.map((suggestion) => `/${suggestion}`).join(", ")}`,
+    `If this was text, not a command, put a word in front and send it again (for example "path /${name}").`,
   ].join("\n");
 }
 
 /** What a `guide` built-in says, by name. `login`/`logout` add the account commands they find. */
 export const PI_BUILTIN_GUIDES: Readonly<Record<string, string>> = {
-  new: "Daseo에서는 /new를 인자 없이 치면 이 에이전트를 보관하고 새 초안을 엽니다(/clear와 같음).",
-  quit: "Daseo에서는 /quit을 인자 없이 치면 이 에이전트를 보관합니다(/exit와 같음).",
-  tree: "Daseo에서는 세션 트리 대신 되돌아갈 내 메시지 옆의 '이 메시지로 되감기'를 씁니다. 대화, 파일, 둘 다 중에서 고를 수 있습니다.",
-  fork: "Daseo에서는 갈라질 지점의 내 메시지 옆 '이 메시지로 되감기'를 씁니다. Pi의 /fork는 세션 파일을 바꿔치기해 Daseo 기록과 어긋나므로 실행하지 않습니다.",
+  new: "In Daseo, /new with no arguments archives this agent and opens a new draft (same as /clear).",
+  quit: "In Daseo, /quit with no arguments archives this agent (same as /exit).",
+  tree: "Daseo has no session tree. Use 'Rewind to this message' next to the message you want to go back to; you can rewind the conversation, the files, or both.",
+  fork: "In Daseo, use 'Rewind to this message' next to your message where the branch should start. Pi's /fork is not run because it swaps the session file and would break Daseo's history.",
   clone:
-    "Daseo에는 세션 복제가 없습니다. 같은 설정으로 새로 시작하려면 /new, 지금 대화를 파일로 남기려면 /export를 쓰세요.",
-  resume: "Daseo에서는 작업공간 머리글의 ⋯ 메뉴에서 '세션 가져오기'로 다른 Pi 세션을 엽니다.",
+    "Daseo has no session clone. Use /new to start fresh with the same settings, or /export to save this conversation to a file.",
+  resume:
+    "In Daseo, open another Pi session with 'Import session' in the ⋯ menu of the workspace header.",
   import:
-    "Daseo에서는 작업공간 머리글의 ⋯ 메뉴에서 '세션 가져오기'를 씁니다. 세션 파일을 바꿔치기하는 Pi의 /import는 실행하지 않습니다.",
-  copy: "Daseo에서는 응답 옆의 '메시지 복사' 버튼으로 복사합니다(서버는 이 기기의 클립보드에 쓸 수 없습니다).",
+    "In Daseo, use 'Import session' in the ⋯ menu of the workspace header. Pi's /import is not run because it swaps the session file.",
+  copy: "In Daseo, copy with the 'Copy message' button next to a reply (the server cannot write to this device's clipboard).",
   share:
-    "공유는 세션을 외부(gist 또는 Radius)에 올리는 일이라 Daseo에서는 실행하지 않습니다. /export로 HTML을 만든 뒤 직접 올리세요.",
+    "Sharing uploads the session to an outside service (gist or Radius), so Daseo does not run it. Make an HTML file with /export and upload it yourself.",
   settings:
-    "Daseo 설정은 앱의 설정 화면에서 바꿉니다. Pi 설정은 `~/.pi/agent/settings.json` 파일에 있고, 바꾼 뒤 /reload로 다시 읽습니다.",
+    "Change Daseo settings in the app's Settings screen. Pi settings live in `~/.pi/agent/settings.json`; after editing it, send /reload to read it again.",
   "scoped-models":
-    "Daseo의 모델 목록은 Pi 설정 `~/.pi/agent/settings.json`의 enabledModels를 따릅니다. 모델 전환은 입력창의 모델 선택이나 /model <이름>으로 합니다.",
+    "Daseo's model list follows enabledModels in the Pi settings `~/.pi/agent/settings.json`. Switch models with the model picker in the composer or with /model <name>.",
   login:
-    "Daseo에서는 Pi 로그인 창을 열 수 없습니다. 맥 터미널에서 `pi auth login <provider>`를 실행하세요.",
+    "Daseo cannot open the Pi login screen. Run `pi auth login <provider>` in a terminal on the Mac.",
   logout:
-    "Daseo에서는 Pi 로그아웃 창을 열 수 없습니다. 맥 터미널에서 `pi auth logout <provider>`를 실행하세요.",
+    "Daseo cannot open the Pi logout screen. Run `pi auth logout <provider>` in a terminal on the Mac.",
   trust:
-    "Daseo가 띄우는 Pi는 저장된 신뢰 설정을 따릅니다. 신뢰 결정을 저장하려면 맥 터미널에서 이 폴더로 `pi`를 열고 /trust를 실행하세요.",
-  bug: "Pi 버그 신고는 맥 터미널의 `pi`에서 /bug로 합니다. Daseo 문제는 도움말 및 지원의 '문제 신고'를 쓰세요.",
+    "Pi started by Daseo follows the saved trust settings. To save a trust decision, open `pi` in this folder in a terminal on the Mac and run /trust.",
+  bug: "Report Pi bugs with /bug in `pi` in a terminal on the Mac. For Daseo problems, use 'Report an issue' under Help and support.",
 };
 
 /** Extension commands that manage accounts, named in the login and logout guides. */
@@ -332,12 +333,12 @@ export function findAccountCommands(commandNames: readonly string[]): string[] {
 }
 
 export function formatBuiltinGuide(name: string, accountCommands: readonly string[] = []): string {
-  const guide = PI_BUILTIN_GUIDES[name] ?? `Daseo에서는 /${name}을 실행하지 않습니다.`;
+  const guide = PI_BUILTIN_GUIDES[name] ?? `Daseo does not run /${name}.`;
   if ((name === "login" || name === "logout") && accountCommands.length > 0) {
-    return `${guide}\n이 환경의 계정 명령: ${accountCommands.map((command) => `/${command}`).join(", ")}`;
+    return `${guide}\nAccount commands here: ${accountCommands.map((command) => `/${command}`).join(", ")}`;
   }
   return guide;
 }
 
 export const PI_HOTKEYS_TEXT =
-  "Daseo 단축키 목록은 입력창 밖에서 ?를 누르거나, 도움말 및 지원의 '키보드 단축키'에서 봅니다. 설정에서 바꿀 수 있고, 폰 앱에는 단축키가 없습니다.";
+  "To see Daseo's shortcuts, press ? outside the composer, or open 'Keyboard shortcuts' under Help and support. You can change them in Settings; the phone app has no shortcuts.";

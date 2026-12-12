@@ -146,13 +146,13 @@ describe("runPiBuiltinCommand", () => {
   test("reload restarts through the host when idle", async () => {
     const result = await run("reload");
     expect(result.calls).toEqual(["reload"]);
-    expect(result.texts.at(-1)).toBe("다시 읽었습니다.");
+    expect(result.texts.at(-1)).toBe("Reloaded.");
   });
 
   test("reload refuses during a turn", async () => {
     const result = await run("reload", undefined, { hasActiveRun: true });
     expect(result.calls).toEqual([]);
-    expect(result.texts[0]).toContain("턴이 진행 중이라");
+    expect(result.texts[0]).toContain("A turn is running");
   });
 
   test("model without an argument shows the current model", async () => {
@@ -178,7 +178,7 @@ describe("runPiBuiltinCommand", () => {
     expect((await run("thinking", "Medium")).calls).toEqual(["thinking:medium"]);
     const invalid = await run("thinking", "xhigh");
     expect(invalid.calls).toEqual([]);
-    expect(invalid.texts[0]).toContain("'xhigh' 수준이 없습니다");
+    expect(invalid.texts[0]).toContain("no 'xhigh' level");
   });
 
   test("name renames Pi's session and the agent", async () => {
@@ -204,7 +204,7 @@ describe("runPiBuiltinCommand", () => {
       type: "export_html",
       outputPath: "/repo/out/session.html",
     });
-    expect(result.texts[0]).toBe("세션을 HTML로 내보냈습니다: `/repo/out/session.html`");
+    expect(result.texts[0]).toBe("Exported the session as HTML: `/repo/out/session.html`");
   });
 
   describe("export to JSONL", () => {
@@ -222,13 +222,13 @@ describe("runPiBuiltinCommand", () => {
       runtime.state = baseState({ sessionFile });
 
       const first = await run("export", "copy.jsonl", { runtime, cwd: dir });
-      expect(first.texts[0]).toContain("JSONL로 내보냈습니다");
+      expect(first.texts[0]).toContain("Exported the session as JSONL");
       await expect(readFile(path.join(dir, "copy.jsonl"), "utf8")).resolves.toBe(
         '{"type":"session"}\n',
       );
 
       const second = await run("export", "copy.jsonl", { runtime, cwd: dir });
-      expect(second.texts[0]).toContain("이미 있어 덮어쓰지 않았습니다");
+      expect(second.texts[0]).toContain("already exists and was not overwritten");
     });
   });
 
@@ -242,8 +242,8 @@ describe("runPiBuiltinCommand", () => {
     };
     const result = await run("session", undefined, { runtime });
     expect(result.texts[0]).toBe(formatPiSessionInfo(runtime.state, runtime.stats));
-    expect(result.texts[0]).toContain("토큰: 입력 1,200, 출력 300, 합계 1,500");
-    expect(result.texts[0]).toContain("컨텍스트: 50,000 / 200,000 (25.0%)");
+    expect(result.texts[0]).toContain("Tokens: input 1,200, output 300, total 1,500");
+    expect(result.texts[0]).toContain("Context: 50,000 / 200,000 (25.0%)");
   });
 
   test("changelog shows the newest section and the file", async () => {
@@ -254,13 +254,13 @@ describe("runPiBuiltinCommand", () => {
       }),
     });
     expect(result.texts[0]).toBe(
-      "## [1.5.2] - 2026-11-10\n\n- new\n\n전체 변경 기록: `/pi/CHANGELOG.md`",
+      "## [1.5.2] - 2026-11-10\n\n- new\n\nFull changelog: `/pi/CHANGELOG.md`",
     );
   });
 
   test("changelog says so when Pi's file is missing", async () => {
     const result = await run("changelog", undefined, { readChangelog: async () => null });
-    expect(result.texts[0]).toContain("찾지 못했습니다");
+    expect(result.texts[0]).toContain("Could not find the installed Pi's changelog");
   });
 
   test("guide-only commands touch nothing", async () => {

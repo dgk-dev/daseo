@@ -3158,7 +3158,7 @@ describe("PiRpcAgentClient", () => {
       expect(result.handled).toBe(true);
       expect(calls).toEqual(["reload"]);
       expect(pi.latestSession().prompts).toEqual([]);
-      expect(result.texts.at(-1)).toBe("다시 읽었습니다.");
+      expect(result.texts.at(-1)).toBe("Reloaded.");
     });
 
     test("reload refuses while a turn is running", async () => {
@@ -3168,7 +3168,7 @@ describe("PiRpcAgentClient", () => {
       const result = await runOutOfBand(session, "/reload", host);
 
       expect(calls).toEqual([]);
-      expect(result.texts[0]).toContain("턴이 진행 중이라");
+      expect(result.texts[0]).toContain("A turn is running");
     });
 
     test("an unknown command is answered with suggestions, not sent to Pi", async () => {
@@ -3182,8 +3182,8 @@ describe("PiRpcAgentClient", () => {
 
       expect(result.handled).toBe(true);
       expect(pi.latestSession().prompts).toEqual([]);
-      expect(result.texts[0]).toContain("/relaod 명령은 없습니다");
-      expect(result.texts[0]).toContain("혹시 이 명령인가요: /reload");
+      expect(result.texts[0]).toContain("There is no /relaod command");
+      expect(result.texts[0]).toContain("Did you mean: /reload");
     });
 
     test("an unknown command that is not a typo goes on to the model", async () => {
@@ -3255,7 +3255,7 @@ describe("PiRpcAgentClient", () => {
       const fork = await runOutOfBand(session, "/fork");
 
       expect(login.texts[0]).toContain("/claude-auth");
-      expect(fork.texts[0]).toContain("이 메시지로 되감기");
+      expect(fork.texts[0]).toContain("Rewind to this message");
       expect(pi.latestSession().prompts).toEqual([]);
     });
 

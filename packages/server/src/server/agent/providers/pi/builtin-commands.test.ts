@@ -160,9 +160,9 @@ describe("unknown command answers", () => {
   test("says the prompt was not sent, the likely command, and how to send text", () => {
     expect(formatUnknownSlashCommand("relaod", ["reload"])).toBe(
       [
-        "/relaod 명령은 없습니다. 모델에게 보내지 않았습니다.",
-        "혹시 이 명령인가요: /reload",
-        '명령이 아니라 글이었다면 앞에 낱말을 하나 붙여 다시 보내세요(예: "경로 /relaod").',
+        "There is no /relaod command. Nothing was sent to the model.",
+        "Did you mean: /reload",
+        'If this was text, not a command, put a word in front and send it again (for example "path /relaod").',
       ].join("\n"),
     );
   });
@@ -176,7 +176,7 @@ describe("login guide", () => {
       "codex-login",
     ]);
     expect(formatBuiltinGuide("login", ["claude-auth"])).toContain(
-      "이 환경의 계정 명령: /claude-auth",
+      "Account commands here: /claude-auth",
     );
     expect(formatBuiltinGuide("trust", ["claude-auth"])).not.toContain("/claude-auth");
   });

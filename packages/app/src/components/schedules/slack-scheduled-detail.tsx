@@ -90,10 +90,10 @@ export function SlackScheduledDetail({
   const handleCancel = useCallback(() => {
     void (async () => {
       const confirmed = await confirmDialog({
-        title: "예약 취소",
-        message: "이 예약을 취소할까요? 아무에게도 보내지 않습니다",
-        confirmLabel: "예약 취소",
-        cancelLabel: "닫기",
+        title: "Cancel scheduled message",
+        message: "Cancel this scheduled message? It will not be sent to anyone.",
+        confirmLabel: "Cancel message",
+        cancelLabel: "Close",
         destructive: true,
       });
       if (!confirmed) return;
@@ -151,7 +151,7 @@ export function SlackScheduledDetail({
             onPress={handleOpenInSlack}
             testID={`slack-scheduled-open-${entry.id}`}
           >
-            슬랙에서 열기
+            Open in Slack
           </Button>
         </View>
       ) : null}
@@ -165,7 +165,7 @@ export function SlackScheduledDetail({
             disabled={busy !== null}
             testID={`slack-scheduled-cancel-${entry.id}`}
           >
-            취소
+            Cancel
           </Button>
           <Button
             variant="outline"
@@ -174,7 +174,7 @@ export function SlackScheduledDetail({
             disabled={busy !== null}
             testID={`slack-scheduled-time-${entry.id}`}
           >
-            시간 변경
+            Change time
           </Button>
           <Button
             variant="outline"
@@ -183,13 +183,13 @@ export function SlackScheduledDetail({
             disabled={busy !== null || tooLongToEdit}
             testID={`slack-scheduled-edit-${entry.id}`}
           >
-            내용 수정
+            Edit text
           </Button>
         </View>
       ) : null}
       {upcoming && mode === "view" && tooLongToEdit ? (
         <Text style={styles.hint} testID={`slack-scheduled-too-long-${entry.id}`}>
-          글이 너무 길어 여기서 고칠 수 없습니다 (채팅에서 요청)
+          Too long to edit here (ask in chat)
         </Text>
       ) : null}
       {upcoming && mode === "time" ? (
@@ -250,7 +250,7 @@ function SlackTimeEditor({ entry, busy, onSave, onClose }: EditorProps): ReactEl
         size={isCompact ? "md" : "sm"}
         initialValue={input}
         onChangeText={setInput}
-        accessibilityLabel="보낼 시각 (한국 시각)"
+        accessibilityLabel="Send time (KST)"
         autoCapitalize="none"
         autoCorrect={false}
         editable={!busy}
@@ -282,10 +282,10 @@ function SlackTimeEditor({ entry, busy, onSave, onClose }: EditorProps): ReactEl
           disabled={!canSave}
           testID={`slack-scheduled-time-save-${entry.id}`}
         >
-          저장
+          Save
         </Button>
         <Button variant="ghost" size="sm" onPress={onClose} disabled={busy}>
-          닫기
+          Close
         </Button>
       </View>
     </View>
@@ -334,7 +334,7 @@ function SlackTextEditor({
         size={isCompact ? "md" : "sm"}
         initialValue={editable.editable}
         onChangeText={setDraft}
-        accessibilityLabel="보낼 내용"
+        accessibilityLabel="Message text"
         multiline
         numberOfLines={6}
         textAlignVertical="top"
@@ -342,7 +342,7 @@ function SlackTextEditor({
         style={styles.multiline}
         testID={`slack-scheduled-text-input-${entry.id}`}
       />
-      <Text style={styles.hint}>새 사람 태그는 여기서 추가할 수 없습니다 (채팅에서 요청)</Text>
+      <Text style={styles.hint}>New mentions cannot be added here (ask in chat)</Text>
       <View style={styles.actions}>
         <Button
           variant="default"
@@ -352,10 +352,10 @@ function SlackTextEditor({
           disabled={!canSave}
           testID={`slack-scheduled-text-save-${entry.id}`}
         >
-          저장
+          Save
         </Button>
         <Button variant="ghost" size="sm" onPress={onClose} disabled={busy}>
-          닫기
+          Close
         </Button>
       </View>
     </View>

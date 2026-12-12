@@ -63,7 +63,7 @@ describe("BrowserHostStallPushNotifier", () => {
     };
   }
 
-  test("sends one Korean push per stall episode", () => {
+  test("sends one push per stall episode", () => {
     const { subject, sent, advance } = notifier();
     subject.stalled({ securityPrompt: true });
     advance(60_000);
@@ -72,7 +72,7 @@ describe("BrowserHostStallPushNotifier", () => {
     expect(sent).toEqual([
       {
         title: "Daseo",
-        body: "Mac의 Daseo가 macOS 확인 창 때문에 멈췄습니다. Mac에서 창을 확인해 주세요.",
+        body: "Daseo on the Mac is stuck behind a macOS prompt. Answer the prompt on the Mac.",
         data: { serverId: "srv-1" },
       },
     ]);
@@ -85,8 +85,8 @@ describe("BrowserHostStallPushNotifier", () => {
     subject.answered();
     subject.stalled({ securityPrompt: false });
     expect(sent.map((payload) => payload.body)).toEqual([
-      "Mac의 Daseo가 macOS 확인 창 때문에 멈췄습니다. Mac에서 창을 확인해 주세요.",
-      "Mac의 Daseo 앱이 응답하지 않아 브라우저 도구가 멈췄습니다. Mac 화면을 확인해 주세요.",
+      "Daseo on the Mac is stuck behind a macOS prompt. Answer the prompt on the Mac.",
+      "The Daseo app on the Mac is not responding, so browser tools are stuck. Check the Mac screen.",
     ]);
   });
 

@@ -35,21 +35,21 @@ describe("slack post time in Korea time (delta 135, 2026-11-23)", () => {
       const result = parseSlackTimeInput(input, SUNDAY_3PM);
       return result.ok ? null : result.error;
     };
-    expect(error("내일 9시")).toMatch(/형식으로/);
-    expect(error("2026-02-30 09:00")).toMatch(/없는 날짜/);
-    expect(error("2026-11-23 24:00")).toMatch(/없는 날짜/);
-    expect(error("2026-11-22 14:59")).toMatch(/지난 시각/);
-    expect(error("2026-11-22 15:00")).toMatch(/지난 시각/);
-    expect(error("2027-03-23 09:00")).toMatch(/120일/);
+    expect(error("내일 9시")).toMatch(/Write it as/);
+    expect(error("2026-02-30 09:00")).toMatch(/does not exist/);
+    expect(error("2026-11-23 24:00")).toMatch(/does not exist/);
+    expect(error("2026-11-22 14:59")).toMatch(/has passed/);
+    expect(error("2026-11-22 15:00")).toMatch(/has passed/);
+    expect(error("2027-03-23 09:00")).toMatch(/120 days/);
     expect(error("2026-11-22 15:02")).toBeNull();
   });
 
   it("echoes how the time was read", () => {
-    expect(describeSlackTime(MON_9AM_S, SUNDAY_3PM)).toBe("11/23 (월) 09:00 · 18시간 뒤");
+    expect(describeSlackTime(MON_9AM_S, SUNDAY_3PM)).toBe("11/23 (Mon) 09:00 · in 18h");
     expect(describeSlackTime(SUNDAY_3PM / 1000 + 25 * 60, SUNDAY_3PM)).toBe(
-      "11/22 (일) 15:25 · 25분 뒤",
+      "11/22 (Sun) 15:25 · in 25m",
     );
-    expect(describeSlackTime(MON_9AM_S + 3 * 86_400, SUNDAY_3PM)).toBe("11/26 (목) 09:00 · 4일 뒤");
+    expect(describeSlackTime(MON_9AM_S + 3 * 86_400, SUNDAY_3PM)).toBe("11/26 (Thu) 09:00 · in 4d");
   });
 
   it("rounds the distance the way the row's relative time does", () => {
@@ -70,23 +70,18 @@ describe("slack post time in Korea time (delta 135, 2026-11-23)", () => {
       const postAt = SUNDAY_3PM / 1000 + m * 60;
       const row = formatNextRun(new Date(postAt * 1000).toISOString());
       const echo = describeSlackTime(postAt, SUNDAY_3PM).split(" · ")[1];
-      const expected = row
-        .replace(/^soon$/, "곧")
-        .replace(/^in (\d+)m$/, "$1분 뒤")
-        .replace(/^in (\d+)h$/, "$1시간 뒤")
-        .replace(/^in (\d+)d$/, "$1일 뒤");
-      expect(echo, `${m} minutes ahead (row "${row}")`).toBe(expected);
+      expect(echo, `${m} minutes ahead (row "${row}")`).toBe(row);
     }
     expect(describeSlackTime(SUNDAY_3PM / 1000 + (8 * 60 + 55) * 60, SUNDAY_3PM)).toMatch(
-      /· 9시간 뒤$/,
+      /· in 9h$/,
     );
   });
 
   it("offers +1 hour, tomorrow 09:00, and the next weekday 09:00", () => {
     expect(slackQuickTimes(MON_9AM_S, SUNDAY_3PM)).toEqual([
-      { key: "plus-hour", label: "+1시간", postAt: MON_9AM_S + 3600 },
-      { key: "tomorrow", label: "내일 09:00", postAt: MON_9AM_S },
-      { key: "next-workday", label: "다음 영업일 09:00", postAt: MON_9AM_S },
+      { key: "plus-hour", label: "+1 hour", postAt: MON_9AM_S + 3600 },
+      { key: "tomorrow", label: "Tomorrow 09:00", postAt: MON_9AM_S },
+      { key: "next-workday", label: "Next weekday 09:00", postAt: MON_9AM_S },
     ]);
     const friday = slackQuickTimes(MON_9AM_S, FRIDAY_6PM);
     expect(friday[1]?.postAt).toBe(Date.UTC(2026, 10, 28, 0, 0, 0) / 1000); // Saturday

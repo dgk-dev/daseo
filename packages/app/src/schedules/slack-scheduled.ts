@@ -136,22 +136,22 @@ export function slackStatusBadge(status: string): {
 } {
   switch (status) {
     case "scheduled":
-      return { label: "예정", variant: "success" };
+      return { label: "Scheduled", variant: "success" };
     case "sent":
-      return { label: "발송됨", variant: "muted" };
+      return { label: "Sent", variant: "muted" };
     case "cancelled":
-      return { label: "취소됨", variant: "muted" };
+      return { label: "Cancelled", variant: "muted" };
     case "failed":
-      return { label: "실패", variant: "error" };
+      return { label: "Failed", variant: "error" };
     case "replaced":
-      return { label: "바뀜", variant: "muted" };
+      return { label: "Replaced", variant: "muted" };
     default:
-      return { label: "확인 전", variant: "muted" };
+      return { label: "Unverified", variant: "muted" };
   }
 }
 
 export function slackSenderLabel(as: string): string {
-  return as === "bot" ? "알림봇" : "본인";
+  return as === "bot" ? "HYM bot" : "Me";
 }
 
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;

@@ -4575,6 +4575,32 @@ adopted separately above), #8735 (fewer full agent scans).
        (`TITLE_LANGUAGE_RULE`, `cleanGeneratedWorkspaceTitle`),
        `packages/server/src/server/worktree-branch-name-generator.ts`, and their tests.
 
+165. **Fork-added screens and notices are English; dictation keeps `ko`** (delta 166) — on
+     2026-12-12 David-Daniel, who now writes to agents mostly in English, asked for every Daseo
+     screen he sees to be English. The app's own i18n already ran in English; the Korean left was
+     hard-coded in fork additions. Those strings are now English only, not i18n keys (his choice:
+     one language is less to maintain): the Pi slash-command replies and guides (/model,
+     /thinking, /name, /session, /export, /reload, /changelog, unknown command, unsupported Pi
+     commands, shortcuts hint; UI names quoted from the English locale, such as "Rewind to this
+     message" and "Import session"), the Slack scheduled-sends tab (status badges, sender "HYM bot" /
+     "Me", buttons, cancel dialog, time editor with weekday names, relative times in the row's
+     `in 18h` form, quick choices, errors; the editor still reads and writes Korea time, labelled
+     "Send time (KST)"), and the browser-stall push. Korean stays where it is matched or is data:
+     Hangul composition handling, Korean path parsing, the Coupang blocked-page title, test
+     fixtures, the ko locale, the Android `values-ko` assistant label, and comments.
+     Dictation was tested for Korean plus English with real audio (macOS `say`, 14 clips, two
+     rounds, MAI-Transcribe-2): enhanced mode refuses more than one locale (HTTP 400 "requires at
+     most one locale"); forced `ko` already returns English speech as English (5 of 5); omitting
+     the locale (auto-detect) matched on long Korean but turned short Korean into Japanese
+     ("좋아" → "そわー。") or French, and "Pi 업데이트 진행해 줘" into "BI 업데이트 1.2.". So
+     `features.dictation.stt.language` stays `ko`; the app sends no language of its own, so the
+     phone uses the same setting.
+     - **Key files:** `packages/server/src/server/agent/providers/pi/builtin-commands.ts`,
+       `builtin-command-runner.ts`, `packages/app/src/schedules/slack-post-time.ts`,
+       `slack-scheduled.ts`, `packages/app/src/components/schedules/slack-scheduled-detail.tsx`,
+       `slack-scheduled-list.tsx`, `packages/server/src/server/browser-tools/host-stall.ts`,
+       `packages/server/src/server/speech/providers/azure/stt.ts` (comment only), and their tests.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

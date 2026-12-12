@@ -96,7 +96,12 @@ export function buildAzureTranscribeUrl(region: string): string {
   return `https://${region}.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=${AZURE_SPEECH_API_VERSION}`;
 }
 
-/** The `definition` form field: one locale, MAI-Transcribe through enhanced mode. */
+/**
+ * The `definition` form field: one locale, MAI-Transcribe through enhanced mode. Enhanced mode takes
+ * at most one locale (HTTP 400 otherwise). With `ko`, English speech still comes back as English;
+ * omitting the locale (auto-detect) turned short Korean replies into Japanese or French
+ * (measured 2026-12-12, Daseo delta 166), so keep the configured single locale.
+ */
 export function buildAzureTranscribeDefinition(params: { language: string; model: string }): {
   locales: string[];
   enhancedMode: { enabled: true; model: string };

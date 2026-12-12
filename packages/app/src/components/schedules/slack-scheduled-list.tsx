@@ -115,7 +115,7 @@ export function SlackScheduledList({
       ) : null}
       <View style={settingsStyles.section}>
         <View style={settingsStyles.sectionHeader}>
-          <Text style={settingsStyles.sectionHeaderTitle}>예정</Text>
+          <Text style={settingsStyles.sectionHeaderTitle}>Scheduled</Text>
         </View>
         {upcoming.length > 0 ? (
           <SlackScheduledCard
@@ -129,9 +129,9 @@ export function SlackScheduledList({
         ) : (
           <View style={styles.emptyState} testID="slack-scheduled-empty">
             <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
-            <Text style={styles.emptyTitle}>예약된 슬랙 메시지가 없습니다</Text>
+            <Text style={styles.emptyTitle}>No scheduled Slack messages</Text>
             <Text style={styles.emptyDescription}>
-              슬랙 앱에서 직접 건 예약은 여기 나오지 않습니다
+              Messages scheduled directly in the Slack app do not show here
             </Text>
           </View>
         )}
@@ -139,7 +139,7 @@ export function SlackScheduledList({
       {past.length > 0 ? (
         <View style={settingsStyles.section}>
           <View style={settingsStyles.sectionHeader}>
-            <Text style={settingsStyles.sectionHeaderTitle}>지난 30일</Text>
+            <Text style={settingsStyles.sectionHeaderTitle}>Last 30 days</Text>
           </View>
           <SlackScheduledCard
             entries={past}
@@ -259,7 +259,7 @@ export const SlackScheduledRow = memo(function SlackScheduledRow({
           </View>
           <View style={styles.textGroup}>
             <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-              {title || "(내용 없음)"}
+              {title || "(no text)"}
             </Text>
             <Text style={styles.target} numberOfLines={1}>
               {entry.toLabel}
@@ -280,7 +280,7 @@ export const SlackScheduledRow = memo(function SlackScheduledRow({
               onPress={handleOpenInSlack}
               hitSlop={8}
               accessibilityRole="link"
-              accessibilityLabel="슬랙에서 열기"
+              accessibilityLabel="Open in Slack"
               style={[styles.openButton, !showOpenButton && styles.openButtonHidden]}
               testID={`slack-scheduled-row-open-${entry.id}`}
             >

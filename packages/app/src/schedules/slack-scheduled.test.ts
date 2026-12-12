@@ -52,18 +52,18 @@ describe("partitionSlackScheduled (delta 135)", () => {
 
 describe("Slack row labels (delta 135)", () => {
   it("maps every status to a chip with the schedule rows' colour meanings", () => {
-    expect(slackStatusBadge("scheduled")).toEqual({ label: "예정", variant: "success" });
-    expect(slackStatusBadge("sent")).toEqual({ label: "발송됨", variant: "muted" });
-    expect(slackStatusBadge("cancelled")).toEqual({ label: "취소됨", variant: "muted" });
-    expect(slackStatusBadge("failed")).toEqual({ label: "실패", variant: "error" });
-    expect(slackStatusBadge("replaced")).toEqual({ label: "바뀜", variant: "muted" });
-    expect(slackStatusBadge("unverified")).toEqual({ label: "확인 전", variant: "muted" });
-    expect(slackStatusBadge("something-new")).toEqual({ label: "확인 전", variant: "muted" });
+    expect(slackStatusBadge("scheduled")).toEqual({ label: "Scheduled", variant: "success" });
+    expect(slackStatusBadge("sent")).toEqual({ label: "Sent", variant: "muted" });
+    expect(slackStatusBadge("cancelled")).toEqual({ label: "Cancelled", variant: "muted" });
+    expect(slackStatusBadge("failed")).toEqual({ label: "Failed", variant: "error" });
+    expect(slackStatusBadge("replaced")).toEqual({ label: "Replaced", variant: "muted" });
+    expect(slackStatusBadge("unverified")).toEqual({ label: "Unverified", variant: "muted" });
+    expect(slackStatusBadge("something-new")).toEqual({ label: "Unverified", variant: "muted" });
   });
 
   it("names the sender", () => {
-    expect(slackSenderLabel("me")).toBe("본인");
-    expect(slackSenderLabel("bot")).toBe("알림봇");
+    expect(slackSenderLabel("me")).toBe("Me");
+    expect(slackSenderLabel("bot")).toBe("HYM bot");
   });
 
   it("prints the post time in Korea time", () => {
