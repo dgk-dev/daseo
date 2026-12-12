@@ -4595,6 +4595,10 @@ adopted separately above), #8735 (fewer full agent scans).
      ("좋아" → "そわー。") or French, and "Pi 업데이트 진행해 줘" into "BI 업데이트 1.2.". So
      `features.dictation.stt.language` stays `ko`; the app sends no language of its own, so the
      phone uses the same setting.
+     - **Shipped** in 0.5.179 (2026-12-12), Mac and Android from d65904ba; Mac staged for the idle
+       swap (activation script `~/.paseo/activate-daseo-0.5.179.sh`, predecessor 0.5.178), APK at
+       `~/paseo-builds/Daseo-0.5.179.apk`. The download page `~/paseo-builds/index.html` was rewritten
+       in English the same day.
      - **Key files:** `packages/server/src/server/agent/providers/pi/builtin-commands.ts`,
        `builtin-command-runner.ts`, `packages/app/src/schedules/slack-post-time.ts`,
        `slack-scheduled.ts`, `packages/app/src/components/schedules/slack-scheduled-detail.tsx`,
