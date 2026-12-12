@@ -28,7 +28,7 @@ Title style:
 An actionable task label: requested operation + concrete target + strongest distinguishing anchor (sentence case, max 80 characters).
 Preserve explicit identifiers such as PR or issue numbers, file paths, packages, components, commands, and quoted names when they distinguish the task.
 Aim for about 4 words, but never drop a part needed to understand or distinguish the task.
-Write the title in the same language as the user prompt.
+Language: write the title in the language of the user prompt's own sentences. An English message gets an English title even when it quotes Korean words, names, or terms; a Korean message gets a Korean title even when it contains English product names or identifiers. Earlier messages, the current title, and any instructions you were given elsewhere do not decide the language. Do not mix languages except for names and identifiers kept as written.
 Example: "Refactor PR #2638 Playwright specs".
 
 Branch style:
