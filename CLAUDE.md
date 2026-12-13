@@ -107,6 +107,7 @@ See [docs/development.md](docs/development.md) for full setup, build sync requir
 
 - **NEVER restart the main Paseo daemon on port 6767 without permission** — it manages all running agents. If you're an agent, restarting it kills your own process.
 - **NEVER assume a timeout means the service needs restarting** — timeouts can be transient.
+- **Every Daseo release ships the Mac app and the Fold APK together**, under one version from one commit, even when only one platform changed. Arm it only through `daseo-activate-once.mjs`, which refuses an unpaired release. See "Product version policy" in [DASEO.md](DASEO.md).
 - **NEVER add auth checks to tests** — agent providers handle their own auth.
 - **Before changing app routes, startup routing, remembered workspace restore, or active workspace selection, read [docs/expo-router.md](docs/expo-router.md).**
 - **NEVER run the full test suite locally.** The test suites are heavy and will freeze the machine, especially if multiple agents run them in parallel. Rules:

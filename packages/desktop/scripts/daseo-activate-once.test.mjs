@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { launchDaseoActivationOnce } from "./daseo-activate-once.mjs";
+import { armPairedDaseoActivation, launchDaseoActivationOnce } from "./daseo-activate-once.mjs";
 
 const tempRoots = [];
 
@@ -59,6 +59,71 @@ describe("Daseo one-shot activation", () => {
       detached: true,
       stdio: "ignore",
       env: { PATH: "/usr/bin", DASEO_NODE: process.execPath, FORCE_NOW: "1" },
+    });
+  });
+
+  test("an unpaired release is refused before anything is armed, --force-now included", async () => {
+    const launch = vi.fn();
+    const persistAndLaunch = vi.fn();
+    const syncPhone = vi.fn();
+    const check = vi.fn(() => {
+      throw new Error("Daseo 0.5.181 is not a paired release: Daseo-0.5.181.apk is not published");
+    });
+
+    await expect(
+      armPairedDaseoActivation({
+        scriptPath: "/tmp/activate-daseo-0.5.181.sh",
+        forceNow: true,
+        releaseDir: "/tmp/builds",
+        phoneStatePath: "/tmp/phone.json",
+        check,
+        launch,
+        persistAndLaunch,
+        syncPhone,
+      }),
+    ).rejects.toThrow(/not a paired release/);
+    expect(launch).not.toHaveBeenCalled();
+    expect(persistAndLaunch).not.toHaveBeenCalled();
+    expect(syncPhone).not.toHaveBeenCalled();
+  });
+
+  test("a verified pair persists the Fold target, then arms the Mac; a phone failure does not undo it", async () => {
+    const order = [];
+    const pair = { version: "0.5.181", macCommit: "a", androidCommit: "a" };
+    const result = await armPairedDaseoActivation({
+      scriptPath: "/tmp/activate-daseo-0.5.181.sh",
+      releaseDir: "/tmp/builds",
+      phoneStatePath: "/tmp/phone.json",
+      check: (args) => {
+        order.push(["check", args]);
+        return pair;
+      },
+      launch: (args) => {
+        order.push(["launch", args]);
+        return 4244;
+      },
+      persistAndLaunch: ({ launch: start, ...args }) => {
+        order.push(["persist", args]);
+        return start();
+      },
+      syncPhone: async () => {
+        order.push(["sync"]);
+        throw new Error("adb missing");
+      },
+      adb: vi.fn(),
+    });
+
+    expect(order.map(([step]) => step)).toEqual(["check", "persist", "launch", "sync"]);
+    expect(order[0][1]).toEqual({
+      scriptPath: "/tmp/activate-daseo-0.5.181.sh",
+      releaseDir: "/tmp/builds",
+    });
+    expect(order[1][1]).toEqual({ statePath: "/tmp/phone.json", pair });
+    expect(order[2][1]).toEqual({ scriptPath: "/tmp/activate-daseo-0.5.181.sh", forceNow: false });
+    expect(result).toEqual({
+      pid: 4244,
+      pair,
+      phone: { state: "error", detail: "adb missing", version: "0.5.181" },
     });
   });
 });

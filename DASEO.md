@@ -8,8 +8,8 @@ This file is the fork's source of truth. Daseo is an independent product, not a 
 fork: since 2026-09-06 it no longer merges upstream `main` wholesale. When asked to "apply
 Paseo updates to Daseo", review upstream commits individually and adopt only those that
 solve a real Daseo problem without a trade-off (see "Upstream adoption policy" below), keep
-every delta listed below working, rebuild each changed platform from the task commit, and
-update this file if the delta set or the adoption log changes.
+every delta listed below working, ship every release as a Mac and Android pair (see "Product
+version policy"), and update this file if the delta set or the adoption log changes.
 
 ## Identity
 
@@ -1652,7 +1652,7 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
     card on every client. Stock Pi never sends the event, so nothing changes without the patch.
     - **Key files:** `packages/server/src/server/agent/providers/pi/agent.ts`
       (`handleExtensionUiDismissed`), test in `agent.test.ts`. Daemon-only; takes effect with
-      the next Mac release, no APK needed.
+      the next release.
 84. **Under memory pressure, idle agents unload after 30 minutes instead of 60** — the owner's
     2026-11-07 RAM review (24 GB Mac, 155 pressure warnings in 20 days). Lowering delta 33(d)'s
     60 minutes to 30 everywhere was measured and rejected: a Pi resumed after 30-60 idle minutes
@@ -1669,7 +1669,7 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
     - **Key files:** `packages/server/src/server/agent/idle-agent-unloader.ts`
       (`readMemoryPressureLevel`, `DEFAULT_PRESSURE_IDLE_UNLOAD_MINUTES`), `bootstrap.ts`,
       `config.ts`, `persisted-config.ts`; tests in `idle-agent-unloader.test.ts`. Daemon-only;
-      takes effect with the next Mac release, no APK needed.
+      takes effect with the next release.
 85. **Coupang links open in the Coupang app on the phone** — the owner's report on 2026-11-08:
     tapping a Coupang product link (`https://www.coupang.com/vp/products/<id>`) in an agent
     answer opened the default browser, and Coupang answered with its block page ("입력하신
@@ -4528,14 +4528,48 @@ adopted separately above), #8735 (fewer full agent scans).
 
 ## Product version policy
 
-- Mac and Android share one Daseo product SemVer. Any shipped platform change advances it.
-- Cut versions with `npm run version:all:patch` (or the other version:all scripts), not bare npm
-  version. Preparation requires a clean main, validates version-only manifest/lock changes,
+- Every Daseo release is a pair: the Mac app and the Fold APK ship together under one new product
+  version, even when only one of them changed (David-Daniel, 2026-12-14). Before that rule a
+  Mac-only change left the phone on an older number for days, and catching it up depended on
+  someone remembering. You pay the APK build (about 2 minutes on the Mac, 13-17 on GitHub) on
+  every release; there is no Mac-only or phone-only release.
+- Cut one version with `npm run version:all:patch` (or the other version:all scripts), not bare
+  npm version. Preparation requires a clean main, validates version-only manifest/lock changes,
   commits explicit release paths and tags the resulting commit; it never stages the whole tree.
-- Do not rebuild an unchanged platform only to match a number. Its next real release jumps to the
-  current product version.
-- Platform build numbers remain independent: Android `versionCode` and macOS `CFBundleVersion`
-  increase only when that platform ships.
+- Build both signed artifacts from that same clean release commit (see "Build & ship"). Publish
+  both to `~/paseo-builds/`: `Daseo-<version>-mac-arm64.zip`, `Daseo-<version>.apk`, the
+  `Daseo-<version>-release.json` manifest with a `mac` and an `android` entry (file, source
+  commit, build number or `versionCode`, sha256), and a link to both files in `index.html`.
+  Never relabel an older artifact with a new version.
+- Arm the Mac activation only through `daseo-activate-once.mjs` (see "Build & ship"). It refuses,
+  before arming and with or without `--force-now`, unless the staged Mac app, both published
+  files, the manifest, the download page, and the APK's own identity and signer check
+  (`verifyDaseoApk` in `scripts/build-daseo-android.mjs`) all name this version and its release
+  commit. `node scripts/daseo-paired-release.mjs check <absolute activation script>` runs the
+  same check without arming.
+- An accepted pair also goes to the Fold. Before the Mac activation starts, the launcher writes
+  the APK as the Fold's target in `~/.paseo/daseo-phone-release.json` (version, `versionCode`,
+  sha256) under the file's lock, so an interrupted launcher cannot leave a Mac-only release. It
+  refuses, with nothing armed, when another step holds the lock, the write fails, or the queued
+  target is newer. If the activation process does not start, the previous target is restored.
+  After arming it tries the Fold once. `node scripts/daseo-paired-release.mjs phone-sync`
+  retries; `~/.local/bin/phone-keep` calls it every 10 minutes, so a phone that was offline
+  catches up on reconnect. It installs only the queued APK whose sha256 still matches, only on
+  `100.125.123.120:5555`, only over an installed Daseo with a lower `versionCode` (never `-d`,
+  never an equal reinstall), and waits while Daseo is the app in use on an awake phone or that
+  cannot be read. It prints one JSON line with `state`: `idle`, `busy`, `queued` (offline or in
+  use), `installed` (that `versionCode` and `versionName` are on the phone), `skipped` (the phone
+  already has a newer `versionCode`; this release was not installed), `withdrawn` (its Mac
+  activation never started), or `error` (exit 1, retried on the next call).
+- The release is live only when both are installed: the Mac activation log ends in `activation
+complete` and `phone-sync` reports `installed`. Until then report it as pending, naming the
+  half that is not live. The two installs need not happen at the same moment: the Mac waits for
+  idle agents, the phone for adb.
+- Android `versionCode` and macOS `CFBundleVersion` both derive from the product version
+  (0.5.181 → 5181).
+- Historical exception, not a precedent: 0.5.180 shipped the Mac from 35fc31652 on 2026-12-14
+  and the Fold was backfilled the same day from e07800c55, which differs only in `DASEO.md`. The
+  pairing check accepts that exact pair and no other split.
 - `0.4.0-local.23` was the final `local.N` artifact. New releases use ordinary SemVer.
 
 163. **A workspace whose agent is still being created is never discarded as empty** (delta 164)
@@ -4634,7 +4668,8 @@ adopted separately above), #8735 (fewer full agent scans).
        ("schedule listing"), `agent/tools/paseo-tools.ts`.
      - **Shipped** in 0.5.180 (2026-12-14), Mac only from 35fc3165, staged for the idle swap
        (activation script `~/.paseo/activate-daseo-0.5.180.sh`, predecessor 0.5.179; held a day by
-       swap pressure on 2026-12-13). Daemon-only change, so Android stays at the 0.5.179 APK.
+       swap pressure on 2026-12-13). The Fold followed in the 0.5.180 backfill (see "Product
+       version policy").
 167. **Cmd/Ctrl+Shift+M walks three models: first row, the other model family's first row, the
      partner** (delta 168) — the owner's ask on 2026-12-13, after GPT-6.3 Astra became a lead
      choice next to Fable and Opus: "3개 순환으로 바꿔주고". Delta 122 flipped only the first row and
@@ -4650,8 +4685,8 @@ adopted separately above), #8735 (fewer full agent scans).
        re-reads the whole conversation uncached, and Astra's window (272k) is smaller than the
        Claude models'.
      - **Key files:** `packages/app/src/composer/agent-controls/{model-toggle.ts,model-toggle.test.ts}`.
-     - **Shipped** in 0.5.180 (2026-12-14), Mac only with delta 167 (same activation script). App
-       renderer only and the key exists only on a keyboard, so no APK.
+     - **Shipped** in 0.5.180 (2026-12-14) with delta 167 (same activation script); the Fold
+       followed in the 0.5.180 backfill.
 
 ## Build & ship (Mac mini)
 
@@ -4668,7 +4703,9 @@ adopted separately above), #8735 (fewer full agent scans).
   `"${DASEO_NODE:-node}" packages/desktop/scripts/daseo-activation-gate.mjs --cli "$NEW_CLI"`, once
   before the smoke test and once with `--settle-seconds 0` right before quitting; delta 44)
   through
-  `node packages/desktop/scripts/daseo-activate-once.mjs /absolute/path/to/activate-daseo-<version>.sh`.
+  `node packages/desktop/scripts/daseo-activate-once.mjs /absolute/path/to/activate-daseo-<version>.sh`,
+  after both artifacts are published: it runs the paired-release check first and queues the APK
+  for the Fold after arming (see "Product version policy").
   The launcher removes any ambient `FORCE_NOW` inherited through an older Daseo process; pass the
   explicit `--force-now` flag only after immediate restart approval. It detaches one unsupervised
   process so it survives the current daemon stopping and
@@ -4700,11 +4737,11 @@ adopted separately above), #8735 (fewer full agent scans).
   prints the decision only. The final JSON line carries `builtBy` for the release manifest. Do not
   run Gradle by hand to get around it: the Mac builds it replaced showed up in five memory pressure
   snapshots on 2026-11-14..16. Artifacts live in
-  `~/paseo-builds/`, served at `https://mac.tail29eaf5.ts.net/`; install over Wi-Fi ADB
-  (`phone install`) when available.
+  `~/paseo-builds/`, served at `https://mac.tail29eaf5.ts.net/`. The Fold install goes through
+  the paired-release queue, not `phone install`, which picks the first adb device.
 - The Mac bundle embeds its exact source commit; the release manifest records source commits and
-  hashes for both Mac and Android artifacts. When both platforms change together, build both from
-  the same commit. Push with the `dgk-dev` GitHub account, then switch `gh` back to `ax-dfcorp`.
+  hashes for both Mac and Android artifacts. Build both from the same release commit, every
+  release. Push with the `dgk-dev` GitHub account, then switch `gh` back to `ax-dfcorp`.
   Use `gh auth switch -u dgk-dev` and check `gh api user --jq .login` for API calls as dgk-dev:
   `gh auth token -u dgk-dev` returns ax-dfcorp's token on this Mac (2026-11-13), which is read-only
   on the fork (403 "Must have admin rights" or "You must have push access"). Pushing a commit that

@@ -2,6 +2,13 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  adbRunner,
+  checkPairedRelease,
+  defaultPhoneStatePath,
+  persistPhoneTargetAndLaunch,
+  syncPhoneRelease,
+} from "../../../scripts/daseo-paired-release.mjs";
 
 export class DaseoActivationLaunchError extends Error {
   constructor(message) {
@@ -46,6 +53,42 @@ export function launchDaseoActivationOnce({
   return child.pid;
 }
 
+/**
+ * The official way to arm a Daseo activation (DASEO.md "Product version policy"): refuse before
+ * arming unless the staged Mac app and the published APK form one verified pair, persist the APK
+ * as the Fold's target, start the idle-gated Mac activation, then try the Fold once. `forceNow` only
+ * skips the idle wait inside the script; it never skips the pairing check. A phone that is
+ * offline or using Daseo leaves the release queued for `daseo-paired-release.mjs phone-sync`.
+ */
+export async function armPairedDaseoActivation({
+  scriptPath,
+  forceNow = false,
+  releaseDir,
+  phoneStatePath = defaultPhoneStatePath(),
+  check = checkPairedRelease,
+  launch = launchDaseoActivationOnce,
+  persistAndLaunch = persistPhoneTargetAndLaunch,
+  syncPhone = syncPhoneRelease,
+  adb = adbRunner(),
+}) {
+  if (!path.isAbsolute(scriptPath)) {
+    throw new DaseoActivationLaunchError("The Daseo activation script path must be absolute.");
+  }
+  const pair = check({ scriptPath, releaseDir });
+  const pid = persistAndLaunch({
+    statePath: phoneStatePath,
+    pair,
+    launch: () => launch({ scriptPath, forceNow }),
+  });
+  let phone;
+  try {
+    phone = await syncPhone({ statePath: phoneStatePath, adb });
+  } catch (error) {
+    phone = { state: "error", detail: error.message, version: pair.version };
+  }
+  return { pid, pair, phone };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [scriptPath, ...flags] = process.argv.slice(2);
   if (!scriptPath || flags.some((flag) => flag !== "--force-now")) {
@@ -53,9 +96,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       "Usage: daseo-activate-once.mjs <absolute-script-path> [--force-now]",
     );
   }
-  const pid = launchDaseoActivationOnce({
+  const { pid, pair, phone } = await armPairedDaseoActivation({
     scriptPath,
     forceNow: flags.includes("--force-now"),
+    releaseDir: process.env.DASEO_RELEASE_DIR || undefined,
+    phoneStatePath: process.env.DASEO_PHONE_RELEASE_STATE || defaultPhoneStatePath(),
+    adb: adbRunner(process.env.DASEO_PHONE_ADB || undefined),
   });
-  process.stdout.write(`Started one-shot Daseo activation as pid ${pid}.\n`);
+  process.stdout.write(
+    `Paired release ${pair.version} verified (Mac ${pair.macCommit}, APK ${pair.androidCommit}).\n` +
+      `Started one-shot Daseo activation as pid ${pid}.\n` +
+      `Fold: ${phone.state}${phone.detail ? ` (${phone.detail})` : ""}.\n`,
+  );
+  if (phone.state === "error") process.exitCode = 3;
 }

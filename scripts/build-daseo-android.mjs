@@ -121,6 +121,18 @@ function buildOnGitHub({ commit, apk }) {
   }
   return `GitHub Actions run ${runId}`;
 }
+/**
+ * The release check for an APK that is already built (the paired-release gate,
+ * scripts/daseo-paired-release.mjs): the same identity and signer checks as the build, with the
+ * build's JDK 17 and SDK defaults when the caller's environment has none.
+ */
+export function verifyDaseoApk({ apk, version, commit, env = process.env }) {
+  const sdk = env.ANDROID_HOME || "/opt/homebrew/share/android-commandlinetools";
+  const java =
+    env.JAVA_HOME ||
+    execFileSync("/usr/libexec/java_home", ["-v", "17"], { encoding: "utf8" }).trim();
+  verifyApk({ apk, sdk, env: { ...env, JAVA_HOME: java, ANDROID_HOME: sdk }, version, commit });
+}
 export function assertAndroidIdentity(config, native, version, commit) {
   const expected = getNativeReleaseVersion(version);
   if (

@@ -98,7 +98,7 @@
     "version:sync-internal": "node scripts/sync-workspace-versions.mjs",
     "release:prepare": "npm install --workspaces --include-workspace-root",
     "build:daseo:android": "node scripts/build-daseo-android.mjs",
-    "test:daseo:release": "node --test scripts/daseo-release-contract.test.mjs",
+    "test:daseo:release": "node --test scripts/daseo-release-contract.test.mjs scripts/daseo-paired-release.test.mjs",
     "version:all:patch": "node scripts/set-release-version.mjs --mode patch",
     "version:all:minor": "node scripts/set-release-version.mjs --mode minor",
     "version:all:major": "node scripts/set-release-version.mjs --mode major",
