@@ -264,3 +264,68 @@ export function toScheduleSummary(schedule: z.infer<typeof StoredScheduleSchema>
   const { runs: _runs, ...summary } = schedule;
   return summary;
 }
+
+export const SCHEDULE_LISTING_PROMPT_CHARS = 160;
+
+export interface ScheduleListingOptions {
+  status: "open" | "completed" | "all";
+  includePrompt: boolean;
+}
+
+// What list_schedules returns (Daseo delta 167): by default the schedules that can still run,
+// soonest next run first, with prompts cut short. With 556 schedules the old listing was
+// 1.9 MB and an agent saw only the oldest ten before its output limit.
+export function selectSchedulesForListing<T extends z.infer<typeof StoredScheduleSchema>>(
+  schedules: T[],
+  options: ScheduleListingOptions,
+): T[] {
+  const selected = schedules.filter((schedule) => {
+    if (options.status === "all") return true;
+    const completed = schedule.status === "completed";
+    return options.status === "completed" ? completed : !completed;
+  });
+  // ISO timestamps order as plain strings; a schedule with no next run goes last.
+  selected.sort((left, right) => {
+    if (left.nextRunAt && right.nextRunAt) return compareText(left.nextRunAt, right.nextRunAt);
+    if (left.nextRunAt) return -1;
+    if (right.nextRunAt) return 1;
+    return compareText(left.updatedAt, right.updatedAt);
+  });
+  if (options.includePrompt) return selected;
+  return selected.map((schedule) => shortenSchedulePrompt(schedule));
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
+function shortenSchedulePrompt<T extends z.infer<typeof StoredScheduleSchema>>(schedule: T): T {
+  if (schedule.prompt.length <= SCHEDULE_LISTING_PROMPT_CHARS) return schedule;
+  const copy = Object.assign({}, schedule);
+  copy.prompt = `${schedule.prompt.slice(0, SCHEDULE_LISTING_PROMPT_CHARS)}…`;
+  return copy;
+}
+
+export function formatScheduleListing(
+  schedules: Array<ReturnType<typeof toScheduleSummary>>,
+): string {
+  if (schedules.length === 0) return "No schedules.";
+  const lines = schedules.map((schedule) => {
+    const cadence =
+      schedule.cadence.type === "cron"
+        ? `${schedule.cadence.expression}${schedule.cadence.timezone ? ` ${schedule.cadence.timezone}` : ""}`
+        : `every ${schedule.cadence.everyMs}ms`;
+    const model =
+      schedule.target.type === "new-agent" ? (schedule.target.config.model ?? "-") : "-";
+    return [
+      schedule.id,
+      schedule.status,
+      cadence,
+      `next ${schedule.nextRunAt ?? "-"}`,
+      model,
+      schedule.name ?? "",
+    ].join(" | ");
+  });
+  return [`${schedules.length} schedule(s)`, ...lines].join("\n");
+}

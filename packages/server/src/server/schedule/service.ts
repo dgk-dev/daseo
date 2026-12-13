@@ -38,6 +38,11 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
+// A completed schedule stays in the list this long, then its file moves to schedules/archive
+// (Daseo delta 167: 461 finished schedules made every listing 1.9 MB and every tick re-read
+// all 627 files).
+export const COMPLETED_SCHEDULE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+const COMPLETED_SCHEDULE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 // A run failed because its target no longer exists: the agent was deleted or
 // archived, or a new-agent cwd was removed. These are permanent, so the schedule
@@ -338,6 +343,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private lastCompletedSweepAt = 0;
 
   constructor(options: ScheduleServiceOptions) {
     this.paseoHome = options.paseoHome;
@@ -357,6 +363,7 @@ export class ScheduleService {
   async start(): Promise<void> {
     await this.recoverInterruptedRuns();
     await this.sweepOrphanedSchedules();
+    await this.archiveCompletedSchedules();
     if (this.tickTimer) {
       return;
     }
@@ -460,7 +467,7 @@ export class ScheduleService {
   }
 
   async inspect(id: string): Promise<StoredSchedule> {
-    const schedule = await this.store.get(id);
+    const schedule = (await this.store.get(id)) ?? (await this.store.getArchived(id));
     if (!schedule) {
       throw new Error(`Schedule not found: ${id}`);
     }
@@ -641,8 +648,39 @@ export class ScheduleService {
     return this.inspect(id);
   }
 
+  // Moves schedules that completed more than the retention ago out of the live folder. A run
+  // still marked running keeps its schedule in place.
+  async archiveCompletedSchedules(): Promise<number> {
+    const now = this.now().getTime();
+    this.lastCompletedSweepAt = now;
+    let archived = 0;
+    for (const schedule of await this.store.list()) {
+      if (
+        schedule.status !== "completed" ||
+        this.runningScheduleIds.has(schedule.id) ||
+        schedule.runs.some((run) => run.status === "running")
+      ) {
+        continue;
+      }
+      const finishedAt = new Date(schedule.updatedAt).getTime();
+      if (!Number.isFinite(finishedAt) || now - finishedAt < COMPLETED_SCHEDULE_RETENTION_MS) {
+        continue;
+      }
+      if (await this.store.archive(schedule.id)) {
+        archived += 1;
+      }
+    }
+    if (archived > 0) {
+      this.logger.info({ archived }, "Archived completed schedules past retention");
+    }
+    return archived;
+  }
+
   async tick(): Promise<void> {
     const now = this.now();
+    if (now.getTime() - this.lastCompletedSweepAt >= COMPLETED_SCHEDULE_SWEEP_INTERVAL_MS) {
+      await this.archiveCompletedSchedules();
+    }
     const schedules = await this.store.list();
     for (const schedule of schedules) {
       if (schedule.status !== "active" || !schedule.nextRunAt) {

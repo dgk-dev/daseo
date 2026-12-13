@@ -4605,6 +4605,36 @@ adopted separately above), #8735 (fewer full agent scans).
        `slack-scheduled-list.tsx`, `packages/server/src/server/browser-tools/host-stall.ts`,
        `packages/server/src/server/speech/providers/azure/stt.ts` (comment only), and their tests.
 
+166. **Finished schedules leave the live folder; `list_schedules` shows what can still run**
+     (delta 167) — the 2026-12-13 environment audit found 556 new-agent schedules (461 completed,
+     81 active, 14 paused) in 627 files. Nothing ever removed a completed schedule, so the MCP
+     `list_schedules` answer was 1.9 MB and an agent saw only the ten oldest (September) before
+     its output limit, which made "is a schedule registered?" and "is it safe to archive?" checks
+     blind; and `ScheduleStore.list` re-read and re-validated every file on the once-a-second tick.
+     - **Archive.** A schedule (new-agent or heartbeat) that has been `completed` for 14 days
+       (`COMPLETED_SCHEDULE_RETENTION_MS`, by `updatedAt`, no run still `running`) moves to
+       `~/.paseo/schedules/archive/<id>.json` at daemon start and hourly from the tick
+       (`ScheduleService.archiveCompletedSchedules`, `ScheduleStore.archive`). `list` reads only
+       regular files of the live folder, so the tick, the app's schedule screen and every
+       listing no longer see it; `inspect` (MCP `inspect_schedule`, the RPC, the CLI) falls back
+       to the archive (`getArchived`). Nothing is deleted.
+     - **Listing.** MCP `list_schedules` takes `status` (`open` default = active and paused,
+       `completed`, `all`) and `includePrompt` (default false: prompts cut to 160 characters),
+       orders by next run (no next run last), and returns one text line per schedule
+       (`id | status | cron | next | model | name`) next to the structured list
+       (`selectSchedulesForListing`, `formatScheduleListing` in `agent/mcp-shared.ts`).
+     - **One-time move** on 2026-12-13, before the release, by hand with the same rule: 321 files
+       (1.9 MB) moved, 304 left (82 active, 14 paused, 208 completed within 14 days). Until the
+       daemon carries this delta, `inspect_schedule` cannot read those 321.
+     - **Not changed:** the app's schedule screen and the `schedule/list` RPC (they list what is
+       in the live folder), the CLI, heartbeats' rules, the wire protocol.
+     - **Key files:** `packages/server/src/server/schedule/store.ts`, `service.ts`,
+       `service.test.ts` ("a schedule that completed 14 days ago leaves the list and stays
+       inspectable"), `packages/server/src/server/agent/mcp-shared.ts`, `mcp-shared.test.ts`
+       ("schedule listing"), `agent/tools/paseo-tools.ts`.
+     - **Not shipped yet** (the Mac was in swap pressure from another session's test campaign on
+       2026-12-13, so no desktop build was started); it rides the next release.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

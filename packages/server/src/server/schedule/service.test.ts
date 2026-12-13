@@ -726,6 +726,50 @@ describe("ScheduleService", () => {
     expect(inspected.nextRunAt).toBeNull();
   });
 
+  test("a schedule that completed 14 days ago leaves the list and stays inspectable (delta 167)", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({
+        agentId: null,
+        output: "done",
+      }),
+    });
+    const target = { type: "new-agent" as const, config: { provider: "claude", cwd: tempDir } };
+    const oneShot = await service.create({
+      prompt: "One shot",
+      cadence: { type: "every", everyMs: 60_000 },
+      target,
+      maxRuns: 1,
+    });
+    const recurring = await service.create({
+      prompt: "Keeps running",
+      cadence: { type: "every", everyMs: 30 * 24 * 60 * 60_000 },
+      target,
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    expect((await service.inspect(oneShot.id)).status).toBe("completed");
+
+    now = new Date("2026-01-14T00:00:00.000Z");
+    await service.tick();
+    expect((await service.list()).map((schedule) => schedule.id).sort()).toEqual(
+      [oneShot.id, recurring.id].sort(),
+    );
+
+    now = new Date("2026-01-15T00:02:00.000Z");
+    await service.tick();
+    expect((await service.list()).map((schedule) => schedule.id)).toEqual([recurring.id]);
+    const archived = await service.inspect(oneShot.id);
+    expect(archived.status).toBe("completed");
+    expect(archived.runs).toHaveLength(1);
+  });
+
   test("executes new-agent schedules through AgentManager with real fake clients", async () => {
     const manager = new AgentManager({
       logger: createTestLogger(),

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseDurationString } from "./mcp-shared.js";
+import {
+  formatScheduleListing,
+  parseDurationString,
+  selectSchedulesForListing,
+  toScheduleSummary,
+} from "./mcp-shared.js";
 
 describe("parseDurationString", () => {
   it("accepts a day unit", () => {
@@ -27,5 +32,69 @@ describe("parseDurationString", () => {
         `Invalid duration format: ${input}. Use formats like: 5m, 30s, 1h, 2h30m, 2d, 1d12h`,
       );
     }
+  });
+});
+
+describe("schedule listing (delta 167)", () => {
+  function schedule(
+    id: string,
+    status: "active" | "paused" | "completed",
+    nextRunAt: string | null,
+  ) {
+    return {
+      id,
+      name: `name ${id}`,
+      prompt: "p".repeat(400),
+      cadence: { type: "cron" as const, expression: "0 9 * * *", timezone: "Asia/Seoul" },
+      target: {
+        type: "new-agent" as const,
+        config: { provider: "pi", cwd: "/tmp", model: "pi-claude/claude-opus-5-5" },
+      },
+      status,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      nextRunAt,
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    };
+  }
+  const all = [
+    schedule("done", "completed", null),
+    schedule("later", "active", "2026-02-02T00:00:00.000Z"),
+    schedule("held", "paused", null),
+    schedule("soon", "active", "2026-02-01T00:00:00.000Z"),
+  ];
+
+  it("lists only schedules that can still run, soonest first, with short prompts", () => {
+    const listed = selectSchedulesForListing(all, { status: "open", includePrompt: false });
+    expect(listed.map((item) => item.id)).toEqual(["soon", "later", "held"]);
+    expect(listed[0].prompt).toBe(`${"p".repeat(160)}…`);
+    expect(all[3].prompt).toHaveLength(400);
+  });
+
+  it("returns finished schedules and whole prompts when asked", () => {
+    expect(
+      selectSchedulesForListing(all, { status: "completed", includePrompt: true }).map((item) => [
+        item.id,
+        item.prompt.length,
+      ]),
+    ).toEqual([["done", 400]]);
+    expect(selectSchedulesForListing(all, { status: "all", includePrompt: false })).toHaveLength(4);
+  });
+
+  it("prints one line per schedule", () => {
+    const listed = selectSchedulesForListing(all, { status: "open", includePrompt: false });
+    expect(
+      formatScheduleListing(listed.map((item) => toScheduleSummary(item))).split("\n"),
+    ).toEqual([
+      "3 schedule(s)",
+      "soon | active | 0 9 * * * Asia/Seoul | next 2026-02-01T00:00:00.000Z | pi-claude/claude-opus-5-5 | name soon",
+      "later | active | 0 9 * * * Asia/Seoul | next 2026-02-02T00:00:00.000Z | pi-claude/claude-opus-5-5 | name later",
+      "held | paused | 0 9 * * * Asia/Seoul | next - | pi-claude/claude-opus-5-5 | name held",
+    ]);
+    expect(formatScheduleListing([])).toBe("No schedules.");
   });
 });

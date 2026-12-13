@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "pino";
 import {
@@ -116,6 +116,39 @@ export class ScheduleStore {
 
   private async ensureDir(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+  }
+
+  // Finished schedules move here (Daseo delta 167). `list` reads only regular files of `dir`,
+  // so the once-a-second tick and every listing stop paying for them.
+  private archivedFilePath(id: string): string {
+    return join(this.dir, "archive", `${id}.json`);
+  }
+
+  async archive(id: string): Promise<boolean> {
+    return this.serializeScheduleMutation(id, async () => {
+      await mkdir(join(this.dir, "archive"), { recursive: true });
+      try {
+        await rename(this.filePath(id), this.archivedFilePath(id));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return false;
+        }
+        throw error;
+      }
+    });
+  }
+
+  async getArchived(id: string): Promise<StoredSchedule | null> {
+    try {
+      const content = await readFile(this.archivedFilePath(id), "utf-8");
+      return StoredScheduleSchema.parse(JSON.parse(content));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    }
   }
 
   // The service lists schedules on every tick, so a file that is not a valid schedule is

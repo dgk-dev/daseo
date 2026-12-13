@@ -58,6 +58,8 @@ import {
   resolveRequiredProviderModel,
   sanitizePermissionRequest,
   serializeSnapshotWithMetadata,
+  formatScheduleListing,
+  selectSchedulesForListing,
   toScheduleSummary,
   waitForAgentWithTimeout,
 } from "../mcp-shared.js";
@@ -2881,22 +2883,33 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     "list_schedules",
     {
       title: "List schedules",
-      description: "List all schedules managed by the daemon.",
-      inputSchema: {},
+      description:
+        'List schedules managed by the daemon, soonest next run first: one line each (id, status, cron, next run, model, name) plus the structured list. By default only schedules that can still run (active and paused) and prompts cut to 160 characters; status "completed" or "all" adds finished ones (a schedule that finished more than 14 days ago is archived and only inspect_schedule reads it), includePrompt true returns whole prompts.',
+      inputSchema: {
+        status: z
+          .enum(["open", "completed", "all"])
+          .optional()
+          .describe("open (default): active and paused; completed; all"),
+        includePrompt: z
+          .boolean()
+          .optional()
+          .describe("Return whole prompts instead of the first 160 characters"),
+      },
       outputSchema: {
         schedules: z.array(ScheduleSummarySchema),
       },
     },
-    async () => {
+    async ({ status, includePrompt }) => {
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
 
-      const schedules = (await scheduleService.list())
-        .filter((schedule) => schedule.target.type === "new-agent")
-        .map((schedule) => toScheduleSummary(schedule));
+      const schedules = selectSchedulesForListing(
+        (await scheduleService.list()).filter((schedule) => schedule.target.type === "new-agent"),
+        { status: status ?? "open", includePrompt: includePrompt === true },
+      ).map((schedule) => toScheduleSummary(schedule));
       return {
-        content: [],
+        content: [{ type: "text" as const, text: formatScheduleListing(schedules) }],
         structuredContent: ensureValidJson({ schedules }),
       };
     },
