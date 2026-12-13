@@ -4634,6 +4634,22 @@ adopted separately above), #8735 (fewer full agent scans).
        ("schedule listing"), `agent/tools/paseo-tools.ts`.
      - **Not shipped yet** (the Mac was in swap pressure from another session's test campaign on
        2026-12-13, so no desktop build was started); it rides the next release.
+167. **Cmd/Ctrl+Shift+M walks three models: first row, the other model family's first row, the
+     partner** (delta 168) — the owner's ask on 2026-12-13, after GPT-6.3 Astra became a lead
+     choice next to Fable and Opus: "3개 순환으로 바꿔주고". Delta 122 flipped only the first row and
+     its partner (Fable and Opus), and from Astra the key went back to Fable.
+     - **Ring.** First row (roster order), then the first row of the same provider whose model id
+       has another family prefix (the part before "/": `pi-codex/...` next to `pi-claude/...`),
+       then the delta 122 partner (the provider default, or the second row). Today: Fable 5.2 →
+       GPT-6.3 Astra → Opus 5.5 → Fable 5.2, in every model mode. No model id is written into
+       the app. Without a second family (ids without "/", or one family only) the key is the old
+       two-way flip; from a model outside the ring it goes to the first row. Effort follows the
+       selector as in delta 122.
+     - **Known cost, accepted by the owner:** switching a running session between Claude and GPT
+       re-reads the whole conversation uncached, and Astra's window (272k) is smaller than the
+       Claude models'.
+     - **Key files:** `packages/app/src/composer/agent-controls/{model-toggle.ts,model-toggle.test.ts}`.
+     - **Not shipped yet**; it rides the next release (Mac; the key exists only on a keyboard).
 
 ## Build & ship (Mac mini)
 

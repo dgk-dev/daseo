@@ -43,4 +43,35 @@ describe("resolveModelToggleTarget", () => {
     expect(target([fable52], "fable-5-2")).toBeUndefined();
     expect(target([], "fable-5-2")).toBeUndefined();
   });
+
+  describe("with a second model family (delta 168)", () => {
+    const fable = { provider: "pi", modelId: "pi-claude/fable" };
+    const opus = { provider: "pi", modelId: "pi-claude/opus" };
+    const sonnetRow = { provider: "pi", modelId: "pi-claude/sonnet" };
+    const astra = { provider: "pi", modelId: "pi-codex/astra" };
+    const sol = { provider: "pi", modelId: "pi-codex/sol" };
+    const rows = [fable, opus, sonnetRow, astra, sol];
+
+    it("walks first row, other family's first row, partner", () => {
+      expect(target(rows, "pi-claude/fable")).toBe("pi-codex/astra");
+      expect(target(rows, "pi-codex/astra")).toBe("pi-claude/opus");
+      expect(target(rows, "pi-claude/opus")).toBe("pi-claude/fable");
+    });
+
+    it("keeps the same ring when the partner is the provider default", () => {
+      const withDefault = [fable, { ...opus, isDefault: true }, sonnetRow, astra, sol];
+      expect(target(withDefault, "pi-claude/fable")).toBe("pi-codex/astra");
+      expect(target(withDefault, "pi-codex/astra")).toBe("pi-claude/opus");
+    });
+
+    it("goes to the first row from a model outside the ring", () => {
+      expect(target(rows, "pi-codex/sol")).toBe("pi-claude/fable");
+      expect(target(rows, "pi-claude/sonnet")).toBe("pi-claude/fable");
+    });
+
+    it("ignores another provider's models", () => {
+      const other = [fable, opus, { provider: "codex", modelId: "openai/gpt" }];
+      expect(target(other, "pi-claude/fable")).toBe("pi-claude/opus");
+    });
+  });
 });
