@@ -4632,8 +4632,9 @@ adopted separately above), #8735 (fewer full agent scans).
        `service.test.ts` ("a schedule that completed 14 days ago leaves the list and stays
        inspectable"), `packages/server/src/server/agent/mcp-shared.ts`, `mcp-shared.test.ts`
        ("schedule listing"), `agent/tools/paseo-tools.ts`.
-     - **Not shipped yet** (the Mac was in swap pressure from another session's test campaign on
-       2026-12-13, so no desktop build was started); it rides the next release.
+     - **Shipped** in 0.5.180 (2026-12-14), Mac only from 35fc3165, staged for the idle swap
+       (activation script `~/.paseo/activate-daseo-0.5.180.sh`, predecessor 0.5.179; held a day by
+       swap pressure on 2026-12-13). Daemon-only change, so Android stays at the 0.5.179 APK.
 167. **Cmd/Ctrl+Shift+M walks three models: first row, the other model family's first row, the
      partner** (delta 168) — the owner's ask on 2026-12-13, after GPT-6.3 Astra became a lead
      choice next to Fable and Opus: "3개 순환으로 바꿔주고". Delta 122 flipped only the first row and
@@ -4649,7 +4650,8 @@ adopted separately above), #8735 (fewer full agent scans).
        re-reads the whole conversation uncached, and Astra's window (272k) is smaller than the
        Claude models'.
      - **Key files:** `packages/app/src/composer/agent-controls/{model-toggle.ts,model-toggle.test.ts}`.
-     - **Not shipped yet**; it rides the next release (Mac; the key exists only on a keyboard).
+     - **Shipped** in 0.5.180 (2026-12-14), Mac only with delta 167 (same activation script). App
+       renderer only and the key exists only on a keyboard, so no APK.
 
 ## Build & ship (Mac mini)
 
