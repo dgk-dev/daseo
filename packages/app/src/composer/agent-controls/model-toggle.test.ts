@@ -64,6 +64,14 @@ describe("resolveModelToggleTarget", () => {
       expect(target(withDefault, "pi-codex/astra")).toBe("pi-claude/opus");
     });
 
+    it("keeps the same ring when the provider default is the other family's first row", () => {
+      const astraDefault = [fable, opus, sonnetRow, { ...astra, isDefault: true }, sol];
+      expect(target(astraDefault, "pi-claude/fable")).toBe("pi-codex/astra");
+      expect(target(astraDefault, "pi-codex/astra")).toBe("pi-claude/opus");
+      expect(target(astraDefault, "pi-claude/opus")).toBe("pi-claude/fable");
+      expect(target(astraDefault, "pi-codex/sol")).toBe("pi-claude/fable");
+    });
+
     it("goes to the first row from a model outside the ring", () => {
       expect(target(rows, "pi-codex/sol")).toBe("pi-claude/fable");
       expect(target(rows, "pi-claude/sonnet")).toBe("pi-claude/fable");

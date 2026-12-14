@@ -9,8 +9,10 @@ type ModelToggleRow = Pick<ProviderSelectionModelRow, "provider" | "modelId" | "
  * 1. the first row (roster order),
  * 2. the first row of the same provider from another model family (the part of the model id
  *    before "/", e.g. `pi-codex` next to `pi-claude`), when there is one (delta 168),
- * 3. the partner: the provider's default model (`isDefault`), or the second row when the default
- *    is the first row or none is marked.
+ * 3. the partner: the provider's default model (`isDefault`) when it belongs to the first row's
+ *    family, else the next row of that family (the second row when ids carry no family). A
+ *    default in the other family is already step 2, so it never pushes the partner out of the
+ *    ring (2026-12-14: with GPT-6.3 Astra as the default the ring had become Fable, Sol, Astra).
  * From a model outside the ring the key goes to the first row. Null when there is nothing to
  * toggle to.
  */
@@ -27,21 +29,31 @@ export function resolveModelToggleTarget<Row extends ModelToggleRow>(input: {
   const [first] = input.rows;
   if (!first) return null;
   const same = (a: Row, b: Row) => a.provider === b.provider && a.modelId === b.modelId;
-  const providerDefault = input.rows.find(
-    (row) => row.provider === first.provider && row.isDefault === true && !same(row, first),
-  );
-  const partner = providerDefault ?? input.rows[1];
-  if (!partner) return null;
+  const sameProvider = (row: Row) => row.provider === first.provider;
   const firstFamily = modelFamily(first.modelId);
   const otherFamily =
     firstFamily === null
       ? undefined
       : input.rows.find((row) => {
-          if (row.provider !== first.provider || same(row, partner)) return false;
+          if (!sameProvider(row)) return false;
           const family = modelFamily(row.modelId);
           return family !== null && family !== firstFamily;
         });
-  const ring = otherFamily ? [first, otherFamily, partner] : [first, partner];
+  const inFirstFamily = (row: Row) =>
+    firstFamily === null || modelFamily(row.modelId) === firstFamily;
+  const providerDefault = input.rows.find(
+    (row) => sameProvider(row) && row.isDefault === true && !same(row, first) && inFirstFamily(row),
+  );
+  const nextRow =
+    firstFamily === null
+      ? input.rows[1]
+      : (input.rows.find((row) => sameProvider(row) && !same(row, first) && inFirstFamily(row)) ??
+        (input.rows[1] && otherFamily && same(input.rows[1], otherFamily)
+          ? undefined
+          : input.rows[1]));
+  const partner = providerDefault ?? nextRow;
+  const ring = [first, otherFamily, partner].filter((row): row is Row => row !== undefined);
+  if (ring.length < 2) return null;
   const index = ring.findIndex(
     (row) => row.provider === input.currentProvider && row.modelId === input.currentModelId,
   );
