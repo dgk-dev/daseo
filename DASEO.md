@@ -4687,7 +4687,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        next GPT row: Fable → Sol → Astra, without Opus. The partner is now the provider default
        only when it is in the first row's family, else the next row of that family, and the
        other-family slot no longer skips the default. Fable 5.2 → GPT-6.3 Astra → Opus 5.5
-       whichever of the three is the default. Not yet shipped (next release).
+       whichever of the three is the default. Shipped in 0.5.181 (2026-12-14), Mac and Fold from
+       aaaa0acf8 (activation script `~/.paseo/activate-daseo-0.5.181.sh`, predecessor 0.5.180).
      - **Known cost, accepted by the owner:** switching a running session between Claude and GPT
        re-reads the whole conversation uncached, and Astra's window (272k) is smaller than the
        Claude models'.
