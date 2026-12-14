@@ -4681,6 +4681,13 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        the app. Without a second family (ids without "/", or one family only) the key is the old
        two-way flip; from a model outside the ring it goes to the first row. Effort follows the
        selector as in delta 122.
+     - **Fix 2026-12-14 (owner: "sol도 들어갔던데 없애주고 … opus 5.5 high는 또 없앴지").** When the
+       new-session default became GPT-6.3 Astra, the provider default was itself the other
+       family's first row, so the partner slot took Astra and the other-family slot fell to the
+       next GPT row: Fable → Sol → Astra, without Opus. The partner is now the provider default
+       only when it is in the first row's family, else the next row of that family, and the
+       other-family slot no longer skips the default. Fable 5.2 → GPT-6.3 Astra → Opus 5.5
+       whichever of the three is the default. Not yet shipped (next release).
      - **Known cost, accepted by the owner:** switching a running session between Claude and GPT
        re-reads the whole conversation uncached, and Astra's window (272k) is smaller than the
        Claude models'.
