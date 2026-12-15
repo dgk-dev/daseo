@@ -184,11 +184,36 @@ describe("hideEmptyProjects (delta 169)", () => {
     expect((await projects.get("prj_cafe24"))?.archivedAt).toBeNull();
   });
 
-  test("a pinned workspace keeps the project visible", async () => {
-    await openWorkspace("wks_pinned", { archivedAt: T0, pinnedAt: T0 });
+  test("an archived workspace with a past pin neither blocks hiding nor restores", async () => {
+    await openWorkspace("wks_old_pin", { archivedAt: T0, pinnedAt: T0 });
+
+    expect(await reconcile(policy([CAFE24]))).toEqual({ hidden: [CAFE24], restored: [] });
+    expect(await reconcile(policy([CAFE24]))).toEqual({ hidden: [], restored: [] });
+    // History and the old pin are kept as they were.
+    expect(await workspaces.get("wks_old_pin")).toMatchObject({
+      projectId: "prj_cafe24",
+      archivedAt: T0,
+      pinnedAt: T0,
+    });
+  });
+
+  test("an active pinned workspace keeps the project visible", async () => {
+    await openWorkspace("wks_pinned_live", { pinnedAt: T0 });
 
     expect(await reconcile(policy([CAFE24]))).toEqual({ hidden: [], restored: [] });
     expect((await projects.get("prj_cafe24"))?.archivedAt).toBeNull();
+  });
+
+  test("mixed: old pins hide, then an active workspace restores and unlisting keeps it", async () => {
+    await openWorkspace("wks_old_pin_a", { archivedAt: T0, pinnedAt: T0 });
+    await openWorkspace("wks_old_pin_b", { archivedAt: T0, pinnedAt: T0 });
+    expect(await reconcile(policy([CAFE24, MANUAL]))).toEqual({ hidden: [CAFE24], restored: [] });
+
+    await openWorkspace("wks_new_live");
+    expect(await reconcile(policy([CAFE24, MANUAL]))).toEqual({ hidden: [], restored: [CAFE24] });
+    expect((await projects.get("prj_cafe24"))?.archivedAt).toBeNull();
+    expect((await projects.get("prj_manual"))?.archivedAt).toBeNull();
+    expect(await reconcile({ status: "absent" })).toEqual({ hidden: [], restored: [] });
   });
 
   test("a crash between the intent and the archive leaves nothing to undo", async () => {

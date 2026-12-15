@@ -49,12 +49,13 @@ export interface HiddenProjectsReconcileResult {
   restored: string[];
 }
 
-/** Active work keeps a project visible: an active workspace, or any pinned one. */
+/**
+ * Only an active workspace (pinned or not) keeps a project visible. An archived workspace keeps
+ * its old `pinnedAt` as history (hdex-cafe24 had two such from 2026-09 and 2026-11); it neither
+ * blocks hiding nor triggers a restore.
+ */
 function hasOpenWork(workspaces: PersistedWorkspaceRecord[], projectId: string): boolean {
-  return workspaces.some(
-    (workspace) =>
-      workspace.projectId === projectId && (!workspace.archivedAt || workspace.pinnedAt != null),
-  );
+  return workspaces.some((workspace) => workspace.projectId === projectId && !workspace.archivedAt);
 }
 
 /**

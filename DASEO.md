@@ -4746,7 +4746,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        WebSocket server is up.
      - **Hiding empty projects.** `hideEmptyProjects` soft-archives a listed project (project
        registry `archive`, which the sidebar already treats as removed) only while it has no
-       active or pinned workspace, at start and every ten minutes. Archived workspaces and
+       active workspace (pinned or not), at start and every ten minutes. An archived
+       workspace's old `pinnedAt` is history and counts for nothing. Archived workspaces and
        history stay; restoring one brings the project back.
      - **Never hidden.** `home`, `company`, `company/hym-feedback`, and any folder containing
        them are refused in the list.
@@ -4754,8 +4755,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        entry is written before the archive, so a crash leaves nothing to undo. Unlisting a
        folder or removing the policy unarchives exactly those.
      - **Races.** Workspaces are read again right after each archive; a project that gained
-       work meanwhile is restored at once, and every pass restores a hidden project with active
-       or pinned work, listed or not (also under an invalid file). `project.remove` stays the
+       work meanwhile is restored at once, and every pass restores a hidden project with an active
+       workspace, listed or not (also under an invalid file). `project.remove` stays the
        hard delete it was.
      - **Not changed.** The wire protocol, the app, cadence and retry rules.
      - **Key files.** `packages/server/src/server/automation-policy.ts`,
