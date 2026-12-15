@@ -1053,6 +1053,15 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  /** Delta 169: one push to the owner's devices, e.g. a scheduled run that failed out of sight. */
+  public async sendUserNotice(notice: { title: string; body: string }): Promise<void> {
+    await this.pushNotificationSender.send({
+      title: notice.title,
+      body: notice.body,
+      data: { serverId: this.serverId },
+    });
+  }
+
   public publishProjectUpdate(update: ProjectUpdate): void {
     for (const session of this.listTrustedSessions()) {
       void session

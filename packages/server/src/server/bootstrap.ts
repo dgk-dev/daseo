@@ -3,7 +3,7 @@ import { createServer as createHTTPServer, type IncomingMessage, type ServerResp
 import { constants, existsSync, unlinkSync } from "fs";
 import { open } from "fs/promises";
 import { randomUUID } from "node:crypto";
-import { hostname as getHostname } from "node:os";
+import { homedir, hostname as getHostname } from "node:os";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Logger } from "pino";
@@ -160,7 +160,9 @@ import {
   type WorkspaceArchiveContext,
 } from "./workspace-registry.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
-import { ScheduleService } from "./schedule/service.js";
+import { ScheduleService, type ScheduleUserNotice } from "./schedule/service.js";
+import { readAutomationPolicy } from "./automation-policy.js";
+import { startHiddenProjectReconciler } from "./automation-hidden-projects.js";
 import {
   DEFAULT_IDLE_UNLOAD_MINUTES,
   DEFAULT_PRESSURE_IDLE_UNLOAD_MINUTES,
@@ -1436,6 +1438,16 @@ export async function createPaseoDaemon(
       },
     );
   };
+  // Delta 169: schedule notices raised before the WebSocket server exists (restart recovery)
+  // wait here and go out once it is listening.
+  const pendingScheduleNotices: ScheduleUserNotice[] = [];
+  const notifyScheduleUser = async (notice: ScheduleUserNotice): Promise<void> => {
+    if (!wsServer) {
+      pendingScheduleNotices.push(notice);
+      return;
+    }
+    await wsServer.sendUserNotice(notice);
+  };
   const scheduleService = new ScheduleService({
     paseoHome: config.paseoHome,
     logger,
@@ -1445,8 +1457,16 @@ export async function createPaseoDaemon(
     createDirectoryWorkspace: createScheduleLocalWorkspaceExternal,
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
+    notifyUser: notifyScheduleUser,
   });
   await scheduleService.start();
+  const stopHiddenProjectReconciler = startHiddenProjectReconciler({
+    paseoHome: config.paseoHome,
+    readPolicy: () => readAutomationPolicy({ paseoHome: config.paseoHome, homeDir: homedir() }),
+    projectRegistry,
+    workspaceRegistry,
+    logger: logger.child({ module: "automation-hidden-projects" }),
+  });
   const idleAgentUnloader = new IdleAgentUnloader({
     agentManager,
     getIdleUnloadMinutes: () => config.idleUnloadMinutes ?? DEFAULT_IDLE_UNLOAD_MINUTES,
@@ -1866,6 +1886,11 @@ export async function createPaseoDaemon(
               historySearch,
               composerDraftStore,
             );
+            for (const notice of pendingScheduleNotices.splice(0)) {
+              void wsServer.sendUserNotice(notice).catch((error) => {
+                logger.warn({ err: error }, "Failed to send pending schedule notice");
+              });
+            }
             relayRuntime = createRelayRuntime({
               config: {
                 enabled: relayEnabled,
@@ -1968,6 +1993,7 @@ export async function createPaseoDaemon(
     speechService.stop();
     await historySearch?.stop().catch(() => undefined);
     await timelineCompaction.stop().catch(() => undefined);
+    stopHiddenProjectReconciler();
     await scheduleService.stop().catch(() => undefined);
     await relayRuntime?.stop().catch(() => undefined);
     if (wsServer) {

@@ -4695,6 +4695,73 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Key files:** `packages/app/src/composer/agent-controls/{model-toggle.ts,model-toggle.test.ts}`.
      - **Shipped** in 0.5.180 (2026-12-14) with delta 167 (same activation script); the Fold
        followed in the 0.5.180 backfill.
+168. **Scheduled runs land in the home or company project; enrolled read-only checks finish
+     without a model** (delta 169) — the owner's ask on 2026-12-15: "hdex-cafe24같은 경로에 계속
+     안생기도록 프로젝트들도 없애주고", with no Automations folder.
+     - **Why.** Every new-agent run made a workspace in its own cwd, so each cwd became a sidebar
+       project (hdex-cafe24, folnua-cafe24, hym/apps/office and more).
+     - **Policy file.** One optional local file, `~/.paseo/automation-policy.json`, drives all of
+       this. It is read on every fire, so an edit applies to the next run without a restart.
+       Without it, or when its `home` is not this user's home, nothing changes.
+     - **File keys.** `version` (1), `home`, `company`, `companyRoots` (folders),
+       `landingByScheduleId` (schedule id to `hym` or `ddgk`), `hideEmptyProjects` (folders),
+       `quietChecks` (schedule id to the lowercase sha256 of the stored prompt). Unknown keys,
+       relative paths or bad hashes make the file invalid.
+     - **Invalid file.** Runs behave as if it were absent, and the owner's phone gets one push per
+       distinct error; the push names no path, the daemon log names the problem.
+     - **Landing order.** Local-isolation runs only, decided at run time before any workspace
+       exists: the `landingByScheduleId` entry; else an exact first prompt line
+       `Daseo landing: hym` or `Daseo landing: ddgk`; else `company` when the cwd is inside
+       `company` or a `companyRoots` folder (whole path segments); else `home`.
+     - **Landing line check.** Any other first line starting `Daseo landing:` is refused on
+       create, createOrReplace and update.
+     - **Agent folder.** The agent keeps the schedule's own cwd inside the landing workspace, so
+       relative commands and repo rules work as before. The stored cwd, cadence and status are
+       never rewritten. A missing landing folder fails the run instead of falling back to the cwd.
+     - **Untouched.** Worktree schedules, heartbeats, manual opens and the Slack inbox poller.
+     - **Quiet checks.** Only a schedule listed in `quietChecks` whose stored prompt still has
+       that sha256 runs the fixed `/opt/homebrew/bin/node` with
+       `~/ws/pi-local/scripts/quiet-checks/check.mjs`, the id and the hash as arguments: no
+       shell, 45 s, stdout capped at 4096 bytes, after the run is recorded and before any
+       workspace or provider.
+     - **Normal.** Only the exact JSON contract with `outcome` `normal` ends the run there:
+       succeeded, no agent, no workspace, no push, and the summary in the run history
+       (`inspect_schedule`, schedule logs) as `[Quiet check: normal] ...`.
+     - **Everything else.** `action`, a changed prompt, a timeout, a bad exit or bad JSON launch
+       the full task once. The reason (`[Quiet check: action] ...` or
+       `[Quiet check failed: ...; ran the full task instead]`) is written on the run before the
+       launch and stays at the head of its output or error.
+     - **Stays visible.** A session launched after a quiet check is never archived by
+       `archiveOnFinish` or by the held-model retirement (delta 141), and restart recovery does
+       not archive an enrolled schedule's interrupted session.
+     - **Run guidance.** With the policy on, the agent's first turn is the stored prompt plus a
+       short `[Daseo scheduled run]` block: schedule and slot, the previous run (status, time,
+       session), and how to open the report (why it needs the owner, what changed, the cost of
+       doing nothing). The check's summary is not copied in; the block points to the run history
+       and calls it data.
+     - **Nothing fails out of sight.** With the policy on, a new-agent run that fails with no
+       session (launch failure; a missing cwd, which also completes the schedule) and runs that a
+       restart interrupted or skipped are told once by push. The body carries only schedule ids
+       and a reason category, never errors, names or prompts. Restart notices wait until the
+       WebSocket server is up.
+     - **Hiding empty projects.** `hideEmptyProjects` soft-archives a listed project (project
+       registry `archive`, which the sidebar already treats as removed) only while it has no
+       active or pinned workspace, at start and every ten minutes. Archived workspaces and
+       history stay; restoring one brings the project back.
+     - **Never hidden.** `home`, `company`, `company/hym-feedback`, and any folder containing
+       them are refused in the list.
+     - **Ledger.** `~/.paseo/automation-hidden-projects.json` records what the policy hid. The
+       entry is written before the archive, so a crash leaves nothing to undo. Unlisting a
+       folder or removing the policy unarchives exactly those.
+     - **Races.** Workspaces are read again right after each archive; a project that gained
+       work meanwhile is restored at once, and every pass restores a hidden project with active
+       or pinned work, listed or not (also under an invalid file). `project.remove` stays the
+       hard delete it was.
+     - **Not changed.** The wire protocol, the app, cadence and retry rules.
+     - **Key files.** `packages/server/src/server/automation-policy.ts`,
+       `automation-hidden-projects.ts`, `schedule/service.ts`, `bootstrap.ts`,
+       `websocket-server.ts` (`sendUserNotice`), and the tests `automation-policy.test.ts`,
+       `automation-hidden-projects.test.ts`, `schedule/service.automation-policy.test.ts`.
 
 ## Build & ship (Mac mini)
 
