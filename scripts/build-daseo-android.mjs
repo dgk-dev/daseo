@@ -23,8 +23,8 @@ const WORKFLOW = "daseo-android-apk-poc.yml";
 // snapshots on 2026-11-14..16 caught it five times. Below this much free memory, or at macOS
 // pressure warn (2) or critical (4), the same build runs on the fork's GitHub runner instead
 // (13-17 minutes, free). Same signal as the HYM push gate: kern.memorystatus_level is free %.
-const FREE_PERCENT_FLOOR = 45;
-const PRESSURE_LEVEL_LIMIT = 2;
+export const FREE_PERCENT_FLOOR = 45;
+export const PRESSURE_LEVEL_LIMIT = 2;
 
 /**
  * Where this APK build runs. `--local` / `--github` force a route; a non-macOS host (the GitHub
@@ -47,7 +47,7 @@ export function chooseAndroidBuildRoute({ platform, args, memory }) {
   return { route: "mac", reason: "Mac memory has room" };
 }
 
-function readMacMemory() {
+export function readMacMemory() {
   try {
     const [free, level] = execFileSync(
       "sysctl",

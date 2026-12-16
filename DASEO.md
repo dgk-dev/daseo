@@ -4774,7 +4774,13 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the
-  canonical mark and manifest. Mac: build with `npm run build:desktop -- --publish never --mac --arm64 --dir`, then run
+  canonical mark and manifest. Mac: build with `node scripts/build-daseo-mac.mjs`, never bare
+  `npm run build:desktop` (David-Daniel 2026-12-16: the Daseo build runs last). It waits, checking every
+  minute, until macOS pressure is below 2 and free memory is at least 45% twice in a row (the
+  Android route's thresholds; up to 6 hours, `--max-wait-min=N`, `--no-wait` skips), then runs
+  `brand:check` and `npm run build:desktop -- --publish never --mac --arm64 --dir` under
+  `taskpolicy -b` and `nice 20`. The 0.5.184 build ran unthrottled into a busy Mac and took swap
+  from 2.5 to 13.8 GB. Then run
   `node packages/desktop/scripts/daseo-app-package.mjs packages/desktop/release/mac-arm64/Paseo.app <product-version> <mac-build-version> $(git rev-parse HEAD)`
   followed by
   `node packages/desktop/scripts/daseo-code-sign.mjs packages/desktop/release/mac-arm64/Paseo.app`.
