@@ -4771,6 +4771,40 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `websocket-server.ts` (`sendUserNotice`), and the tests `automation-policy.test.ts`,
        `automation-hidden-projects.test.ts`, `schedule/service.automation-policy.test.ts`.
 
+169. **The browser host survives a closed window; a missing host says since when** (delta 170) —
+     the owner's ask on 2026-12-16 after agents' `browser_*` tools answered `browser_no_host`
+     from 18:12 to 20:48 KST: "궁극적으로 해결해줘".
+     - **Cause.** A click on the app window's close button at 18:12:14 (unified log:
+       `trackMouse send action on mouseUp`, then `ElectronNSWindow … windowShouldClose`; the
+       daemon logged the desktop client's close code 1001, page going away). On macOS the app kept
+       running without a window, and that window's renderer is both the daemon client and the
+       browser automation host. Nothing reconnected because nothing was left to reconnect; a dock
+       click at 20:45 created a new window (`webContentsId` 45) and the host came back. Not a
+       frozen or throttled renderer and not display sleep.
+     - **Last window hides.** On macOS closing the last main window hides it instead
+       (`window/host-keep-alive.ts`); a full-screen window leaves full screen first. A dock click
+       (`activate` with no visible window) shows that window as it was. `before-quit` and
+       `before-quit-for-update` mark the app quitting, after which windows close for real. Other
+       windows still close normally while one main window remains. Windows and Linux are
+       unchanged: their last window quits the app.
+     - **Renderer crash.** A main window's `render-process-gone` reloads it after 1 s, at most three
+       times in ten minutes, so a crashed renderer reconnects by itself.
+     - **Daemon side.** `browser_no_host` says whether a desktop app was the host before and how
+       long ago it disconnected (with the ISO time), or how long the daemon has run without one.
+       The broker logs one warning per absence when a host that was connected stays gone over
+       60 s while agents exist; a daemon no desktop app ever joined stays quiet.
+     - **Measured on the dev stack (2026-12-16).** Clicking the dev window's close button (System Events)
+       hid it (`document.visibilityState` `hidden`) and `browser_new_tab` kept working. After 10 min
+       hidden, `kill -9` of the dev daemon worker: the supervisor's new worker listened at
+       21:11:12.109, the hidden window's renderer reconnected at 21:11:12.229, and a new tab
+       opened at 21:11:14.166 KST (4 s after the kill). No main-process reconnect nudge was
+       needed: the renderer's own backoff ran while hidden.
+     - **Not changed.** The wire protocol, the renderer's reconnect backoff, background
+       throttling.
+     - **Key files.** `packages/desktop/src/window/host-keep-alive.ts` (and its test),
+       `packages/desktop/src/main.ts`, `packages/server/src/server/browser-tools/broker.ts` (and
+       its test), `packages/server/src/server/bootstrap.ts`.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

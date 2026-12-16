@@ -60,6 +60,26 @@ interface StrandedBrowserTab {
   strandedAt: number;
 }
 
+/**
+ * Daseo delta 170: whether a browser host has ever registered and, when none is registered now,
+ * since when. `browser_no_host` reports it, and the absence watch warns from it.
+ */
+type BrowserHostPresence =
+  | { status: "never_connected"; since: number }
+  | { status: "connected" }
+  | { status: "gone"; since: number; hostKind: string };
+
+export interface BrowserHostAbsenceWatch {
+  logger: { warn(payload: Record<string, unknown>, message: string): void };
+  /** True while the daemon has agents, which are the ones a missing host fails. */
+  hasAgents: () => boolean;
+  thresholdMs?: number;
+  checkIntervalMs?: number;
+}
+
+const DEFAULT_HOST_ABSENCE_WARNING_MS = 60_000;
+const DEFAULT_HOST_ABSENCE_CHECK_INTERVAL_MS = 15_000;
+
 const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
 // Daseo delta 161: a desktop app that reconnects (sleep, update, reload) does so within minutes;
 // after this its tabs are treated as unknown, and their entries stop accumulating.
@@ -119,6 +139,9 @@ export class BrowserToolsBroker {
   private registrationSequence = 0;
   private readonly securityPromptProbe: SecurityPromptProbe | null;
   private stallListener: BrowserHostStallListener | null = null;
+  private hostPresence: BrowserHostPresence;
+  private absenceWatch: BrowserHostAbsenceWatch | null = null;
+  private absenceTimer: ReturnType<typeof setInterval> | null = null;
 
   public constructor(options: BrowserToolsBrokerOptions) {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_BROWSER_TOOLS_TIMEOUT_MS;
@@ -126,6 +149,60 @@ export class BrowserToolsBroker {
     this.securityPromptProbe = options.securityPromptProbe ?? null;
     this.strandedTabTtlMs = options.strandedTabTtlMs ?? DEFAULT_STRANDED_TAB_TTL_MS;
     this.now = options.now ?? Date.now;
+    this.hostPresence = { status: "never_connected", since: this.now() };
+  }
+
+  /**
+   * Delta 170: logs one warning per absence when the browser host that was connected has been
+   * gone longer than the threshold while agents exist. A daemon no desktop app ever joined (a
+   * headless install) stays quiet.
+   */
+  public watchHostAbsence(watch: BrowserHostAbsenceWatch): void {
+    this.absenceWatch = watch;
+    this.armAbsenceWatch();
+  }
+
+  public stopHostAbsenceWatch(): void {
+    this.absenceWatch = null;
+    this.disarmAbsenceWatch();
+  }
+
+  private armAbsenceWatch(): void {
+    this.disarmAbsenceWatch();
+    const watch = this.absenceWatch;
+    if (!watch || this.hostPresence.status !== "gone") {
+      return;
+    }
+    const absence = this.hostPresence;
+    const thresholdMs = watch.thresholdMs ?? DEFAULT_HOST_ABSENCE_WARNING_MS;
+    const timer = setInterval(() => {
+      if (this.hostPresence !== absence) {
+        this.disarmAbsenceWatch();
+        return;
+      }
+      const goneMs = this.now() - absence.since;
+      if (goneMs < thresholdMs || !watch.hasAgents()) {
+        return;
+      }
+      this.disarmAbsenceWatch();
+      watch.logger.warn(
+        {
+          hostKind: absence.hostKind,
+          goneSince: new Date(absence.since).toISOString(),
+          goneMs,
+        },
+        "Browser automation host has been disconnected for over a minute while agents exist; browser tools fail with browser_no_host until the Daseo desktop app reconnects",
+      );
+    }, watch.checkIntervalMs ?? DEFAULT_HOST_ABSENCE_CHECK_INTERVAL_MS);
+    timer.unref?.();
+    this.absenceTimer = timer;
+  }
+
+  private disarmAbsenceWatch(): void {
+    if (this.absenceTimer) {
+      clearInterval(this.absenceTimer);
+      this.absenceTimer = null;
+    }
   }
 
   /** Delta 161: tabs whose host affinity is remembered, connected and stranded. */
@@ -162,6 +239,8 @@ export class BrowserToolsBroker {
       registeredAt,
       supportedCommands: new Set(client.supportedCommands),
     });
+    this.hostPresence = { status: "connected" };
+    this.disarmAbsenceWatch();
     return () => this.unregisterClient(client.id, registeredAt);
   }
 
@@ -172,6 +251,14 @@ export class BrowserToolsBroker {
     }
     this.clients.delete(clientId);
     this.pruneStrandedTabs();
+    if (this.clients.size === 0) {
+      this.hostPresence = {
+        status: "gone",
+        since: this.now(),
+        hostKind: current.client.hostKind,
+      };
+      this.armAbsenceWatch();
+    }
 
     const strandedAt = this.now();
     for (const [browserId, ownerClientId] of this.browserHostByBrowserId) {
@@ -596,7 +683,7 @@ export class BrowserToolsBroker {
     return browserToolsFailure({
       requestId,
       code: "browser_no_host",
-      message: "No browser automation host is connected.",
+      message: describeMissingBrowserHost(this.hostPresence, this.now()),
       retryable: true,
     });
   }
@@ -784,6 +871,36 @@ function getBrowserIdForCommand(command: BrowserAutomationCommand): string | nul
   }
   // passkeys list/delete need no tab; status names one.
   return command.args.browserId ?? null;
+}
+
+function formatElapsed(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+/** Delta 170: tells the agent whether a desktop app was the host before, and since when not. */
+function describeMissingBrowserHost(presence: BrowserHostPresence, now: number): string {
+  if (presence.status === "gone") {
+    const hostKind = presence.hostKind.trim() || "browser host";
+    return (
+      `No browser automation host is connected. The ${hostKind} that hosted the browser ` +
+      `disconnected ${formatElapsed(now - presence.since)} ago ` +
+      `(${new Date(presence.since).toISOString()}) and has not reconnected; it reconnects by ` +
+      `itself while it runs, so a longer gap means the Daseo app is not running on the Mac.`
+    );
+  }
+  if (presence.status === "never_connected") {
+    return (
+      `No browser automation host is connected. No Daseo desktop app has connected since the ` +
+      `daemon started ${formatElapsed(now - presence.since)} ago; browser tools need the Daseo ` +
+      `app running on the Mac.`
+    );
+  }
+  return "No browser automation host is connected.";
 }
 
 function describeBrowserHost(host: RegisteredBrowserHost): string {

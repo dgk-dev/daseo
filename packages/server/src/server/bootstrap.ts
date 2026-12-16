@@ -1010,6 +1010,11 @@ export async function createPaseoDaemon(
     agentManager,
     agentStorage,
   );
+  // Daseo delta 170: one warning when the desktop app's browser host stays gone with agents up.
+  browserToolsBroker.watchHostAbsence({
+    logger: logger.child({ module: "browser-tools" }),
+    hasAgents: () => agentManager.listAgents().length > 0,
+  });
   await agentStorage.initialize();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   // Local fork (DASEO.md delta 44): journal what a restart would silently drop.
@@ -1967,6 +1972,7 @@ export async function createPaseoDaemon(
 
   const stop = async () => {
     stopUploadSweeper();
+    browserToolsBroker.stopHostAbsenceWatch();
     await pluginRuntime.stopAllPlugins();
     await hubRelationships.stop();
     workspaceReconciliation.dispose();

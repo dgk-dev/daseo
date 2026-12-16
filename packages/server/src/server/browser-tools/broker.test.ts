@@ -89,9 +89,141 @@ describe("BrowserToolsBroker", () => {
       ok: false,
       error: {
         code: "browser_no_host",
-        message: "No browser automation host is connected.",
+        message:
+          "No browser automation host is connected. No Daseo desktop app has connected since the daemon started under a minute ago; browser tools need the Daseo app running on the Mac.",
         retryable: true,
       },
+    });
+  });
+
+  describe("host absence (delta 170)", () => {
+    const DAEMON_START = Date.parse("2026-12-16T09:00:00.000Z");
+
+    function createClockedBroker(): { broker: BrowserToolsBroker; clock: { now: number } } {
+      const clock = { now: DAEMON_START };
+      const broker = new BrowserToolsBroker({
+        defaultTimeoutMs: 100,
+        createRequestId: () => "req-1",
+        now: () => clock.now,
+      });
+      return { broker, clock };
+    }
+
+    function createWarnLogger(): {
+      logger: { warn(payload: Record<string, unknown>, message: string): void };
+      warnings: Array<{ payload: Record<string, unknown>; message: string }>;
+    } {
+      const warnings: Array<{ payload: Record<string, unknown>; message: string }> = [];
+      return {
+        logger: { warn: (payload, message) => warnings.push({ payload, message }) },
+        warnings,
+      };
+    }
+
+    test("a daemon no desktop app ever joined says how long it has run without one", async () => {
+      const { broker, clock } = createClockedBroker();
+      clock.now = DAEMON_START + 3 * 60 * 60_000 + 10 * 60_000;
+
+      const result = await broker.execute({ command: { command: "new_tab", args: {} } });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "browser_no_host",
+          message:
+            "No browser automation host is connected. No Daseo desktop app has connected since the daemon started 3 h 10 min ago; browser tools need the Daseo app running on the Mac.",
+          retryable: true,
+        },
+      });
+    });
+
+    test("after the desktop app disconnects, the failure names it and how long it has been gone", async () => {
+      const { broker, clock } = createClockedBroker();
+      const unregister = broker.registerClient(new FakeBrowserHostClient("host-1"));
+      clock.now = DAEMON_START + 60_000;
+      unregister();
+      clock.now = DAEMON_START + 60_000 + 2 * 60 * 60_000 + 36 * 60_000;
+
+      const result = await broker.execute({ command: { command: "new_tab", args: {} } });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "browser_no_host",
+          message:
+            "No browser automation host is connected. The desktop app that hosted the browser disconnected 2 h 36 min ago (2026-12-16T09:01:00.000Z) and has not reconnected; it reconnects by itself while it runs, so a longer gap means the Daseo app is not running on the Mac.",
+        },
+      });
+    });
+
+    test("warns once when the host stays gone past the threshold while agents exist", () => {
+      vi.useFakeTimers();
+      const { broker, clock } = createClockedBroker();
+      const { logger, warnings } = createWarnLogger();
+      broker.watchHostAbsence({ logger, hasAgents: () => true, checkIntervalMs: 1_000 });
+      const unregister = broker.registerClient(new FakeBrowserHostClient("host-1"));
+      unregister();
+
+      clock.now += 59_000;
+      vi.advanceTimersByTime(59_000);
+      expect(warnings).toEqual([]);
+
+      clock.now += 2_000;
+      vi.advanceTimersByTime(2_000);
+      clock.now += 120_000;
+      vi.advanceTimersByTime(120_000);
+
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.payload).toMatchObject({
+        hostKind: "desktop app",
+        goneSince: "2026-12-16T09:00:00.000Z",
+      });
+    });
+
+    test("does not warn while no agents exist, and warns once agents appear", () => {
+      vi.useFakeTimers();
+      const { broker, clock } = createClockedBroker();
+      const { logger, warnings } = createWarnLogger();
+      let agents = false;
+      broker.watchHostAbsence({ logger, hasAgents: () => agents, checkIntervalMs: 1_000 });
+      broker.registerClient(new FakeBrowserHostClient("host-1"))();
+
+      clock.now += 5 * 60_000;
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(warnings).toEqual([]);
+
+      agents = true;
+      clock.now += 1_000;
+      vi.advanceTimersByTime(1_000);
+      expect(warnings).toHaveLength(1);
+    });
+
+    test("a host that reconnects within the threshold is never warned about", () => {
+      vi.useFakeTimers();
+      const { broker, clock } = createClockedBroker();
+      const { logger, warnings } = createWarnLogger();
+      broker.watchHostAbsence({ logger, hasAgents: () => true, checkIntervalMs: 1_000 });
+      broker.registerClient(new FakeBrowserHostClient("host-1"))();
+
+      clock.now += 20_000;
+      vi.advanceTimersByTime(20_000);
+      broker.registerClient(new FakeBrowserHostClient("host-1"));
+      clock.now += 10 * 60_000;
+      vi.advanceTimersByTime(10 * 60_000);
+
+      expect(warnings).toEqual([]);
+    });
+
+    test("a daemon no desktop app ever joined stays quiet", () => {
+      vi.useFakeTimers();
+      const { broker, clock } = createClockedBroker();
+      const { logger, warnings } = createWarnLogger();
+      broker.watchHostAbsence({ logger, hasAgents: () => true, checkIntervalMs: 1_000 });
+
+      clock.now += 10 * 60_000;
+      vi.advanceTimersByTime(10 * 60_000);
+
+      expect(warnings).toEqual([]);
     });
   });
 

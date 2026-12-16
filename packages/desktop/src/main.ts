@@ -49,6 +49,11 @@ import {
   setupDragDropPrevention,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import {
+  createLastWindowKeepAlive,
+  createRendererCrashRecovery,
+  findHiddenMainWindow,
+} from "./window/host-keep-alive.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
 import {
@@ -1372,6 +1377,15 @@ function getWorkAreasPrimaryFirst(): Electron.Rectangle[] {
   return [primary, ...others].map((display) => display.workArea);
 }
 
+// Daseo delta 170: the main app windows (not browser popups), so the last one on macOS is
+// hidden on close and its renderer stays the daemon client and browser automation host.
+const mainWindows = new Set<BrowserWindow>();
+const lastWindowKeepAlive = createLastWindowKeepAlive({
+  platform: process.platform,
+  countOtherMainWindows: (window) =>
+    Array.from(mainWindows).filter((other) => other !== window && !other.isDestroyed()).length,
+});
+
 async function createWindow(
   options: {
     initialRoute?: string | null;
@@ -1415,6 +1429,16 @@ async function createWindow(
   });
 
   const webContentsId = mainWindow.webContents.id;
+  mainWindows.add(mainWindow);
+  mainWindow.on("close", (event) => lastWindowKeepAlive.handleClose(mainWindow, event));
+  const rendererCrashRecovery = createRendererCrashRecovery({
+    isDestroyed: () => mainWindow.isDestroyed(),
+    reload: () => mainWindow.webContents.reload(),
+    log,
+  });
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    rendererCrashRecovery.handleGone(details.reason);
+  });
   pendingOpenProjectStore.set(webContentsId, options.pendingOpenProjectPath);
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
     if (isMainFrame && !isSameDocument) {
@@ -1422,6 +1446,7 @@ async function createWindow(
     }
   });
   mainWindow.on("closed", () => {
+    mainWindows.delete(mainWindow);
     pendingOpenProjectStore.delete(webContentsId);
     agentNavigationInbox.removeWindow(webContentsId);
     browserPopupTargets.closeHost(webContentsId);
@@ -1850,7 +1875,13 @@ async function bootstrap(): Promise<void> {
     focusExistingWindowOnAgent(target);
   }
 
-  app.on("activate", async () => {
+  app.on("activate", async (_event, hasVisibleWindows) => {
+    // Delta 170: a dock click shows the window the last close hid, as it was.
+    const hiddenWindow = hasVisibleWindows ? null : findHiddenMainWindow(mainWindows);
+    if (hiddenWindow) {
+      hiddenWindow.show();
+      return;
+    }
     if (BrowserWindow.getAllWindows().length === 0) {
       await createWindow({ restoreWindowState: true });
     }
@@ -1912,6 +1943,10 @@ const quitLifecycle = createQuitLifecycle({
 });
 
 // electron-updater forwards this event through Electron's built-in autoUpdater.
+// Delta 170: once quitting, the last window closes for real. `before-quit-for-update` comes
+// before an update install closes the windows, which happens before `before-quit`.
+electronAutoUpdater.on("before-quit-for-update", lastWindowKeepAlive.markQuitting);
+app.on("before-quit", lastWindowKeepAlive.markQuitting);
 electronAutoUpdater.on("before-quit-for-update", quitLifecycle.handleBeforeQuitForUpdate);
 app.on("before-quit", quitLifecycle.handleBeforeQuit);
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
