@@ -4700,6 +4700,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        first row and its same-family partner (Fable 5.2 and Opus 5.5). A row of another family is
        never the partner, even as the provider default; with no same-family partner the key does
        nothing. Astra and Sol stay in the selector, and from them the key goes to the first row.
+       Shipped in 0.5.184 (2026-12-16), Mac and Fold from cc67c4011 (activation script
+       `~/.paseo/activate-daseo-0.5.184.sh`, predecessor 0.5.183).
 168. **Scheduled runs land in the home or company project; enrolled read-only checks finish
      without a model** (delta 169) — the owner's ask on 2026-12-15: "hdex-cafe24같은 경로에 계속
      안생기도록 프로젝트들도 없애주고", with no Automations folder.
