@@ -4671,7 +4671,7 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        swap pressure on 2026-12-13). The Fold followed in the 0.5.180 backfill (see "Product
        version policy").
 167. **Cmd/Ctrl+Shift+M walks three models: first row, the other model family's first row, the
-     partner** (delta 168) — the owner's ask on 2026-12-13, after GPT-6.3 Astra became a lead
+     partner** (delta 168; two models again since 2026-12-16, see the last bullet) — the owner's ask on 2026-12-13, after GPT-6.3 Astra became a lead
      choice next to Fable and Opus: "3개 순환으로 바꿔주고". Delta 122 flipped only the first row and
      its partner (Fable and Opus), and from Astra the key went back to Fable.
      - **Ring.** First row (roster order), then the first row of the same provider whose model id
@@ -4695,6 +4695,11 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Key files:** `packages/app/src/composer/agent-controls/{model-toggle.ts,model-toggle.test.ts}`.
      - **Shipped** in 0.5.180 (2026-12-14) with delta 167 (same activation script); the Fold
        followed in the 0.5.180 backfill.
+     - **Back to the two-way flip 2026-12-16 (owner: "astra 빼주고 걍 fable opus만 왔다갔다하게
+       해줘 astra만 목록에서 제거").** The other-family slot is gone: the key flips between the
+       first row and its same-family partner (Fable 5.2 and Opus 5.5). A row of another family is
+       never the partner, even as the provider default; with no same-family partner the key does
+       nothing. Astra and Sol stay in the selector, and from them the key goes to the first row.
 168. **Scheduled runs land in the home or company project; enrolled read-only checks finish
      without a model** (delta 169) — the owner's ask on 2026-12-15: "hdex-cafe24같은 경로에 계속
      안생기도록 프로젝트들도 없애주고", with no Automations folder.
