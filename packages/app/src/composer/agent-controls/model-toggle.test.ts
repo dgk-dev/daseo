@@ -44,7 +44,7 @@ describe("resolveModelToggleTarget", () => {
     expect(target([], "fable-5-2")).toBeUndefined();
   });
 
-  describe("with a second model family (delta 168)", () => {
+  describe("with a second model family", () => {
     const fable = { provider: "pi", modelId: "pi-claude/fable" };
     const opus = { provider: "pi", modelId: "pi-claude/opus" };
     const sonnetRow = { provider: "pi", modelId: "pi-claude/sonnet" };
@@ -52,29 +52,31 @@ describe("resolveModelToggleTarget", () => {
     const sol = { provider: "pi", modelId: "pi-codex/sol" };
     const rows = [fable, opus, sonnetRow, astra, sol];
 
-    it("walks first row, other family's first row, partner", () => {
-      expect(target(rows, "pi-claude/fable")).toBe("pi-codex/astra");
-      expect(target(rows, "pi-codex/astra")).toBe("pi-claude/opus");
+    it("flips between the first row and its partner, skipping the other family", () => {
+      expect(target(rows, "pi-claude/fable")).toBe("pi-claude/opus");
       expect(target(rows, "pi-claude/opus")).toBe("pi-claude/fable");
     });
 
-    it("keeps the same ring when the partner is the provider default", () => {
-      const withDefault = [fable, { ...opus, isDefault: true }, sonnetRow, astra, sol];
-      expect(target(withDefault, "pi-claude/fable")).toBe("pi-codex/astra");
-      expect(target(withDefault, "pi-codex/astra")).toBe("pi-claude/opus");
+    it("keeps the flip when the partner is the provider default", () => {
+      const withDefault = [fable, sonnetRow, { ...opus, isDefault: true }, astra, sol];
+      expect(target(withDefault, "pi-claude/fable")).toBe("pi-claude/opus");
+      expect(target(withDefault, "pi-claude/opus")).toBe("pi-claude/fable");
     });
 
-    it("keeps the same ring when the provider default is the other family's first row", () => {
+    it("keeps the flip when the provider default is in the other family", () => {
       const astraDefault = [fable, opus, sonnetRow, { ...astra, isDefault: true }, sol];
-      expect(target(astraDefault, "pi-claude/fable")).toBe("pi-codex/astra");
-      expect(target(astraDefault, "pi-codex/astra")).toBe("pi-claude/opus");
+      expect(target(astraDefault, "pi-claude/fable")).toBe("pi-claude/opus");
       expect(target(astraDefault, "pi-claude/opus")).toBe("pi-claude/fable");
-      expect(target(astraDefault, "pi-codex/sol")).toBe("pi-claude/fable");
     });
 
     it("goes to the first row from a model outside the ring", () => {
+      expect(target(rows, "pi-codex/astra")).toBe("pi-claude/fable");
       expect(target(rows, "pi-codex/sol")).toBe("pi-claude/fable");
       expect(target(rows, "pi-claude/sonnet")).toBe("pi-claude/fable");
+    });
+
+    it("does not flip to the other family when the first row has no partner", () => {
+      expect(target([fable, astra, sol], "pi-claude/fable")).toBeUndefined();
     });
 
     it("ignores another provider's models", () => {
