@@ -10,7 +10,7 @@
 // Electron's own listener answering without a box, and the capture harness group `dialogs` fails.
 //
 // Electron's renderer also replaces `window.prompt` with a function that throws ("prompt() is not
-// supported", lib/renderer/window-setup.ts), so a page's prompt never reaches `-run-dialog`. A
+// supported"; shell/renderer/window_setup.cc since Electron 45), so a page's prompt never reaches `-run-dialog`. A
 // document-start script puts Chromium's own prompt back (taken from a short-lived about:blank
 // frame and called on the page's window), so prompt goes through the same owner and an accepted
 // prompt returns the agent's or person's text.
@@ -391,7 +391,9 @@ export const PROMPT_RESTORE_SCRIPT = String.raw`(() => {
   const toSource = Function.prototype.toString;
   const isNativePrompt = (fn) =>
     typeof fn === "function" && fn.name === "prompt" && /\{\s*\[native code\]\s*\}$/.test(toSource.call(fn));
-  let nativePrompt = isNativePrompt(page.prompt) ? page.prompt : null;
+  // The page's own prompt is always Electron's replacement here; from Electron 45 it is a native
+  // function named prompt too (shell/renderer/window_setup.cc), so only a frame's prompt is used.
+  let nativePrompt = null;
   const findNativePrompt = () => {
     if (nativePrompt) return nativePrompt;
     const parent = document.body || document.documentElement;

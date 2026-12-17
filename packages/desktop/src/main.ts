@@ -278,8 +278,8 @@ function adaptBrowserPopupContents(contents: Electron.WebContents): BrowserPopup
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     isLoading: () => contents.isLoading(),
-    canGoBack: () => contents.canGoBack(),
-    canGoForward: () => contents.canGoForward(),
+    canGoBack: () => contents.navigationHistory.canGoBack(),
+    canGoForward: () => contents.navigationHistory.canGoForward(),
     focus: () => contents.focus(),
     close: (options) => contents.close(options),
     subscribe: (event: BrowserPopupContentsEvent, listener: () => void) => {
@@ -1106,16 +1106,16 @@ ipcMain.handle("paseo:browser:popup-target-action", async (event, rawInput: unkn
   const dismissDialogForNavigation = () =>
     getPaseoBrowserPageDialogs(contents.id)?.dismissForNavigation("person");
   if (action === "back") {
-    if (contents.canGoBack()) {
+    if (contents.navigationHistory.canGoBack()) {
       dismissDialogForNavigation();
-      contents.goBack();
+      contents.navigationHistory.goBack();
     }
     return true;
   }
   if (action === "forward") {
-    if (contents.canGoForward()) {
+    if (contents.navigationHistory.canGoForward()) {
       dismissDialogForNavigation();
-      contents.goForward();
+      contents.navigationHistory.goForward();
     }
     return true;
   }

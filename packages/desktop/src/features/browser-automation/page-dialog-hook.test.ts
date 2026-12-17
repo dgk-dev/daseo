@@ -339,15 +339,17 @@ describe("page dialog hook (delta 93)", () => {
 });
 
 describe("prompt restore script", () => {
-  function page(input: { top?: boolean; href?: string } = {}) {
+  function page(input: { top?: boolean; href?: string; nativeReplacement?: boolean } = {}) {
     const context = createContext({});
     runInContext(
       `
       globalThis.window = globalThis;
       window.top = ${input.top === false ? "{}" : "window"};
       window.location = { href: ${JSON.stringify(input.href ?? "https://site.example/")} };
-      // Electron's replacement, which throws.
-      window.prompt = function () { throw new Error("prompt() is not supported."); };
+      // Electron's replacement, which throws: a script function up to Electron 44, a native
+      // function named prompt from Electron 45 (shell/renderer/window_setup.cc).
+      const electronPrompt = function prompt() { throw new Error("prompt() is not supported."); };
+      window.prompt = ${input.nativeReplacement ? "electronPrompt" : 'function () { throw new Error("prompt() is not supported."); }'};
       window.nativeCalls = [];
       const nativePrompt = function prompt(message, defaultValue) {
         window.nativeCalls.push({ self: this === window.parentWindow, args: [...arguments] });
@@ -355,7 +357,10 @@ describe("prompt restore script", () => {
       };
       const realToString = Function.prototype.toString;
       Function.prototype.toString = function () {
-        return this === nativePrompt ? "function prompt() { [native code] }" : realToString.call(this);
+        return this === nativePrompt ||
+          (${input.nativeReplacement ? "true" : "false"} && this === electronPrompt)
+          ? "function prompt() { [native code] }"
+          : realToString.call(this);
       };
       window.parentWindow = window;
       window.document = {
@@ -388,6 +393,13 @@ describe("prompt restore script", () => {
     // One temporary frame, removed at once; the native prompt is kept afterwards.
     expect(runInContext("document.body.frames.length", context)).toBe(1);
     expect(runInContext("document.body.removed", context)).toBe(1);
+  });
+
+  test("does not mistake Electron 45's native replacement for the browser's prompt", () => {
+    const context = page({ nativeReplacement: true });
+    runInContext(PROMPT_RESTORE_SCRIPT, context);
+    expect(runInContext("prompt('name?')", context)).toBe("answer:name?");
+    expect(runInContext("document.body.frames.length", context)).toBe(1);
   });
 
   test("leaves about:blank child frames alone (the native prompt is taken from one)", () => {

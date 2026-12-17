@@ -1645,6 +1645,29 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       capture-harness groups above, the GUI render smoke on the packaged and signed build, and
       under `ELECTRON_RUN_AS_NODE` ONNX Runtime loads, `node:sqlite` FTS5 trigram matches, and
       node-pty spawns.
+    - **45.8.0 (2026-12-17).** Major bump: Chromium 156.0.8078.149, Node 24.24.0, Node ABI
+      149 → 150 (onnxruntime-node and node-pty are N-API and load unchanged). Checked against the
+      45.0 breaking changes: both preloads use only `electron` and keep working without the
+      removed sandbox `Buffer`/`events`/`timers`/`url`; every window and guest is sandboxed, so
+      the `window.open` process split never applies; the permission handlers deny only
+      `notifications`, so `display-capture` stays granted; Daseo uses no `safeStorage`,
+      `contentTracing`, `desktopCapturer` or ASAR file descriptors. Two source changes:
+      Electron 45 replaces `window.prompt` natively with a function named `prompt` that prints as
+      native code, so the prompt restore script (delta 93) took it for Chromium's and kept the
+      throwing one (harness group `dialogs`: "prompt() is not supported."); it now always takes the
+      prompt from a temporary about:blank frame (`page-dialog-hook.ts`, test "does not mistake
+      Electron 45's native replacement"). The `console-message` listener reads the event object
+      instead of the positional arguments Electron 47 removes (it printed a deprecation warning).
+      Verified: typecheck, desktop unit tests, the release contract test, capture-harness groups
+      `permanent-parking`, `automation`, `passkeys`, `frames-network`, `debugging`,
+      `tab-lifecycle`, `cross-origin-frames`, `delta92`, `tab-reliability`, `tab-discard`,
+      `dialogs`, `page-settle`, `click-effect` (`browser-profile` still times out on `did-attach`,
+      as on 41 and 44); under `ELECTRON_RUN_AS_NODE` ONNX Runtime embeds with the History model,
+      `node:sqlite` FTS5 trigram matches, node-pty spawns; a signed packaged copy with its own
+      userData (`PASEO_ELECTRON_USER_DATA_DIR`) and daemon opened a tab, filled a cross-origin
+      frame field, reported passkey status, read console levels, opened and cancelled the file
+      dialog, and read a clipboard image. `webContents.canGoBack`/`canGoForward` still print a
+      deprecation warning (deprecated since 32, not scheduled for removal).
     - **Key files:** `packages/desktop/package.json`, `electron-builder.yml`, `src/main.ts`
       (copy-element, clipboard image), `src/features/clipboard-image.ts`,
       `src/features/dialog-directory-memory.ts`, `src/features/dialogs.ts`,

@@ -182,17 +182,17 @@ interface WebContentsDebugger {
   ): void;
 }
 
+// Electron 35 moved the console fields onto the event object and Electron 47 removes the
+// positional arguments; a listener that takes them makes Electron print a deprecation warning.
+interface ConsoleMessageEvent {
+  level?: unknown;
+  message?: unknown;
+  lineNumber?: unknown;
+  sourceId?: unknown;
+}
+
 interface ConsoleMessageEmitter {
-  on(
-    event: "console-message",
-    listener: (
-      event: unknown,
-      level: unknown,
-      message: unknown,
-      line: unknown,
-      sourceId: unknown,
-    ) => void,
-  ): void;
+  on(event: "console-message", listener: (event: ConsoleMessageEvent) => void): void;
   once(event: "destroyed", listener: () => void): void;
   // Renderer health (delta 92).
   on(event: "unresponsive" | "responsive" | "did-start-loading", listener: () => void): unknown;
@@ -204,6 +204,15 @@ interface ConsoleMessageEmitter {
   on(event: "will-prevent-unload", listener: (event: { preventDefault(): void }) => void): unknown;
 }
 
+// Electron 32 moved history navigation to `navigationHistory`; the old WebContents methods print a
+// deprecation warning.
+interface NavigationHistoryLike {
+  canGoBack(): boolean;
+  canGoForward(): boolean;
+  goBack(): void;
+  goForward(): void;
+}
+
 interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   readonly id: number;
   readonly debugger: WebContentsDebugger;
@@ -212,16 +221,13 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   getURL(): string;
   getTitle(): string;
   getUserAgent?(): string;
-  canGoBack(): boolean;
-  canGoForward(): boolean;
+  readonly navigationHistory: NavigationHistoryLike;
   isLoading(): boolean;
   isDestroyed(): boolean;
   /** Re-read at every use: a cross-origin navigation replaces the main frame. */
   readonly mainFrame: WebFrameLike;
   insertText(text: string): Promise<void>;
   loadURL(url: string): Promise<void>;
-  goBack(): void;
-  goForward(): void;
   reload(): void;
   capturePage(rect?: Rectangle, options?: { stayHidden?: boolean }): Promise<FullPageCaptureImage>;
   invalidate(): void;
@@ -375,8 +381,8 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
     id: contentsId,
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
-    canGoBack: () => contents.canGoBack(),
-    canGoForward: () => contents.canGoForward(),
+    canGoBack: () => contents.navigationHistory.canGoBack(),
+    canGoForward: () => contents.navigationHistory.canGoForward(),
     isLoading: () => contents.isLoading(),
     getLoadingInfo: () => tabLoadingInfo(contentsId, contents.isLoading()),
     isDestroyed: () => contents.isDestroyed(),
@@ -401,11 +407,11 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
     },
     goBack: () => {
       markPaseoBrowserAutomationActivity(contentsId);
-      contents.goBack();
+      contents.navigationHistory.goBack();
     },
     goForward: () => {
       markPaseoBrowserAutomationActivity(contentsId);
-      contents.goForward();
+      contents.navigationHistory.goForward();
     },
     reload: () => {
       markPaseoBrowserAutomationActivity(contentsId);
@@ -742,13 +748,12 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
     return;
   }
   observedContentsIds.add(contentsId);
-  contents.on("console-message", (event, level, message, line, sourceId) => {
-    const eventLevel = (event as { level?: unknown } | null)?.level;
+  contents.on("console-message", (event) => {
     const entry = normalizeConsoleMessage({
-      level: typeof eventLevel === "string" ? eventLevel : level,
-      message,
-      line,
-      sourceId,
+      level: event.level,
+      message: event.message,
+      line: event.lineNumber,
+      sourceId: event.sourceId,
     });
     const messages = consoleMessagesByContentsId.get(contentsId) ?? [];
     messages.push({ entry, navigation: mainFrameNavigationsByContentsId.get(contentsId) ?? 0 });
@@ -775,16 +780,10 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
   });
 }
 
-// Electron's deprecated positional argument is Chromium's numeric severity;
-// the event object carries the name agents recognize ("error", not "3").
-const CONSOLE_LEVEL_NAMES = ["debug", "info", "warning", "error"] as const;
-
+// The event object carries the name agents recognize ("error", not Chromium's numeric 3).
 function consoleLevelName(level: unknown): string {
   if (typeof level === "string") {
     return level;
-  }
-  if (typeof level === "number" && CONSOLE_LEVEL_NAMES[level]) {
-    return CONSOLE_LEVEL_NAMES[level];
   }
   return String(level ?? "log");
 }

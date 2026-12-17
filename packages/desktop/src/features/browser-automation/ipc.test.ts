@@ -106,13 +106,12 @@ class FakeDebugger {
   }
 }
 
-type ConsoleMessageListener = (
-  event: unknown,
-  level: unknown,
-  message: unknown,
-  line: unknown,
-  sourceId: unknown,
-) => void;
+type ConsoleMessageListener = (event: {
+  level: unknown;
+  message: unknown;
+  lineNumber: unknown;
+  sourceId: unknown;
+}) => void;
 
 class FakeWebContents {
   public readonly debugger = new FakeDebugger();
@@ -158,12 +157,25 @@ class FakeWebContents {
     return "Example";
   }
 
+  public readonly historyCalls: string[] = [];
+  public readonly navigationHistory = {
+    canGoBack: (): boolean => true,
+    canGoForward: (): boolean => false,
+    goBack: (): void => {
+      this.historyCalls.push("back");
+    },
+    goForward: (): void => {
+      this.historyCalls.push("forward");
+    },
+  };
+
+  /** Deprecated since Electron 32 (it prints a warning); the adapter uses navigationHistory. */
   public canGoBack(): boolean {
-    return false;
+    throw new Error("webContents.canGoBack must not be used");
   }
 
   public canGoForward(): boolean {
-    return false;
+    throw new Error("webContents.canGoForward must not be used");
   }
 
   public isLoading(): boolean {
@@ -198,9 +210,13 @@ class FakeWebContents {
     this.loadedUrls.push(url);
   }
 
-  public goBack(): void {}
+  public goBack(): void {
+    throw new Error("webContents.goBack must not be used");
+  }
 
-  public goForward(): void {}
+  public goForward(): void {
+    throw new Error("webContents.goForward must not be used");
+  }
 
   public reload(): void {}
 
@@ -268,7 +284,12 @@ class FakeWebContents {
     if (!this.consoleMessageListener) {
       throw new Error("Console listener was not registered");
     }
-    this.consoleMessageListener({}, input.level, input.message, input.line, input.sourceId);
+    this.consoleMessageListener({
+      level: input.level,
+      message: input.message,
+      lineNumber: input.line,
+      sourceId: input.sourceId,
+    });
   }
 
   public destroy(): void {
@@ -284,6 +305,16 @@ describe("browser automation IPC adapter", () => {
     const tab = adaptWebContents(contents);
     await tab.executeJavaScript("document.title", true);
     expect(contents.mainFrameScripts).toEqual([{ code: "document.title", userGesture: true }]);
+  });
+
+  test("reads and walks history through navigationHistory", () => {
+    const contents = new FakeWebContents(141);
+    const tab = adaptWebContents(contents);
+    expect(tab.canGoBack()).toBe(true);
+    expect(tab.canGoForward()).toBe(false);
+    tab.goBack();
+    tab.goForward();
+    expect(contents.historyCalls).toEqual(["back", "forward"]);
   });
 
   test("answers the renderer's ping with nothing but a free main thread", async () => {
@@ -356,12 +387,12 @@ describe("browser automation IPC adapter", () => {
     ]);
   });
 
-  test("names numeric console severities", () => {
+  test("keeps Electron's console severity names", () => {
     const contents = new FakeWebContents(22);
     const tab = adaptWebContents(contents);
 
-    contents.emitConsoleMessage({ level: 3, message: "boom", line: 1, sourceId: "" });
-    contents.emitConsoleMessage({ level: 2, message: "careful", line: 2, sourceId: "" });
+    contents.emitConsoleMessage({ level: "error", message: "boom", line: 1, sourceId: "" });
+    contents.emitConsoleMessage({ level: "warning", message: "careful", line: 2, sourceId: "" });
 
     expect(tab.getConsoleMessages?.().map((entry) => entry.level)).toEqual(["error", "warning"]);
   });
