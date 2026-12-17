@@ -51,12 +51,14 @@ for (const [key, val] of Object.entries(lock.packages || {})) {
   const version = val.version;
 
   try {
-    const info = JSON.parse(
+    const parsed = JSON.parse(
       execSync(`npm view ${pkgName}@${version} --json dist`, {
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
       }),
     );
+    // npm 12 always prints `npm view --json` as an array; npm 11 printed the object itself.
+    const info = Array.isArray(parsed) ? parsed[0] : parsed;
     if (info.tarball && info.integrity) {
       val.resolved = info.tarball;
       val.integrity = info.integrity;
