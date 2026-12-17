@@ -18,12 +18,16 @@ export const MAX_CONTENT_WIDTH = 820;
 
 // Daseo delta 89: paragraphs, lists, headings, quotes, prompts and images in the conversation stop
 // at a readable measure of this many monospace cells of the chat font. A D2Coding cell is half an
-// em, so the measure follows the font size and the conversation text scale; code blocks, tables,
+// em (JetBrains Mono on web, 0.6 em), so the measure follows the font size and the conversation text scale; code blocks, tables,
 // diffs and tool rows still use the full pane width.
 export const PROSE_MEASURE_CELLS = 104;
 
+// Web and Electron draw English in JetBrains Mono (delta 171), whose cell is 0.6 em; Android keeps
+// D2Coding, whose cell is 0.5 em, so both show about 104 English characters per line.
+const PROSE_CELL_EM = isWeb ? 0.6 : 0.5;
+
 export function proseMeasureWidth(fontSize: number, chatTextScale: number): number {
-  return Math.round(PROSE_MEASURE_CELLS * 0.5 * fontSize * chatTextScale);
+  return Math.round(PROSE_MEASURE_CELLS * PROSE_CELL_EM * fontSize * chatTextScale);
 }
 export const COMPACT_FORM_FACTOR_WIDTH = 500;
 
