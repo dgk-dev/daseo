@@ -4839,6 +4839,24 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/desktop/src/main.ts`, `packages/server/src/server/browser-tools/broker.ts` (and
        its test), `packages/server/src/server/bootstrap.ts`.
 
+170. **English in the interface is drawn in JetBrains Mono** (delta 171) — the owner's call on
+     2026-12-17: English was hard to read in D2Coding ("it's good for korean but not really good for
+     english"), while the terminal look had to stay. He compared six renderings
+     (`~/paseo-builds/preview/daseo-english-font.html`) and chose option B.
+     - **What changed.** On web and Electron the interface font stack now starts with JetBrains Mono
+       and then D2Coding: Latin comes from JetBrains Mono (Latin subset, Regular and Bold, SIL OFL
+       1.1, unmodified, `assets/fonts/JetBrainsMono-*-latin.woff2`), Hangul and any glyph the subset
+       lacks fall back to D2Coding, then Pretendard. Ligatures are off in the root font rule so `=>`
+       stays two characters. Code blocks, diffs and the terminal carry `data-pmono` and keep
+       D2Coding, so their columns still match Hangul.
+     - **Prose measure.** A JetBrains Mono cell is 0.6 em, D2Coding's 0.5 em, so on web
+       `proseMeasureWidth` uses 0.6 and the 104-cell line still holds about 104 English characters.
+     - **Android and iOS unchanged.** Android keeps D2Coding (React Native there has no per-glyph
+       fallback to a second bundled font, so Korean would drop to the system face); iOS keeps the
+       system face. The Fold looks as before.
+     - **Key files:** `packages/app/src/styles/bundled-fonts.web.ts`, `styles/theme.ts`,
+       `constants/layout.ts`, `screens/settings/appearance/apply-root-font.web.ts`.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the
