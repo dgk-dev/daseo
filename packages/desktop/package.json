@@ -30,9 +30,9 @@
     "@getpaseo/cli": "*",
     "@getpaseo/server": "*",
     "@mozilla/readability": "^0.6.0",
-    "electron-log": "^5.4.3",
-    "electron-updater": "^6.8.9",
-    "turndown": "^7.2.4",
+    "electron-log": "^5.4.4",
+    "electron-updater": "^6.8.11",
+    "turndown": "^7.2.5",
     "turndown-plugin-gfm": "^1.0.2",
     "ws": "^8.21.3",
     "zod": "^4.4.3"
@@ -40,7 +40,7 @@
   "devDependencies": {
     "@types/node": "24.6.0",
     "@types/ws": "^8.5.14",
-    "electron": "44.11.6",
+    "electron": "44.13.2",
     "electron-builder": "26.15.3",
     "typescript": "5.9.3",
     "unzip-crx-3": "^0.2.0",

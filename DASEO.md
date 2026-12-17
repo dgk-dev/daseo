@@ -1634,6 +1634,17 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       daemon, which fails the distribution and updater tests), the release contract test, the
       GUI render smoke, and under `ELECTRON_RUN_AS_NODE` ONNX Runtime loads, `node:sqlite` FTS5
       trigram matches, and node-pty spawns.
+    - **44.13.2 (2026-12-17).** Patch bump over 44.12.0-44.13.2: Chromium 152.0.7977.169
+      unchanged, Node 24.22.3 → 24.24.0 (ABI 149, native modules need no rebuild), upstream
+      security backports (ANGLE, Chromium, Dawn, V8, Skia, WebRTC and others), `<webview>`,
+      DevTools and dialogs no longer using a moved `WebContentsView`'s old window, and Node timers
+      in the renderer surviving a reload. 44.13.1 and 44.13.2 carry no notes. Needed no source
+      change. The same release takes electron-log 5.4.4, electron-updater 6.8.11 and turndown
+      7.2.5 (desktop-only, no code change); electron-builder (pinned 26.15.3, packaging), ws, zod
+      and vitest (shared with other workspaces) stay. Verified: typecheck, desktop unit tests, the release contract test, the six
+      capture-harness groups above, the GUI render smoke on the packaged and signed build, and
+      under `ELECTRON_RUN_AS_NODE` ONNX Runtime loads, `node:sqlite` FTS5 trigram matches, and
+      node-pty spawns.
     - **Key files:** `packages/desktop/package.json`, `electron-builder.yml`, `src/main.ts`
       (copy-element, clipboard image), `src/features/clipboard-image.ts`,
       `src/features/dialog-directory-memory.ts`, `src/features/dialogs.ts`,
