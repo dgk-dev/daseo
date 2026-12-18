@@ -4878,6 +4878,24 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Key files:** `packages/app/src/styles/bundled-fonts.web.ts`, `styles/theme.ts`,
        `app.config.js`, `constants/layout.ts`, `screens/settings/appearance/apply-root-font.web.ts`,
        `components/ui/button.tsx`, `composer/input/shell-prompt-view.tsx`.
+172. **The dev stack's heavy start waits in the Mac's heavy-check line** (delta 173) — the
+     owner's ask on 2026-12-18 after the Mac stopped answering at load 41: "서로 막 겹쳐서 폭주하는
+     일 없도록". An implementer's `npm run dev:server` and `dev:app` (four tsc builds, the
+     watchers' first compile, Metro's first bundle of 5,016 modules with its transform
+     workers) had run beside every other session's type checks and tests with no limit.
+     - **What changed.** On the owner's Mac `scripts/dev-daemon.sh` and `scripts/dev-app.sh`
+       start their command through `scripts/heavy-line.sh`, which runs HYM's
+       `~/ws/hym/scripts/heavy/run.mjs --dev`: one ticket of the Mac-wide heavy-check line for
+       the start, given back when the daemon listens (dev:server) or on Metro's first
+       `Bundled` line, else 30 s after Metro listens (dev:app). The stack keeps running; the
+       tsc builds it starts meanwhile run under that ticket. Ticket sizes come from the
+       measurements in the scripts' comments.
+     - **Budget and idle stop.** The `--dev` runner is the top of the stack's process tree, so
+       HYM's dev memory budget counts the stack as an outside dev server and pi-local's dev
+       memory guard stops it after 2 hours idle.
+     - **Elsewhere.** Without `~/ws/hym` (any other machine, CI, upstream) the scripts run the
+       command exactly as before. Contract and numbers: `~/ws/hym/scripts/heavy/README.md`,
+       "Long commands with a heavy start".
 
 ## Build & ship (Mac mini)
 
