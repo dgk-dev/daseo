@@ -919,8 +919,8 @@ edits · 1 command · 2 file reads`; the counts end in an ellipsis before the ti
     research. The owner's screen is seen by colleagues, so Daseo should read as a developer tool
     without copying Codex or Claude Code. (a) Fonts ship with the app: Pretendard 1.3.9 for the
     desktop UI, and NAVER D2Coding 1.4.0 (Regular, Bold; OFL, shipped unmodified) as the monospace
-    on desktop and Android, so Hangul in code matches the body (the body was D2Coding from delta 53
-    to delta 172; since delta 172 it is SUIT). (b) Machine facts use the monospace: timestamps, elapsed time, the "Worked for" row,
+    on desktop and Android, so Hangul in code matches the body (the body used SUIT between
+    deltas 172 and 174; otherwise it is D2Coding from delta 53). (b) Machine facts use the monospace: timestamps, elapsed time, the "Worked for" row,
     diff counts, and keycaps. (c) A one-line status bar
     under the desktop workspace (web and desktop app only; since 0.5.118 the native app never shows
     it, the owner did not want that footer under the composer on the unfolded Fold): host · workspace · branch · active agent's model, and how many
@@ -952,8 +952,9 @@ edits · 1 command · 2 file reads`; the counts end in an ellipsis before the ti
 53. **D2Coding everywhere and a one-line prompt** — the owner's call on 2026-10-23, after
     delta 51 left the body text looking unchanged (Pretendard is drawn to match Apple SD Gothic
     Neo, and Android prose kept the system face). The interface font default was NAVER D2Coding on
-    web/Electron and Android, Korean prose included, until delta 172 made it SUIT; iOS keeps the
-    system face (no embedded font), and the appearance setting still overrides it.
+    web/Electron and Android, Korean prose included. Delta 172 switched it to SUIT; delta 174
+    restored D2Coding. iOS keeps the system face (no embedded font), and the desktop appearance
+    setting still overrides the default.
     React Native has no font cascade, so `patches/react-native+0.81.5.patch` makes a root `Text`
     and every `TextInput` without their own `fontFamily` use the family the app publishes at
     startup (`screens/settings/appearance/native-root-font.ts`, set before the first paint and
@@ -4844,7 +4845,7 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      removed it and its files on 2026-12-18.
 
 171. **SUIT for the interface and the conversation, D2Coding for code and machine text**
-     (delta 172) — the owner's call on 2026-12-18: the developer look of a monospace body read
+     (delta 172, font choice superseded by delta 174) — the owner's call on 2026-12-18: the developer look of a monospace body read
      worse than a sans in both Korean and English ("가독성을 최우선"), so "SUIT로 통일하고 코드
      관련은 다 D2Coding", and later "D2Coding이 나은 건 다 D2Coding".
      - **What changed.** Interface and conversation text is SUIT 2.0.5 (SIL OFL 1.1, unmodified,
@@ -4898,6 +4899,11 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Elsewhere.** Without `~/ws/hym` (any other machine, CI, upstream) the scripts run the
        command exactly as before. Contract and numbers: `~/ws/hym/scripts/heavy/README.md`,
        "Long commands with a heavy start".
+173. **D2Coding again for Korean and English on Mac and Fold** (delta 174) — after seeing SUIT
+     in the installed Mac app, PO said "걍 다 d2coding으로 통일하자". D2Coding is the default for
+     both interface and code, including chat, settings, and the composer. Desktop appearance
+     overrides still work; the Fold has no font-family picker. Keep the 80-column prose target by
+     sizing it in D2Coding cells, and keep the existing word wrapping and missing-glyph fallbacks.
 
 ## Build & ship (Mac mini)
 

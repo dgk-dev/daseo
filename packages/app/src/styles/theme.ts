@@ -602,31 +602,23 @@ export const OPACITY = {
   100: 1,
 } as const;
 
-// Platform default font stacks — copied verbatim from constants/theme.ts `Fonts`
-// (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
-// are the fallback an empty user-supplied family resolves to at apply time.
-// Daseo delta 51 bundled Pretendard and NAVER's D2Coding (src/styles/bundled-fonts.web.ts,
-// app.config.js). Delta 53 (2026-10-23, the owner's call): the whole interface, Korean
-// prose included, is drawn in D2Coding on web/Electron and Android; Pretendard stays as the
-// web fallback for glyphs D2Coding lacks. iOS embeds no font and keeps the system face.
-// Delta 172 (2026-12-18, the owner's call): readability first, so the interface and the
-// conversation are drawn in SUIT, a proportional sans whose Hangul and Latin come from one
-// family, on web/Electron and Android (expo-font, app.config.js). Code, diffs, the terminal,
-// the grid-dependent terminal-look pieces and machine-shaped text (paths, ids, commands, key
-// hints) keep the mono token, D2Coding. React Native on Android has no per-glyph fallback, so
-// SUIT is the single family there; on web D2Coding and Pretendard follow as glyph fallbacks.
+// Both appearance defaults lead with the same bundled face on Mac/web and Android,
+// so Hangul and Latin stay in D2Coding in both prose and code. Preserve separate
+// fallbacks for missing glyphs and for platforms that don't bundle the face.
+const DASEO_FONT_FAMILY = "D2Coding";
+
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
-  android: "SUIT",
+  android: DASEO_FONT_FAMILY,
   default: "normal",
-  web: "'SUIT Variable', SUIT, D2Coding, 'Pretendard Variable', Pretendard, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+  web: `${DASEO_FONT_FAMILY}, 'Pretendard Variable', Pretendard, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif`,
 });
 
 export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   ios: "ui-monospace",
-  android: "D2Coding",
+  android: DASEO_FONT_FAMILY,
   default: "monospace",
-  web: "D2Coding, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+  web: `${DASEO_FONT_FAMILY}, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace`,
 });
 
 // `fontSize`, `fontFamily`, and `lineHeight` are deliberately widened to plain

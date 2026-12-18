@@ -18,15 +18,10 @@ export const MAX_CONTENT_WIDTH = 820;
 
 // Daseo delta 89: paragraphs, lists, headings, quotes, prompts and images in the conversation stop
 // at a readable measure; code blocks, tables, diffs and tool rows still use the full pane width.
-// Delta 172: the conversation font is SUIT, a proportional face, so the measure is set in ems of
-// the chat font and follows the font size and the conversation text scale. 34 em holds about 80
-// English characters or about 48 Korean characters (35 syllables plus spaces) per line in SUIT
-// (measured from SUIT-Regular's advance widths on running prose).
-export const PROSE_MEASURE_EM = 34;
-
-// The same measure in terminal columns (a Latin character one column, a Hangul syllable two), for
-// estimates that count characters instead of measuring text.
+// D2Coding's Latin cell is half an em and a Hangul syllable occupies two cells. Keep
+// measured prose width and the prompt-fold estimate on the same 80-column grid.
 export const PROSE_MEASURE_COLUMNS = 80;
+export const PROSE_MEASURE_EM = PROSE_MEASURE_COLUMNS / 2;
 
 export function proseMeasureWidth(fontSize: number, chatTextScale: number): number {
   return Math.round(PROSE_MEASURE_EM * fontSize * chatTextScale);
