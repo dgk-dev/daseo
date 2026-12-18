@@ -6,6 +6,7 @@ DESKTOP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT_DIR="$(cd "$DESKTOP_DIR/../.." && pwd)"
 
 source "$ROOT_DIR/scripts/dev-home.sh"
+source "$ROOT_DIR/scripts/heavy-line.sh"
 
 export PATH="$ROOT_DIR/node_modules/.bin:$PATH"
 export PASEO_LISTEN="${PASEO_LISTEN:-127.0.0.1:6768}"
@@ -31,8 +32,6 @@ export PASEO_DAEMON_ENDPOINT="$DAEMON_ENDPOINT"
 
 export PASEO_CORS_ORIGINS="${PASEO_CORS_ORIGINS:-*}"
 
-npm --prefix "$DESKTOP_DIR" run build:main
-
 echo "══════════════════════════════════════════════════════"
 echo "  Paseo Desktop Dev"
 echo "══════════════════════════════════════════════════════"
@@ -42,4 +41,9 @@ echo "  Home:       ${PASEO_HOME}"
 echo "  userData:   ${PASEO_ELECTRON_USER_DATA_DIR}"
 echo "══════════════════════════════════════════════════════"
 
-exec node "$SCRIPT_DIR/dev-runner.mjs"
+# build:main and Metro's first bundle are the heavy start (delta 173): one ticket of the Mac's
+# heavy-check line, the size of dev:app's (scripts/dev-app.sh), given back on Metro's first
+# "Bundled" line (Electron asks for the bundle once Metro listens), else 30 s after Metro listens.
+exec_with_heavy_line --label "daseo dev:desktop build and first bundle" --cpu 9 --gb 6.6 \
+  --release-on-port "$EXPO_PORT" --release-on-line 'Bundled [0-9]+ms' --line-grace 30 --max-hold 300 -- \
+  bash -c 'npm --prefix "$1" run build:main && exec node "$2/dev-runner.mjs"' dev-desktop "$DESKTOP_DIR" "$SCRIPT_DIR"

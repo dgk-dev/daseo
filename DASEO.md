@@ -4883,13 +4883,15 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      일 없도록". An implementer's `npm run dev:server` and `dev:app` (four tsc builds, the
      watchers' first compile, Metro's first bundle of 5,016 modules with its transform
      workers) had run beside every other session's type checks and tests with no limit.
-     - **What changed.** On the owner's Mac `scripts/dev-daemon.sh` and `scripts/dev-app.sh`
-       start their command through `scripts/heavy-line.sh`, which runs HYM's
-       `~/ws/hym/scripts/heavy/run.mjs --dev`: one ticket of the Mac-wide heavy-check line for
-       the start, given back when the daemon listens (dev:server) or on Metro's first
-       `Bundled` line, else 30 s after Metro listens (dev:app). The stack keeps running; the
-       tsc builds it starts meanwhile run under that ticket. Ticket sizes come from the
-       measurements in the scripts' comments.
+     - **What changed.** On the owner's Mac `scripts/dev-daemon.sh`, `scripts/dev-app.sh` and
+       `packages/desktop/scripts/dev.sh` start their command through `scripts/heavy-line.sh`,
+       which runs HYM's `~/ws/hym/scripts/heavy/run.mjs --dev`: one ticket of the Mac-wide
+       heavy-check line for the start, given back when the daemon listens (dev:server) or on
+       Metro's first `Bundled` line, else 30 s after Metro listens (dev:app; dev:desktop, whose
+       ticket also covers `build:main` and the same size as dev:app's, added after the
+       2026-12-18 re-check found it outside the line). The stack keeps running; the tsc builds
+       it starts meanwhile run under that ticket. Ticket sizes come from the measurements in
+       the scripts' comments.
      - **Budget and idle stop.** The `--dev` runner is the top of the stack's process tree, so
        HYM's dev memory budget counts the stack as an outside dev server and pi-local's dev
        memory guard stops it after 2 hours idle.
