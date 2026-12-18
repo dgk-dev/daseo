@@ -27,6 +27,7 @@ import {
   type SubagentTrackSummary,
   type TrackHeaderTone,
 } from "./track-presentation";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
@@ -109,15 +110,19 @@ function TrackHeaderLabel({ summary }: { summary: SubagentTrackSummary }): React
     <View style={styles.headerLabelRow} testID="subagents-track-header-label">
       {spinnerFirst ? (
         <>
-          <Text style={styles.headerPrompt} selectable={false}>
+          <Text style={styles.headerPrompt} selectable={false} dataSet={CODE_SURFACE_DATASET}>
             [
           </Text>
           <HeaderSpinner />
         </>
       ) : null}
-      <Text style={styles.headerLabel} numberOfLines={1}>
+      <Text style={styles.headerLabel} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
         {/* The closing bracket shares the text run, so the space after it does not collapse. */}
-        {spinnerFirst ? <Text style={styles.headerPrompt}>]</Text> : null}
+        {spinnerFirst ? (
+          <Text style={styles.headerPrompt} dataSet={CODE_SURFACE_DATASET}>
+            ]
+          </Text>
+        ) : null}
         {textSegments.map((segment) => (
           <Text key={segment.tone + segment.text} style={styles[HEADER_TONE_STYLE[segment.tone]]}>
             {segment.text}
@@ -146,6 +151,7 @@ function SubagentStateGlyph({ state }: { state: SubagentRowState }): ReactElemen
     <View style={styles.glyphCell}>
       <Text
         style={styles[GLYPH_STYLE[state]]}
+        dataSet={CODE_SURFACE_DATASET}
         selectable={false}
         // The state word next to it carries the meaning.
         aria-hidden
@@ -171,7 +177,12 @@ function SubagentRowTime({
   const durationMs = resolveSubagentRowDurationMs(row, now);
   if (durationMs === null) return null;
   return (
-    <Text style={styles.rowTime} numberOfLines={1} testID={`subagents-track-time-${row.id}`}>
+    <Text
+      style={styles.rowTime}
+      numberOfLines={1}
+      testID={`subagents-track-time-${row.id}`}
+      dataSet={CODE_SURFACE_DATASET}
+    >
       {formatTerminalDuration(durationMs)}
     </Text>
   );
@@ -353,6 +364,7 @@ function SubagentsTrackRow({
             ) : null}
             <Text
               style={styles[STATE_STYLE[state]]}
+              dataSet={CODE_SURFACE_DATASET}
               numberOfLines={1}
               testID={`subagents-track-state-${row.id}`}
             >

@@ -5,6 +5,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { resolveAppVersion } from "@/utils/app-version";
 import { buildLoginBanner, layoutLoginBanner } from "./format";
 import { useLoginBannerFacts } from "./use-login-banner";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 /**
  * Daseo: the Ubuntu-style login banner at the top left of a chat that has no message yet. Muted
@@ -25,7 +26,7 @@ export function LoginBanner({ serverId }: { serverId: string | null | undefined 
   );
   return (
     <View style={styles.container} testID="login-banner">
-      <Text style={styles.text} selectable>
+      <Text style={styles.text} selectable dataSet={CODE_SURFACE_DATASET}>
         {lines.map((line, index) => (
           <Fragment key={line.key}>
             {index > 0 ? "\n" : null}

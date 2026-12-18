@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { resolveTaskRailRowLines } from "@/composer/task-list/rail";
 import { resolveTaskRowState, type TaskRowState } from "@/composer/task-list/summary";
 import type { TodoEntry } from "@/types/stream";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 // Daseo delta 116: a task's state is a checkbox the way a terminal checklist prints one, in
 // place of the circle icons. The colours keep their meaning: the task in progress in the
@@ -51,6 +52,7 @@ export function TaskStateMarker({
       accessible={false}
       aria-hidden
       selectable={false}
+      dataSet={CODE_SURFACE_DATASET}
     >
       {TASK_STATE_MARKERS[state]}
     </Text>

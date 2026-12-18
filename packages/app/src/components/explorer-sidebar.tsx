@@ -33,6 +33,7 @@ import { resolveTaskMeter } from "@/composer/task-list/rail";
 import { useTaskRailHasRoom } from "@/task-sidebar/use-rail-room";
 import type { TodoEntry } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedPanelRight = withUnistyles(PanelRight);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -256,7 +257,12 @@ function TaskSidebarContent({ serverId, agentId, onClose }: TaskSidebarContentPr
       <View style={styles.sidebarContent} pointerEvents="auto">
         <SidebarHeader onClose={onClose}>
           <View style={styles.taskSummarySlot}>
-            <Text style={styles.noTasks} numberOfLines={1} testID="task-sidebar-empty">
+            <Text
+              style={styles.noTasks}
+              numberOfLines={1}
+              testID="task-sidebar-empty"
+              dataSet={CODE_SURFACE_DATASET}
+            >
               no tasks
             </Text>
           </View>
@@ -283,6 +289,7 @@ function TaskSidebarBoard({ tasks, onClose }: { tasks: TodoEntry[]; onClose?: ()
             accessibilityLabel={label}
             selectable={false}
             testID="task-sidebar-summary"
+            dataSet={CODE_SURFACE_DATASET}
           >
             {"tasks ["}
             <Text style={styles.taskMeterFilled}>{meter.filled}</Text>

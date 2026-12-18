@@ -1,4 +1,4 @@
-import { PROSE_MEASURE_CELLS } from "@/constants/layout";
+import { PROSE_MEASURE_COLUMNS } from "@/constants/layout";
 
 /**
  * A long submitted prompt folds to its first USER_MESSAGE_FOLD_LINES lines behind "Show full
@@ -11,9 +11,9 @@ import { PROSE_MEASURE_CELLS } from "@/constants/layout";
  */
 export const USER_MESSAGE_FOLD_LINES = 12;
 
-// The prompt wraps at the prose measure (Daseo delta 89), PROSE_MEASURE_CELLS monospace cells
-// at any font size.
-const WIDEST_BUBBLE_COLUMNS = PROSE_MEASURE_CELLS;
+// The prompt wraps at the prose measure (Daseo delta 89), about PROSE_MEASURE_COLUMNS columns at
+// any font size (delta 172).
+const WIDEST_BUBBLE_COLUMNS = PROSE_MEASURE_COLUMNS;
 
 function isWideCharacter(codePoint: number): boolean {
   return (

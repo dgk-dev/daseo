@@ -20,6 +20,7 @@ import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -287,6 +288,7 @@ function PairingOffer(props: PairDeviceBodyProps & { offer: { url: string } }) {
             readOnly
             selectTextOnFocus
             accessibilityLabel={t("pairing.link.label")}
+            dataSet={CODE_SURFACE_DATASET}
           />
         </View>
         <Button

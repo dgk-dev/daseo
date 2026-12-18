@@ -238,7 +238,7 @@ function FileLinkHoverTooltip({
       {filePath ? (
         <TooltipContent side="top" align="start" maxWidth={520}>
           <View style={styles.tooltipBody}>
-            <Text selectable={false} style={styles.tooltipPath}>
+            <Text selectable={false} style={styles.tooltipPath} dataSet={CODE_SURFACE_DATASET}>
               {filePath}
             </Text>
             <View style={styles.tooltipHintRow}>
@@ -273,6 +273,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   tooltipPath: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.xs,
     fontWeight: theme.fontWeight.normal,

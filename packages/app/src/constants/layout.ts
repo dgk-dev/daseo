@@ -13,21 +13,23 @@ export const HEADER_TOP_PADDING_MOBILE = 8;
 
 // Max width for the new-workspace form and the markdown file preview. The chat transcript and
 // composer no longer use it (Daseo delta 89): they start at the pane's left inset and run the
-// full pane width, and prose stops at PROSE_MEASURE_CELLS instead.
+// full pane width, and prose stops at PROSE_MEASURE_EM instead.
 export const MAX_CONTENT_WIDTH = 820;
 
 // Daseo delta 89: paragraphs, lists, headings, quotes, prompts and images in the conversation stop
-// at a readable measure of this many monospace cells of the chat font. A D2Coding cell is half an
-// em (JetBrains Mono on web, 0.6 em), so the measure follows the font size and the conversation text scale; code blocks, tables,
-// diffs and tool rows still use the full pane width.
-export const PROSE_MEASURE_CELLS = 104;
+// at a readable measure; code blocks, tables, diffs and tool rows still use the full pane width.
+// Delta 172: the conversation font is SUIT, a proportional face, so the measure is set in ems of
+// the chat font and follows the font size and the conversation text scale. 34 em holds about 80
+// English characters or about 48 Korean characters (35 syllables plus spaces) per line in SUIT
+// (measured from SUIT-Regular's advance widths on running prose).
+export const PROSE_MEASURE_EM = 34;
 
-// Web and Electron draw English in JetBrains Mono (delta 171), whose cell is 0.6 em; Android keeps
-// D2Coding, whose cell is 0.5 em, so both show about 104 English characters per line.
-const PROSE_CELL_EM = isWeb ? 0.6 : 0.5;
+// The same measure in terminal columns (a Latin character one column, a Hangul syllable two), for
+// estimates that count characters instead of measuring text.
+export const PROSE_MEASURE_COLUMNS = 80;
 
 export function proseMeasureWidth(fontSize: number, chatTextScale: number): number {
-  return Math.round(PROSE_MEASURE_CELLS * PROSE_CELL_EM * fontSize * chatTextScale);
+  return Math.round(PROSE_MEASURE_EM * fontSize * chatTextScale);
 }
 export const COMPACT_FORM_FACTOR_WIDTH = 500;
 

@@ -7,6 +7,7 @@ import type { Theme } from "@/styles/theme";
 import { FileConflictAlert, type FileConflictAlertState } from "./conflict-alert";
 import { FileActions } from "./file-actions";
 import type { FileEditorStatus } from "./editor/model";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 const spinnerMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -88,6 +89,7 @@ export function FilePanelBar({
             <Text
               style={styles.vim}
               accessibilityLabel={t("panels.file.editor.vimMode", { mode: vimMode })}
+              dataSet={CODE_SURFACE_DATASET}
             >
               {vimMode}
             </Text>

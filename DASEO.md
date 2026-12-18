@@ -919,8 +919,8 @@ edits · 1 command · 2 file reads`; the counts end in an ellipsis before the ti
     research. The owner's screen is seen by colleagues, so Daseo should read as a developer tool
     without copying Codex or Claude Code. (a) Fonts ship with the app: Pretendard 1.3.9 for the
     desktop UI, and NAVER D2Coding 1.4.0 (Regular, Bold; OFL, shipped unmodified) as the monospace
-    on desktop and Android, so Hangul in code matches the body (since delta 53 the body is D2Coding
-    too). (b) Machine facts use the monospace: timestamps, elapsed time, the "Worked for" row,
+    on desktop and Android, so Hangul in code matches the body (the body was D2Coding from delta 53
+    to delta 172; since delta 172 it is SUIT). (b) Machine facts use the monospace: timestamps, elapsed time, the "Worked for" row,
     diff counts, and keycaps. (c) A one-line status bar
     under the desktop workspace (web and desktop app only; since 0.5.118 the native app never shows
     it, the owner did not want that footer under the composer on the unfolded Fold): host · workspace · branch · active agent's model, and how many
@@ -951,9 +951,9 @@ edits · 1 command · 2 file reads`; the counts end in an ellipsis before the ti
     `packages/desktop/src/features/browser-automation/service.ts` (`supersededNavigationResult`).
 53. **D2Coding everywhere and a one-line prompt** — the owner's call on 2026-10-23, after
     delta 51 left the body text looking unchanged (Pretendard is drawn to match Apple SD Gothic
-    Neo, and Android prose kept the system face). The interface font default is NAVER D2Coding on
-    web/Electron and Android, Korean prose included; Pretendard stays as the web fallback, iOS
-    keeps the system face (no embedded font), and the appearance setting still overrides it.
+    Neo, and Android prose kept the system face). The interface font default was NAVER D2Coding on
+    web/Electron and Android, Korean prose included, until delta 172 made it SUIT; iOS keeps the
+    system face (no embedded font), and the appearance setting still overrides it.
     React Native has no font cascade, so `patches/react-native+0.81.5.patch` makes a root `Text`
     and every `TextInput` without their own `fontFamily` use the family the app publishes at
     startup (`screens/settings/appearance/native-root-font.ts`, set before the first paint and
@@ -4839,23 +4839,45 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/desktop/src/main.ts`, `packages/server/src/server/browser-tools/broker.ts` (and
        its test), `packages/server/src/server/bootstrap.ts`.
 
-170. **English in the interface is drawn in JetBrains Mono** (delta 171) — the owner's call on
-     2026-12-17: English was hard to read in D2Coding ("it's good for korean but not really good for
-     english"), while the terminal look had to stay. He compared six renderings
-     (`~/paseo-builds/preview/daseo-english-font.html`) and chose option B.
-     - **What changed.** On web and Electron the interface font stack now starts with JetBrains Mono
-       and then D2Coding: Latin comes from JetBrains Mono (Latin subset, Regular and Bold, SIL OFL
-       1.1, unmodified, `assets/fonts/JetBrainsMono-*-latin.woff2`), Hangul and any glyph the subset
-       lacks fall back to D2Coding, then Pretendard. Ligatures are off in the root font rule so `=>`
-       stays two characters. Code blocks, diffs and the terminal carry `data-pmono` and keep
-       D2Coding, so their columns still match Hangul.
-     - **Prose measure.** A JetBrains Mono cell is 0.6 em, D2Coding's 0.5 em, so on web
-       `proseMeasureWidth` uses 0.6 and the 104-cell line still holds about 104 English characters.
-     - **Android and iOS unchanged.** Android keeps D2Coding (React Native there has no per-glyph
-       fallback to a second bundled font, so Korean would drop to the system face); iOS keeps the
-       system face. The Fold looks as before.
+170. **English in the interface was drawn in JetBrains Mono** (delta 171, superseded by delta 172) — the owner's call on 2026-12-17, after English read poorly in D2Coding. Web and
+     Electron put JetBrains Mono (Latin subset) before D2Coding; Android kept D2Coding. Delta 172
+     removed it and its files on 2026-12-18.
+
+171. **SUIT for the interface and the conversation, D2Coding for code and machine text**
+     (delta 172) — the owner's call on 2026-12-18: the developer look of a monospace body read
+     worse than a sans in both Korean and English ("가독성을 최우선"), so "SUIT로 통일하고 코드
+     관련은 다 D2Coding", and later "D2Coding이 나은 건 다 D2Coding".
+     - **What changed.** Interface and conversation text is SUIT 2.0.5 (SIL OFL 1.1, unmodified,
+       `assets/fonts/SUIT-*`), one family for Hangul and Latin: the variable woff2 on web and
+       Electron, static 400/500/600/700 TTFs on Android through expo-font, where SUIT is the root
+       family (React Native there has no per-glyph fallback, so it must cover Hangul itself). On
+       web D2Coding and Pretendard stay after it as glyph fallbacks. iOS still uses the system
+       face.
+     - **Stays D2Coding.** Code blocks, inline code, diffs, the terminal and tool output and logs,
+       and the grid-dependent terminal-look pieces: the `folder$` prompt (also where it runs into
+       a sent prompt), the tmux-style tab line (`N:name`, title included, and the phone's tab
+       switcher), bracket buttons `[ Label ]` (label included), task and subagent state glyphs
+       and state words, section rules, keycaps and the hint line. Machine-shaped text too: file
+       and folder paths (project rows `~/name`, the header's project name, command-center file
+       paths, link tooltips, import-session folders), branch names, short hashes, raw model ids,
+       agent ids, shell commands and tool names, transcript times, elapsed times and the sidebar's
+       right-hand times. Plain words stay SUIT: messages, session titles in the sidebar and header, menus,
+       settings labels, tooltips, host names, and model display names ("Claude Opus 5.5").
+     - **Web gotcha.** The root font rule (`apply-root-font.web.ts`) beats a component's
+       `fontFamily` from Unistyles, so a mono style alone renders in SUIT on web. Every Text that
+       should be mono needs both `fontFamily: theme.fontFamily.mono` (Android) and
+       `dataSet={CODE_SURFACE_DATASET}` (web). Before this delta the UI font was monospace too, so
+       a missing tag did not show.
+     - **Line breaks.** The root rule sets `word-break: keep-all`, so Korean wraps between words
+       instead of inside one; Android has no such control in React Native.
+     - **Prose measure.** `proseMeasureWidth` is 34 em of the chat font (544 px at 16 px): about 80
+       English characters or 48 Korean characters (36 syllables) per line, measured with SUIT's
+       advance widths. Before: 104 English and 72 Korean characters on web, 104 and 60 on
+       Android. The user-prompt fold counts 80 columns. Images in the conversation follow the
+       measure, so they are narrower too.
      - **Key files:** `packages/app/src/styles/bundled-fonts.web.ts`, `styles/theme.ts`,
-       `constants/layout.ts`, `screens/settings/appearance/apply-root-font.web.ts`.
+       `app.config.js`, `constants/layout.ts`, `screens/settings/appearance/apply-root-font.web.ts`,
+       `components/ui/button.tsx`, `composer/input/shell-prompt-view.tsx`.
 
 ## Build & ship (Mac mini)
 

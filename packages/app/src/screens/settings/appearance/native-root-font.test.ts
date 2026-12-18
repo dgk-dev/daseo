@@ -7,6 +7,8 @@ describe("native root interface font (delta 53)", () => {
   });
 
   it("uses the first family of a stack, unquoted", () => {
+    expect(nativeRootFontFamily("SUIT")).toBe("SUIT");
+    expect(nativeRootFontFamily("'SUIT Variable', SUIT, D2Coding")).toBe("SUIT Variable");
     expect(nativeRootFontFamily("D2Coding")).toBe("D2Coding");
     expect(nativeRootFontFamily("'Pretendard Variable', Pretendard, system-ui")).toBe(
       "Pretendard Variable",
@@ -21,8 +23,8 @@ describe("native root interface font (delta 53)", () => {
   });
 
   it("publishes the family the patched Text and TextInput read", () => {
-    setNativeRootFont("D2Coding");
-    expect(globalThis.__daseoDefaultFontFamily).toBe("D2Coding");
+    setNativeRootFont("SUIT");
+    expect(globalThis.__daseoDefaultFontFamily).toBe("SUIT");
     setNativeRootFont("normal");
     expect(globalThis.__daseoDefaultFontFamily).toBeUndefined();
   });

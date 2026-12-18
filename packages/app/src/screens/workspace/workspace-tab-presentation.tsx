@@ -321,7 +321,7 @@ export function WorkspaceTabOptionRow({
         </Text>
         <WorkspaceTabStatusMark presentation={presentation} backdrop={null} />
         <View style={styles.optionContent}>
-          <Text numberOfLines={1} style={styles.optionLabel}>
+          <Text numberOfLines={1} style={styles.optionLabel} dataSet={CODE_SURFACE_DATASET}>
             {presentation.titleState === "loading"
               ? t("workspace.tabs.loading")
               : resolveWorkspaceTabTitle(presentation)}
@@ -442,6 +442,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   optionLabel: {
+    fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
   },

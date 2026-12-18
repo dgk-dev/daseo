@@ -20,6 +20,7 @@ import {
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { getRunningSpinnerOffset, RunningSpinner } from "@/components/braille-spinner/running";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 // Every surfaced status shares one badge shell, so the badge never changes size or position
 // between states. Only the thing inside it changes.
@@ -266,7 +267,7 @@ function ProjectInlineChevron({ chevron }: { chevron: "expand" | "collapse" | nu
     return null;
   }
   return (
-    <Text style={styles.projectInlineChevron} selectable={false}>
+    <Text style={styles.projectInlineChevron} selectable={false} dataSet={CODE_SURFACE_DATASET}>
       {chevron === "collapse" ? "▾" : "▸"}
     </Text>
   );

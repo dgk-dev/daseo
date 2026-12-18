@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type {
   PressableProps,
   PressableStateCallbackType,
@@ -93,7 +94,8 @@ const destructiveIconMapping = (theme: Theme) => ({ iconColor: theme.colors.dest
  * variant's colour (default in the accent, secondary and outline muted, destructive in the
  * destructive colour), the light hover fill on hover and press. Size, hit area, loading and the
  * icon beside the label are unchanged. Ghost buttons were already text and stay as they are;
- * a button without a label (icon only) keeps its box.
+ * a button without a label (icon only) keeps its box. Delta 172: the brackets and the label are
+ * set in the mono face (D2Coding) while the rest of the interface is SUIT.
  */
 type BracketTone = "accent" | "muted" | "destructive";
 
@@ -109,6 +111,10 @@ function resolveBracketIconMapping(tone: BracketTone, active: boolean) {
   if (tone === "accent") return accentIconMapping;
   if (tone === "destructive") return destructiveIconMapping;
   return active ? foregroundIconMapping : foregroundMutedIconMapping;
+}
+
+function resolveBracketDataSet(tone: BracketTone | null) {
+  return tone ? CODE_SURFACE_DATASET : undefined;
 }
 
 function resolveBracketTextStyle(tone: BracketTone, active: boolean) {
@@ -196,15 +202,19 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.surfaceSidebarHover,
     },
     bracketTextAccent: {
+      fontFamily: theme.fontFamily.mono,
       color: theme.colors.accent,
     },
     bracketTextDestructive: {
+      fontFamily: theme.fontFamily.mono,
       color: theme.colors.destructive,
     },
     bracketTextMuted: {
+      fontFamily: theme.fontFamily.mono,
       color: theme.colors.foregroundMuted,
     },
     bracketTextMutedActive: {
+      fontFamily: theme.fontFamily.mono,
       color: theme.colors.foreground,
     },
   };
@@ -311,6 +321,8 @@ export function Button({
     [size, variant, bracketTone, bracketActive, textStyle, isGhostHovered],
   );
 
+  const bracketDataSet = resolveBracketDataSet(bracketTone);
+
   const accessibilityState = useMemo(
     () => ({ ...accessibilityStateProp, disabled: isDisabled, busy: loading }),
     [accessibilityStateProp, isDisabled, loading],
@@ -345,7 +357,7 @@ export function Button({
       style={pressableStyle}
     >
       {bracketTone ? (
-        <Text style={resolvedTextStyle} aria-hidden selectable={false}>
+        <Text style={resolvedTextStyle} dataSet={bracketDataSet} aria-hidden selectable={false}>
           [
         </Text>
       ) : null}
@@ -355,10 +367,14 @@ export function Button({
         iconSize={buttonIconSize[size]}
         uniProps={resolveIconMapping()}
       />
-      {children != null ? <Text style={resolvedTextStyle}>{children}</Text> : null}
+      {children != null ? (
+        <Text style={resolvedTextStyle} dataSet={bracketDataSet}>
+          {children}
+        </Text>
+      ) : null}
       {trailing}
       {bracketTone ? (
-        <Text style={resolvedTextStyle} aria-hidden selectable={false}>
+        <Text style={resolvedTextStyle} dataSet={bracketDataSet} aria-hidden selectable={false}>
           ]
         </Text>
       ) : null}

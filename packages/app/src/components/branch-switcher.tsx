@@ -9,6 +9,7 @@ import { Combobox, ComboboxItem, type ComboboxProps } from "@/components/ui/comb
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import { useBranchSwitcher } from "@/hooks/use-branch-switcher";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 interface BranchSwitcherProps {
   currentBranchName: string | null;
@@ -95,7 +96,7 @@ export function BranchSwitcher({
         accessibilityLabel={t("branchSwitcher.currentBranch", { branchName: currentBranchName })}
       >
         <ThemedGitBranch size={14} uniProps={foregroundMutedIconColorMapping} />
-        <Text style={styles.branchLabel} numberOfLines={1}>
+        <Text style={styles.branchLabel} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
           {currentBranchName}
         </Text>
         <ThemedChevronDown size={12} uniProps={foregroundMutedIconColorMapping} />
@@ -141,6 +142,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
   },
   branchLabel: {
+    fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.medium,

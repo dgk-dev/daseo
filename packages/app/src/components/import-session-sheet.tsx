@@ -30,6 +30,7 @@ import {
   requiresImportSessionsHostUpgrade,
   sumFilteredAlreadyImportedCount,
 } from "@/components/import-session-sheet-view-model";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const IMPORT_SHEET_SNAP_POINTS = ["70%", "92%"];
 const DISABLED_ACCESSIBILITY_STATE = { disabled: true };
@@ -249,7 +250,7 @@ function ImportSessionSheetRow({
           {promptPreview}
         </Text>
         {showCwd && entry.cwd ? (
-          <Text style={styles.rowCwd} numberOfLines={1}>
+          <Text style={styles.rowCwd} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
             {entry.cwd}
           </Text>
         ) : null}
@@ -637,6 +638,7 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: 20,
   },
   rowCwd: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.xs,
   },

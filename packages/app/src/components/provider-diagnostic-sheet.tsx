@@ -52,7 +52,7 @@ function rankModels<T>(items: T[], query: string, fields: (item: T) => string[])
 function DiscoveredModelRow({ model }: { model: AgentModelDefinition }) {
   return (
     <View style={sheetStyles.modelRow}>
-      <Text style={sheetStyles.modelTitle} numberOfLines={1}>
+      <Text style={sheetStyles.modelTitle} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
         {model.label}
       </Text>
       <Text
@@ -95,7 +95,7 @@ function CustomModelRow({
 
   return (
     <View style={sheetStyles.modelRow}>
-      <Text style={sheetStyles.modelTitle} numberOfLines={1}>
+      <Text style={sheetStyles.modelTitle} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
         {model.label}
       </Text>
       <Text
@@ -802,6 +802,7 @@ const sheetStyles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border,
   },
   modelTitle: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     flexShrink: 0,

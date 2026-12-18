@@ -158,6 +158,7 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
 
@@ -899,6 +900,7 @@ function ProjectRowTitle({ displayName, selected }: { displayName: string; selec
         selected ? [styles.projectTitle, sidebarSelectedTitleStyles.title] : styles.projectTitle
       }
       numberOfLines={1}
+      dataSet={CODE_SURFACE_DATASET}
     >
       <Text style={styles.projectTitleHome}>~/</Text>
       {displayName}
@@ -2679,6 +2681,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   projectTitle: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: "400",

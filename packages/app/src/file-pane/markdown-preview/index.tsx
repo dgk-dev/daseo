@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { parseMarkdownPreviewDocument } from "./document";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 export function FileMarkdownPreview({ source }: { source: string }) {
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
@@ -19,7 +20,7 @@ export function FileMarkdownPreview({ source }: { source: string }) {
                 style={[styles.frontMatterRow, index > 0 && styles.frontMatterRowBorder]}
               >
                 <View style={styles.frontMatterKeyCell}>
-                  <Text selectable style={styles.frontMatterKey}>
+                  <Text selectable style={styles.frontMatterKey} dataSet={CODE_SURFACE_DATASET}>
                     {row.key}
                   </Text>
                 </View>

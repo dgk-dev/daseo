@@ -609,14 +609,17 @@ export const OPACITY = {
 // app.config.js). Delta 53 (2026-10-23, the owner's call): the whole interface, Korean
 // prose included, is drawn in D2Coding on web/Electron and Android; Pretendard stays as the
 // web fallback for glyphs D2Coding lacks. iOS embeds no font and keeps the system face.
-// Delta 171 (2026-12-17): on web/Electron English comes first from JetBrains Mono (D2Coding's
-// Latin was too narrow and light to read comfortably); Hangul still falls back to D2Coding.
-// Android keeps D2Coding: React Native there has no per-glyph fallback to a second bundled font.
+// Delta 172 (2026-12-18, the owner's call): readability first, so the interface and the
+// conversation are drawn in SUIT, a proportional sans whose Hangul and Latin come from one
+// family, on web/Electron and Android (expo-font, app.config.js). Code, diffs, the terminal,
+// the grid-dependent terminal-look pieces and machine-shaped text (paths, ids, commands, key
+// hints) keep the mono token, D2Coding. React Native on Android has no per-glyph fallback, so
+// SUIT is the single family there; on web D2Coding and Pretendard follow as glyph fallbacks.
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
-  android: "D2Coding",
+  android: "SUIT",
   default: "normal",
-  web: "'JetBrains Mono', D2Coding, 'Pretendard Variable', Pretendard, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+  web: "'SUIT Variable', SUIT, D2Coding, 'Pretendard Variable', Pretendard, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 });
 
 export const DEFAULT_MONO_FONT_STACK: string = Platform.select({

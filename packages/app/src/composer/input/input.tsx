@@ -109,6 +109,7 @@ import {
   runMessageInputKeyboardAction,
   stopRealtimeVoice,
 } from "./state";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["Enter"]];
 // Key hints the composer's own key handling honours (handleDesktopKeyPressImpl leaves Shift+Enter
@@ -2111,7 +2112,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           {attachmentSlot}
           {/* Daseo delta 115: the prompt line — Ubuntu's bash prompt and the text input. */}
           <View style={styles.promptLine}>
-            <Text style={styles.promptMarker} numberOfLines={1} testID="composer-shell-prompt">
+            <Text
+              style={styles.promptMarker}
+              numberOfLines={1}
+              testID="composer-shell-prompt"
+              dataSet={CODE_SURFACE_DATASET}
+            >
               <ShellPromptSpans parts={shellPromptParts} compact />
             </Text>
             <View style={styles.promptInput}>

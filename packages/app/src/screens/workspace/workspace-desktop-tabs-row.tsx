@@ -638,6 +638,7 @@ function TabHandleContent({
           selectable={false}
           numberOfLines={1}
           ellipsizeMode="tail"
+          dataSet={CODE_SURFACE_DATASET}
         >
           {resolveWorkspaceTabTitle(presentation)}
         </Text>
@@ -864,7 +865,9 @@ function TabChip({
             {tab.target.kind === "agent" ? (
               <View style={styles.tooltipAgentRow}>
                 <Text style={styles.newTabTooltipText}>{tooltipLabel}</Text>
-                <Text style={styles.tooltipAgentId}>{tab.target.agentId.slice(0, 7)}</Text>
+                <Text style={styles.tooltipAgentId} dataSet={CODE_SURFACE_DATASET}>
+                  {tab.target.agentId.slice(0, 7)}
+                </Text>
               </View>
             ) : (
               <Text style={styles.newTabTooltipText}>{tooltipLabel}</Text>
@@ -1509,6 +1512,7 @@ const styles = StyleSheet.create((theme) => ({
     right: -3,
   },
   tabLabel: {
+    fontFamily: theme.fontFamily.mono,
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
@@ -1517,6 +1521,7 @@ const styles = StyleSheet.create((theme) => ({
     userSelect: "none",
   },
   tabLabelReversed: {
+    fontFamily: theme.fontFamily.mono,
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.accentForeground,
@@ -1632,6 +1637,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   tooltipAgentId: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.xs,
   },

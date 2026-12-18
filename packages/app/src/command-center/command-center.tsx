@@ -71,6 +71,7 @@ import {
   type CommandCenterWorkspaceResult,
 } from "./results";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedBottomSheetTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
@@ -409,7 +410,11 @@ function ResultContent({ result }: { result: CommandCenterResult }) {
               {result.title}
             </Text>
             {result.subtitle ? (
-              <Text style={styles.filePath} testID="command-center-file-path">
+              <Text
+                style={styles.filePath}
+                testID="command-center-file-path"
+                dataSet={CODE_SURFACE_DATASET}
+              >
                 {" "}
                 {result.subtitle}
               </Text>
@@ -912,7 +917,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   fileLine: { flex: 1, minWidth: 0, fontSize: theme.fontSize.sm, lineHeight: 20 },
   fileName: { color: theme.colors.foreground },
-  filePath: { color: theme.colors.foregroundMuted },
+  filePath: { fontFamily: theme.fontFamily.mono, color: theme.colors.foregroundMuted },
   subtitle: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.xs, lineHeight: 16 },
   iconSlot: { width: 16, height: 20, alignItems: "center", justifyContent: "center" },
   rowShortcut: { flexShrink: 0 },

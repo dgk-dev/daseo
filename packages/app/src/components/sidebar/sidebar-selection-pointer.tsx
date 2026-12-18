@@ -1,5 +1,6 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 /**
  * The left padding of every sidebar row (workspace, project header, New workspace, Show more,
@@ -17,7 +18,9 @@ export function SidebarSelectionPointer({ selected }: { selected: boolean }) {
   if (!selected) return null;
   return (
     <View style={styles.slot} pointerEvents="none" aria-hidden>
-      <Text style={styles.glyph}>{">"}</Text>
+      <Text style={styles.glyph} dataSet={CODE_SURFACE_DATASET}>
+        {">"}
+      </Text>
     </View>
   );
 }

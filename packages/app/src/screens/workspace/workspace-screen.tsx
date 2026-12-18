@@ -485,7 +485,11 @@ function ResolvedMobileActiveTabTrigger({
             {formatWorkspaceTabIndex(position)}
           </Text>
           <WorkspaceTabStatusMark presentation={presentation} backdrop="surface0" />
-          <Text style={styles.switcherActiveTabText} numberOfLines={1}>
+          <Text
+            style={styles.switcherActiveTabText}
+            numberOfLines={1}
+            dataSet={CODE_SURFACE_DATASET}
+          >
             {presentation.titleState === "loading"
               ? t("workspace.tabs.loading")
               : resolveWorkspaceTabTitle(presentation)}
@@ -1154,6 +1158,7 @@ function WorkspaceHeaderProjectRow({
           testID="workspace-header-subtitle"
           style={styles.headerProjectTitle}
           numberOfLines={1}
+          dataSet={CODE_SURFACE_DATASET}
         >
           {subtitle}
         </Text>
@@ -4034,6 +4039,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   headerProjectTitle: {
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
     fontSize: {
       xs: theme.fontSize.xs,
@@ -4158,6 +4164,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.accentForeground,
   },
   switcherActiveTabText: {
+    fontFamily: theme.fontFamily.mono,
     minWidth: 0,
     flexShrink: 1,
     color: theme.colors.accentForeground,

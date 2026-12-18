@@ -13,6 +13,7 @@ import {
 } from "@/schedules/schedule-cadence-options";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
 import { describeCron, validateCron } from "@/utils/schedule-format";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 type CronCadence = Extract<ScheduleCadence, { type: "cron" }>;
 
@@ -116,6 +117,7 @@ export function CadenceEditor({ value, onChange, error, size = "md" }: CadenceEd
           autoCorrect={false}
           spellCheck={false}
           style={styles.cronInput}
+          dataSet={CODE_SURFACE_DATASET}
         />
         {feedback}
       </View>

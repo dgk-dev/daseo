@@ -5,6 +5,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useAppSettings } from "@/hooks/use-settings";
 import type { SidebarWorkspaceTrailing } from "@/hooks/use-settings";
 import { useCompactTimeAgo } from "@/hooks/use-compact-time-ago";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 export type { SidebarWorkspaceTrailing };
 
@@ -51,7 +52,12 @@ export function SidebarWorkspaceTrailingContent({
 function WorkspaceTimestamp({ enteredAt }: { enteredAt: Date }) {
   const label = useCompactTimeAgo(enteredAt);
   return (
-    <Text style={styles.timestamp} numberOfLines={1} testID="sidebar-workspace-timestamp">
+    <Text
+      style={styles.timestamp}
+      numberOfLines={1}
+      testID="sidebar-workspace-timestamp"
+      dataSet={CODE_SURFACE_DATASET}
+    >
       {label}
     </Text>
   );
@@ -62,6 +68,7 @@ const styles = StyleSheet.create((theme) => ({
   // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
   // with the label naming the group.
   timestamp: {
+    fontFamily: theme.fontFamily.mono,
     height: 20,
     lineHeight: 20,
     color: theme.colors.foregroundExtraMuted,

@@ -173,7 +173,7 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
             contentContainerStyle={styles.codeHorizontalContent}
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
-              <Text selectable style={styles.scrollText}>
+              <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
                 <Text style={styles.shellPrompt}>$ </Text>
                 {normalizedCommand}
                 {hasOutput ? `\n\n${commandOutput}` : ""}
@@ -217,7 +217,7 @@ function WorktreeSetupDetailSection({
             contentContainerStyle={styles.codeHorizontalContent}
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
-              <Text selectable style={styles.scrollText}>
+              <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
                 {hasLog ? setupLog : `Preparing worktree ${branchName} at ${worktreePath}`}
               </Text>
             </View>
@@ -299,11 +299,11 @@ function parseSubAgentLog(log: string): ParsedSubAgentLog {
 function SubAgentActionRow({ action }: { action: SubAgentActivityRow }) {
   return (
     <View style={styles.subAgentActionRow}>
-      <Text selectable style={styles.subAgentActionTool}>
+      <Text selectable style={styles.subAgentActionTool} dataSet={CODE_SURFACE_DATASET}>
         {formatSubAgentToolName(action.toolName)}
       </Text>
       {action.summary ? (
-        <Text selectable style={styles.subAgentActionSummary}>
+        <Text selectable style={styles.subAgentActionSummary} dataSet={CODE_SURFACE_DATASET}>
           {action.summary}
         </Text>
       ) : null}
@@ -335,14 +335,14 @@ function SubAgentLogText({
 }) {
   if (activityLog.length > 0) {
     return (
-      <Text selectable style={styles.scrollText}>
+      <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
         {activityLog}
       </Text>
     );
   }
   if (!hasActions) {
     return (
-      <Text selectable style={styles.scrollText}>
+      <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
         {fallbackHeader}
       </Text>
     );
@@ -382,7 +382,7 @@ function SubAgentDetailSection({
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
               {childSessionId ? (
-                <Text selectable style={styles.subAgentSessionText}>
+                <Text selectable style={styles.subAgentSessionText} dataSet={CODE_SURFACE_DATASET}>
                   session {childSessionId}
                 </Text>
               ) : null}

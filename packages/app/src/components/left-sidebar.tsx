@@ -61,6 +61,7 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import { PluginSidebarItems } from "@/plugins";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
 
@@ -271,6 +272,7 @@ function FooterTextButton({
             <Text
               numberOfLines={1}
               style={hovered || pressed ? styles.footerWordHovered : styles.footerWord}
+              dataSet={CODE_SURFACE_DATASET}
             >
               {word}
             </Text>
@@ -313,6 +315,7 @@ function FooterAddProjectButton({
             <Text
               numberOfLines={1}
               style={hovered || pressed ? styles.footerWordHovered : styles.footerWord}
+              dataSet={CODE_SURFACE_DATASET}
             >
               {SIDEBAR_FOOTER_WORDS.addProject}
             </Text>
@@ -700,7 +703,12 @@ function DesktopSidebar({
                   accessibilityLabel={`Development build: ${DEV_BUILD_LABEL}`}
                 >
                   <GitBranch size={12} color={theme.colors.accentForeground} />
-                  <Text numberOfLines={1} ellipsizeMode="tail" style={styles.devBuildBadgeText}>
+                  <Text
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                    style={styles.devBuildBadgeText}
+                    dataSet={CODE_SURFACE_DATASET}
+                  >
                     {DEV_BUILD_LABEL}
                   </Text>
                 </View>
@@ -934,6 +942,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accent,
   },
   devBuildBadgeText: {
+    fontFamily: theme.fontFamily.mono,
     minWidth: 0,
     flexShrink: 1,
     color: theme.colors.accentForeground,

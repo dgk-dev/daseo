@@ -173,8 +173,9 @@ export default {
       // Daseo delta 64: side-button digital assistant → paseo://quick-ask.
       withAndroidAssistantEntry,
       // Daseo delta 51: NAVER's D2Coding, a monospace whose Hangul sits on the same grid as
-      // its Latin, for code and machine-shaped text. Android here; web loads the same files
-      // through src/styles/bundled-fonts.web.ts.
+      // its Latin, for code and machine-shaped text. Delta 172: SUIT (static weights the app
+      // uses: 400, 500, 600, 700) for the interface and the conversation. Android here; web
+      // loads D2Coding and SUIT's variable woff2 through src/styles/bundled-fonts.web.ts.
       [
         "expo-font",
         {
@@ -185,6 +186,15 @@ export default {
                 fontDefinitions: [
                   { path: "./assets/fonts/D2Coding-Regular.ttf", weight: 400 },
                   { path: "./assets/fonts/D2Coding-Bold.ttf", weight: 700 },
+                ],
+              },
+              {
+                fontFamily: "SUIT",
+                fontDefinitions: [
+                  { path: "./assets/fonts/SUIT-Regular.ttf", weight: 400 },
+                  { path: "./assets/fonts/SUIT-Medium.ttf", weight: 500 },
+                  { path: "./assets/fonts/SUIT-SemiBold.ttf", weight: 600 },
+                  { path: "./assets/fonts/SUIT-Bold.ttf", weight: 700 },
                 ],
               },
             ],

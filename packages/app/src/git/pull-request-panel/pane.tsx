@@ -87,6 +87,7 @@ import {
   sectionKitStyles,
   successColorMapping,
 } from "./section-kit";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleX = withUnistyles(CircleX);
@@ -1153,7 +1154,7 @@ function ThreadBlock({
   return (
     <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <Pressable onPress={handleHeaderPress} style={threadHeaderPressableStyle}>
-        <Text style={styles.threadPath} numberOfLines={1}>
+        <Text style={styles.threadPath} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
           {thread.location
             ? formatPullRequestThreadPath(thread.location)
             : t("workspace.git.pr.thread.discussion")}

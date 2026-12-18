@@ -1,5 +1,6 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 /**
  * Daseo delta 89: a sidebar section title drawn as a terminal rule, `── workspaces ──`. The rule
@@ -18,21 +19,22 @@ export function SidebarSectionRule({
 }) {
   return (
     <View style={styles.row}>
-      <Text style={styles.rule} selectable={false} aria-hidden>
+      <Text style={styles.rule} selectable={false} aria-hidden dataSet={CODE_SURFACE_DATASET}>
         {"── "}
       </Text>
       <Text
         style={[styles.title, tone === "warning" && styles.warningTitle]}
         numberOfLines={1}
         selectable={false}
+        dataSet={CODE_SURFACE_DATASET}
       >
         {title}
       </Text>
-      <Text style={styles.rule} selectable={false} aria-hidden>
+      <Text style={styles.rule} selectable={false} aria-hidden dataSet={CODE_SURFACE_DATASET}>
         {" ──"}
       </Text>
       {trailing ? (
-        <Text style={styles.trailing} selectable={false} aria-hidden>
+        <Text style={styles.trailing} selectable={false} aria-hidden dataSet={CODE_SURFACE_DATASET}>
           {trailing}
         </Text>
       ) : null}

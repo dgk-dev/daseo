@@ -21,6 +21,7 @@ import {
   type TaskBoardLabelOptions,
   type TaskBoardSummary,
 } from "./summary";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 /** The viewed agent's task list, or undefined when it has none (Daseo delta 95). */
 export function useAgentTasks(serverId: string, agentId: string | null): TodoEntry[] | undefined {
@@ -223,7 +224,12 @@ function FoldedSectionLine({
       testID={`task-sidebar-section-${sectionKey}-header`}
     >
       <TaskStateMarker state={sectionKey} variant="sidebar" />
-      <Text style={styles.foldedText} numberOfLines={1} selectable={false}>
+      <Text
+        style={styles.foldedText}
+        numberOfLines={1}
+        selectable={false}
+        dataSet={CODE_SURFACE_DATASET}
+      >
         {formatFoldedTaskSection(sectionKey, count, collapsed)}
       </Text>
     </Pressable>

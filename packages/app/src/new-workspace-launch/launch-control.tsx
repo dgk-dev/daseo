@@ -31,6 +31,7 @@ import {
   terminalLaunchTarget,
   type LaunchTarget,
 } from "./target";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedMessageCircle = withUnistyles(MessageCircle);
 const ThemedSquareTerminal = withUnistyles(SquareTerminal);
@@ -72,7 +73,10 @@ function LaunchProfileMenuItem({
       selected={selected}
       leading={leading}
     >
-      {profile.name} <Text style={styles.command}>{commandPreview}</Text>
+      {profile.name}{" "}
+      <Text style={styles.command} dataSet={CODE_SURFACE_DATASET}>
+        {commandPreview}
+      </Text>
     </DropdownMenuItem>
   );
 }

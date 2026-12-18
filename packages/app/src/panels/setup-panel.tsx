@@ -343,11 +343,13 @@ function SetupCommandRow({
         <View style={styles.commandStatusIcon}>
           <CommandStatusIcon status={command.status} />
         </View>
-        <Text style={styles.commandText} numberOfLines={1}>
+        <Text style={styles.commandText} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
           {command.command}
         </Text>
         {command.durationMs != null ? (
-          <Text style={styles.commandDuration}>{formatDuration(command.durationMs)}</Text>
+          <Text style={styles.commandDuration} dataSet={CODE_SURFACE_DATASET}>
+            {formatDuration(command.durationMs)}
+          </Text>
         ) : null}
         <SetupCommandChevron showDetail={showDetail} />
       </Pressable>
@@ -529,11 +531,13 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   commandText: {
+    fontFamily: theme.fontFamily.mono,
     flex: 1,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
   },
   commandDuration: {
+    fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.xs,
     color: theme.colors.foregroundMuted,
     flexShrink: 0,
