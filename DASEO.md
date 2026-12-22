@@ -4932,7 +4932,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        waits still run. A call that fails sooner answers 50 ms after it arrived, so siblings still
        on their way are dropped too, and the dropped calls answer at the same moment, so a script
        that retries on a failure is never dropped. The spread of same-turn calls from Pi's MCP
-       client was at most 14 ms (p99 0.4 ms) with no reordering in 2,500 batches.
+       client was at most 14 ms (p99 0.4 ms) with no reordering in 2,500 batches. A call the input
+       schema refuses counts as a failed call since delta 176.
      - **Time limits.** The broker's timeout starts when a call is sent, not queued. A waiting call
        sends an MCP progress notification every 10 s, which restarts the 60 s limit of Pi's
        adapter. A call given up while it waited (stop, timeout, closed connection) never runs: the
@@ -4945,7 +4946,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        requested text, which can be a stored secret.
      - **Snapshot.** A document without a body is polled for up to 1 s, then answered with a note.
        A text field shows `value="…"` (100 characters) only when `browser_fill` or `browser_type`
-       from the agent itself wrote exactly what it still holds; every other non-empty one, and any
+       from the agent itself wrote what it still holds (since delta 176 also as the page formats it);
+       every other non-empty one, and any
        password, one-time-code, or `cc-*` field, shows `filled=true`. An input's value and a
        textarea's text no longer serve as a name or child text, which had shown prefilled values. A
        select shows its chosen option. "The agent itself" is a request with the capability token
@@ -4954,7 +4956,7 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        credential tool.
      - **Click and navigation.** A click, or Enter or Space on a ref, that starts a navigation to
        another document answers when it commits (at most 5 s, or when the tab stops loading), as
-       back, forward, and reload do. It used to answer when the navigation started, so an ordered
+       back, forward, and reload do; since delta 176 the text says which it was. It used to answer when the navigation started, so an ordered
        read behind it still read the old page 20 of 20 times on a server that takes 80 ms.
      - **Settle.** An attribute written with the value it already has is no change.
      - **Tabs.** `keepOpen: "<reason>"` on `browser_new_tab`, or `browser_keep_tab` later, marks a
@@ -4978,6 +4980,48 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/desktop/src/features/browser-webviews/index.ts`,
        `packages/app/src/desktop/browser/provenance/{state,auto-close,sweeper}.ts`,
        `packages/app/src/desktop/browser/automation/handler.ts`.
+175. **An agent is never told a browser action worked, or shown an old page as the new one, when that
+     is not so** (delta 176) — the audit of delta 175 on an isolated daemon and Electron, and a
+     replay of 30 days of sessions, 2026-12-22.
+     - **Refused input.** A call its input schema refuses (`-32602`) never reached the queue, so an
+       upload without `filePaths` was refused and the submit sent with it went through (20 such
+       groups in 30 days). It now takes its place in the lane as a failed call of its kind
+       (`onInputRefused` on the tool), and answers when its lane lets it, with the same text as
+       before. The MCP SDK validates before any tool code runs, so `agent/mcp-server.ts` wraps the
+       SDK's `tools/call` handler through its public `setRequestHandler`; validation stays the
+       SDK's. The in-process catalog (`executeTool`, OMP) does the same.
+     - **Navigation text.** Committed: as before. Not committed after 5 s: the text says the tab still
+       shows the previous page and names the wait to use. Ended without a page (a download, a 204):
+       it says so. Ended on the browser's error page: it names the net error. The call stays
+       `ok: true` in every case.
+     - **Which wait is safe while a navigation is pending** (measured with a 7 s page, a 7 s redirect,
+       a server that never answers, and a 204 and a download after 7 s): `url` misses the page after
+       a redirect; `load`, `networkidle`, and `settled` all succeeded on the previous page after the
+       late 204 and download. So `load` now follows the pending navigation (`pendingUrl` in
+       `load-tracker.ts`) and fails when it ends without a page, and it is the only wait the text
+       names.
+     - **Select.** The field is read back after its events and one microtask. When the page changed it,
+       the call stays `ok` (some menus act on the choice and reset themselves) and the text adds what
+       the field shows now (`changedAfterwards`, optional on the wire), without the label for a
+       credential tool or a sensitive field.
+     - **Formatted values.** A field counts as the agent's own text when both strings hold the same
+       letters and digits in the same order, so 01012345678 shows as `010-1234-5678`. What is shown
+       is the field's text as it stands; a changed sign or decimal point is visible.
+     - **Closed tab.** A command whose tab is destroyed while it runs answers `browser_tab_not_found`
+       ("The tab was closed while this command ran."), at the latest a second after the close
+       (`closed-tab.ts`). It used to answer Electron's "Object has been destroyed", or nothing.
+     - **Wait before its action.** The dropped action's text says to send it before the wait.
+     - **Auto-close.** The creator is asked again right before each close, so an agent that was
+       followed up after the sweep began keeps its tab. That lookup comes first; nothing is awaited
+       between the last check and the close.
+     - **Checks.** The files of delta 175, `closed-tab.test.ts`, `load-tracker.test.ts`,
+       `input-effect.test.ts`, and `runBrowserTruthRegression` in the desktop browser E2E. That one
+       also connects as an agent itself: `e2e/support/mcp-config-agent.mjs` is an ACP agent that
+       writes down the MCP URL and token the daemon hands it.
+     - **Key files:** `packages/server/src/server/agent/mcp-server.ts`,
+       `packages/server/src/server/browser-tools/{call-queue,tools}.ts`,
+       `packages/desktop/src/features/browser-automation/{input-effect,service,load-tracker,closed-tab,snapshot-engine,aria-snapshot-script}.ts`,
+       `packages/app/src/desktop/browser/provenance/sweeper.ts`.
 
 ## Build & ship (Mac mini)
 

@@ -54,6 +54,10 @@ describe("one agent's browser calls through the MCP endpoint", () => {
 
   const sentCommands = () => sent.map((request) => request.command.command);
 
+  const untilSent = (commands: string[]) => expect.poll(sentCommands).toEqual(commands);
+  const textOf = (result: unknown) =>
+    (result as { content: Array<{ text?: string }> }).content.map((part) => part.text).join("\n");
+
   function answer(index: number): void {
     const requestId = sent[index]?.requestId;
     if (!requestId) throw new Error(`No browser command ${index} was sent`);
@@ -87,6 +91,55 @@ describe("one agent's browser calls through the MCP endpoint", () => {
       orders.add(sentCommands().join(" "));
     }
     expect([...orders]).toEqual(["fill click snapshot"]);
+  });
+
+  // Daseo delta 176: the SDK refuses such a call before the tool's handler sees it.
+  test("an action behind a call whose input was refused is not run; the next turn's is", async () => {
+    const client = await connect();
+    const submit = { name: "browser_click", arguments: { ...TAB, ref: "@e9" } };
+    const alone = await client.callTool({ name: "browser_upload", arguments: { ...TAB } });
+    const [upload, click, snapshot] = await Promise.all([
+      client.callTool({ name: "browser_upload", arguments: { ...TAB } }),
+      client.callTool(submit),
+      client.callTool({ name: "browser_snapshot", arguments: { ...TAB } }),
+      untilSent(["snapshot"]).then(() => answer(0)),
+    ]);
+    expect(upload).toEqual(alone);
+    expect(upload.isError).toBe(true);
+    expect(textOf(upload)).toBe(
+      "MCP error -32602: Input validation error: Invalid arguments for tool browser_upload: Required: a ref (like @e12) from browser_snapshot or browser_find (role, name) of the same tab. at ref\nInvalid input at filePaths",
+    );
+    expect(textOf(click)).toBe(
+      "Not executed: an earlier action in this turn failed (browser_upload).",
+    );
+    expect(snapshot.isError).not.toBe(true);
+    expect(sentCommands()).toEqual(["snapshot"]);
+
+    const next = client.callTool(submit);
+    await untilSent(["snapshot", "click"]);
+    answer(1);
+    await next;
+  });
+
+  test("a refused call leaves earlier calls alone, and a refused read cancels nothing", async () => {
+    const client = await connect();
+    const first = client.callTool({
+      name: "browser_fill",
+      arguments: { ...TAB, ref: "@e1", value: "a" },
+    });
+    const refusedRead = client.callTool({
+      name: "browser_find",
+      arguments: { ...TAB, limit: "x" },
+    });
+    const click = client.callTool({ name: "browser_click", arguments: { ...TAB, ref: "@e2" } });
+    await untilSent(["fill"]);
+    await settle(100);
+    answer(0);
+    await untilSent(["fill", "click"]);
+    answer(1);
+    expect((await refusedRead).isError).toBe(true);
+    expect((await first).isError).not.toBe(true);
+    expect((await click).isError).not.toBe(true);
   });
 
   // The client of a pre-2026 connection cancels by POSTing `notifications/cancelled`, not by

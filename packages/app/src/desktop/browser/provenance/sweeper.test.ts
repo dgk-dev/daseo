@@ -122,6 +122,19 @@ const ARCHIVED: BrowserAutoCloseCreatorSnapshot = {
   archivedAt: "2026-11-13T00:00:00.000Z",
 };
 
+/** The sweep's first lookup finds an archived creator; every later one gets `later`. */
+function creatorAnswersInTurn(
+  later: () => BrowserAutoCloseCreatorSnapshot,
+): Pick<BrowserAutoCloseSweepPorts, "fetchAgent"> {
+  let asked = 0;
+  return {
+    fetchAgent: async () => {
+      asked += 1;
+      return asked === 1 ? ARCHIVED : later();
+    },
+  };
+}
+
 describe("BrowserAutoCloseSweeper (delta 98)", () => {
   beforeEach(async () => {
     storage.clear();
@@ -311,6 +324,28 @@ describe("BrowserAutoCloseSweeper (delta 98)", () => {
         .recentlyClosedByWorkspace[KEY]?.map((entry) => entry.browserId)
         .sort(),
     ).toEqual([plain.browserId, filled.browserId].sort());
+  });
+
+  // Delta 176: between the sweep's lookup and the close.
+  test("an agent that is at work again right before the close keeps its tab", async () => {
+    const main = new FakeMain();
+    main.mode = "on";
+    const tab = agentOpensTab("agent-a", "https://back.test/");
+    const ports = creatorAnswersInTurn(() => ({ status: "running", archivedAt: null }));
+    expect((await sweeperFor(main, {}, undefined, ports).sweep()).closed).toEqual([]);
+    expect(layoutBrowserIds()).toEqual([tab.browserId]);
+  });
+
+  test("a tab a person uses while the creator is asked again stays", async () => {
+    const main = new FakeMain();
+    main.mode = "on";
+    const tab = agentOpensTab("agent-a", "https://used.test/");
+    const ports = creatorAnswersInTurn(() => {
+      useBrowserProvenanceStore.getState().humanUsed({ browserId: tab.browserId });
+      return ARCHIVED;
+    });
+    expect((await sweeperFor(main, {}, undefined, ports).sweep()).closed).toEqual([]);
+    expect(layoutBrowserIds()).toEqual([tab.browserId]);
   });
 
   describe("a scheduled run's agent (delta 175)", () => {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type {
   BrowserAutomationCommand,
   BrowserAutomationConsoleLogEntry,
@@ -654,6 +654,14 @@ function requireSnapshotRefs(result: Awaited<ReturnType<BrowserAutomationHarness
   });
 }
 
+/** What the page and Chromium do to a navigation an input started. */
+interface NavigatingTab {
+  setLoading(loading: boolean): void;
+  start(url: string): void;
+  commit(url: string): void;
+  fail(code: number, name: string): void;
+}
+
 describe("executeAutomationCommand", () => {
   test("list tabs without a workspace reports every live registered tab", () => {
     const registry = new FakeRegistry();
@@ -1049,6 +1057,113 @@ describe("executeAutomationCommand", () => {
       expect(await click).toMatchObject({ ok: true, result: { command: "click" } });
     },
   );
+
+  /** A click or Enter that starts a navigation the test then ends (delta 176). */
+  async function inputNavigation(command: "click" | "keypress", end: (tab: NavigatingTab) => void) {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.inputProbeEffect = { kind: "none" };
+    let started = (_url: string, _sameDocument: boolean) => {};
+    let failed = (_url: string, _code: number, _name: string) => {};
+    Object.assign(browser.tab, {
+      // Subscribed right before the input goes out, which starts the navigation.
+      onMainFrameNavigationStarted: (listener: typeof started) => {
+        started = listener;
+        queueMicrotask(() => {
+          browser.tab.loading = true;
+          listener("https://a.test/next", false);
+        });
+        return () => {};
+      },
+      onMainFrameLoadFailed: (listener: typeof failed) => {
+        failed = listener;
+        return () => {};
+      },
+    });
+    await browser.snapshot();
+    const answered = browser.execute(
+      command === "click"
+        ? {
+            command,
+            args: {
+              browserId: BROWSER_A,
+              ref: "@e4",
+              button: "left",
+              doubleClick: false,
+              modifiers: [],
+            },
+          }
+        : { command, args: { browserId: BROWSER_A, ref: "@e4", key: "Enter" } },
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    end({
+      setLoading: (loading) => {
+        browser.tab.loading = loading;
+      },
+      start: (url) => started(url, false),
+      commit: (url) => browser.tab.navigationListener?.(url),
+      fail: (code, name) => failed("https://a.test/next", code, name),
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const action = await answered;
+    if (!action.ok || !("effect" in action.result)) throw new Error("expected an effect");
+    return action.result.effect;
+  }
+
+  describe("how a navigation an input started ended (delta 176)", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const STARTED = "navigation started to https://a.test/next";
+    test.each([
+      {
+        name: "commits",
+        end: (tab: NavigatingTab) => tab.commit("https://a.test/next"),
+        says: STARTED,
+      },
+      {
+        name: "is still waiting for the server after 5 s",
+        end: () => {},
+        says: `${STARTED}, but the new page has not arrived after 5 s; the tab still shows the previous page. To wait for it, call browser_wait with load "load" and timeoutMs 30000`,
+      },
+      {
+        name: "ends without a page",
+        end: (tab: NavigatingTab) => {
+          tab.fail(-3, "ERR_ABORTED");
+          tab.setLoading(false);
+        },
+        says: `${STARTED} and ended without a new page (a download or an empty answer); the tab still shows the previous page`,
+      },
+      {
+        name: "is replaced by another navigation, with the tab not loading in between",
+        end: (tab: NavigatingTab) => {
+          tab.fail(-3, "ERR_ABORTED");
+          tab.setLoading(false);
+          setTimeout(() => {
+            tab.setLoading(true);
+            tab.start("https://a.test/other");
+          }, 25);
+          setTimeout(() => tab.commit("https://a.test/other"), 500);
+        },
+        says: STARTED,
+      },
+      {
+        name: "fails",
+        end: (tab: NavigatingTab) => {
+          tab.fail(-102, "ERR_CONNECTION_REFUSED");
+          tab.setLoading(false);
+        },
+        says: `${STARTED} and failed: ERR_CONNECTION_REFUSED; the tab shows the browser's error page`,
+      },
+    ])("$name", async ({ end, says }) => {
+      expect(await inputNavigation("click", end)).toBe(says);
+      expect(await inputNavigation("keypress", end)).toBe(says);
+    });
+  });
 
   test("click options choose the trusted mouse button, double-click count, and modifiers", async () => {
     const browser = new BrowserAutomationHarness();
@@ -2272,6 +2387,49 @@ describe("executeAutomationCommand", () => {
       vi.useRealTimers();
     }
   });
+
+  test.each([
+    { name: "commits", commits: true, answer: { ok: true, result: { matched: "load" } } },
+    {
+      name: "ends without a page",
+      commits: false,
+      answer: {
+        ok: false,
+        error: {
+          message:
+            "The navigation to https://a.test/next ended without a new page (a download or an empty answer); the tab still shows the previous page.",
+        },
+      },
+    },
+  ])(
+    "wait load follows a navigation that is still pending: it $name (delta 176)",
+    async ({ commits, answer }) => {
+      vi.useFakeTimers();
+      try {
+        const browser = new BrowserAutomationHarness();
+        browser.tab.loading = true;
+        Object.assign(browser.tab, {
+          getLoadingInfo: () => ({
+            loadingForMs: 5_000,
+            url: "https://a.test/next",
+            pendingUrl: "https://a.test/next",
+          }),
+        });
+        const pending = browser.execute({
+          command: "wait",
+          args: { browserId: BROWSER_A, load: "load", timeoutMs: 20_000 },
+        });
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (commits) browser.tab.navigationListener?.("https://a.test/next");
+        await vi.advanceTimersByTimeAsync(100);
+        browser.tab.loading = false;
+        await vi.advanceTimersByTimeAsync(100);
+        await expect(pending).resolves.toMatchObject(answer);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   test("reload that never commits returns without a status once loading stops", async () => {
     vi.useFakeTimers();

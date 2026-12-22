@@ -659,6 +659,49 @@ describe("field values in snapshots (delta 175)", () => {
     expect(changed).not.toContain("page@changed.it");
   });
 
+  // Delta 176. The page rewrites the field while it handles the agent's input event.
+  function renderFormatting(format: (value: string) => string): HTMLInputElement {
+    render('<input aria-label="Phone">');
+    const input = document.querySelector("input") as HTMLInputElement;
+    input.addEventListener("input", () => {
+      input.value = format(input.value);
+    });
+    return input;
+  }
+
+  it.each([
+    ["01012345678", "010-1234-5678"],
+    ["1000", "1,000"],
+    ["-1.5", "1 5"],
+    ["서울 강남", "서울/강남"],
+  ])("shows %s as the page formats it: %s", async (written, formatted) => {
+    renderFormatting(() => formatted);
+    await write("textbox", written, true);
+    expect(await snapshot()).toContain(`- textbox "Phone" [value="${formatted}"`);
+  });
+
+  it.each([
+    ["1000", "10000"],
+    ["abc", "ABC"],
+    ["--", "//"],
+  ])("does not show a value with other letters or digits than %s: %s", async (written, now) => {
+    renderFormatting(() => now);
+    await write("textbox", written, true);
+    const text = await snapshot();
+    expect(text).toContain('- textbox "Phone" [filled=true');
+    expect(text).not.toContain(now);
+  });
+
+  it("never shows a credential tool's value that reduces to an earlier write of the agent", async () => {
+    const input = renderFormatting((value) => value);
+    await write("textbox", "4242 1111", true);
+    await write("textbox", "4242-1111", false);
+    expect(input.value).toBe("4242-1111");
+    const text = await snapshot();
+    expect(text).toContain('- textbox "Phone" [filled=true');
+    expect(text).not.toContain("4242");
+  });
+
   it("cuts a long value at 100 characters", async () => {
     render('<input aria-label="Note">');
     await write("textbox", "x".repeat(150), true);
@@ -744,6 +787,47 @@ describe("field values in snapshots (delta 175)", () => {
     expect(chosen()).toBe("KR");
     expect(await snapshot()).toContain('- combobox "Country" [value="South Korea"');
     expect(await choose("a")).toEqual({ ok: true, value: "a" });
+  });
+
+  describe("a choice the page changes afterwards (delta 176)", () => {
+    const putBack = {
+      "in its change handler": (undo: () => void) => undo(),
+      "in a microtask of it": (undo: () => void) => void Promise.resolve().then(undo),
+    };
+    function renderUndoing(how: keyof typeof putBack, attribute = "", undoTo = "US"): void {
+      render(COUNTRIES.replace("<select", `<select ${attribute}`));
+      const select = document.querySelector("select") as HTMLSelectElement;
+      select.value = "US";
+      const undo = () => {
+        select.value = undoTo;
+      };
+      select.addEventListener("change", putBack[how].bind(null, undo));
+    }
+
+    it.each(Object.keys(putBack) as Array<keyof typeof putBack>)(
+      "says what the field shows when it is put back %s",
+      async (how) => {
+        renderUndoing(how);
+        expect(await choose("KR")).toEqual({
+          ok: true,
+          value: "KR",
+          changedAfterwards: { label: "United States" },
+        });
+        expect(chosen()).toBe("US");
+      },
+    );
+
+    it("says when nothing is chosen any more", async () => {
+      renderUndoing("in its change handler", "", "no such option");
+      expect(await choose("KR")).toMatchObject({ changedAfterwards: { label: "" } });
+    });
+
+    it("leaves the label out for a credential tool and in a sensitive field", async () => {
+      renderUndoing("in its change handler");
+      expect(await choose("KR", false)).toEqual({ ok: true, value: "KR", changedAfterwards: {} });
+      renderUndoing("in its change handler", 'autocomplete="cc-type"');
+      expect(await choose("KR")).toEqual({ ok: true, value: "KR", changedAfterwards: {} });
+    });
   });
 
   it("refuses an unknown, ambiguous, or disabled option and changes nothing", async () => {

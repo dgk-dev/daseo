@@ -129,7 +129,13 @@ export interface BrowserSelectFailure {
 }
 
 export type BrowserSelectResult =
-  | { ok: true; value: string; label?: string }
+  | {
+      ok: true;
+      value: string;
+      label?: string;
+      /** Delta 176: the page changed the field afterwards; the label only for a caller that may see it. */
+      changedAfterwards?: { label?: string };
+    }
   | BrowserRefFailure
   | BrowserSelectFailure;
 
@@ -480,11 +486,18 @@ function readSelectResult(value: unknown): BrowserSelectResult {
       ok: true,
       value: record.value,
       ...(typeof record.label === "string" ? { label: record.label } : {}),
+      ...readChangedAfterwards(record.changedAfterwards),
     };
   }
   return isActionFailure(value)
     ? { ok: false, reason: value.reason }
     : { ok: false, reason: "stale_ref" };
+}
+
+function readChangedAfterwards(value: unknown): { changedAfterwards?: { label?: string } } {
+  if (!value || typeof value !== "object") return {};
+  const label = readString((value as Record<string, unknown>).label);
+  return { changedAfterwards: label === null ? {} : { label } };
 }
 
 function readActionResult(value: unknown): BrowserRefActionResult {
@@ -924,13 +937,14 @@ function buildFillScript(
 // Daseo delta 175. An exact value wins, then an exact label (trimmed, whitespace collapsed, any
 // case). Assigning an unknown value blanked the field and reported success. Everything is decided
 // before the element is touched, and the answer never repeats what was asked for: a credential tool
-// passes stored text through here.
+// passes stored text through here. Delta 176: the field is read back after its events and one
+// microtask (React and Vue put a value back there), since the page may undo the choice.
 function buildSelectScript(
   metadata: BrowserRefMetadata,
   value: string,
   valueVisible: boolean,
 ): string {
-  return String.raw`(() => {
+  return String.raw`(async () => {
     ${FIELD_WRITES_SOURCE}
     const resolved = ${buildResolveExpression(metadata)};
     if (!resolved.ok) return resolved;
@@ -974,7 +988,14 @@ function buildSelectScript(
     element.selectedIndex = choice.index;
     element.dispatchEvent(new view.Event('input', { bubbles: true }));
     element.dispatchEvent(new view.Event('change', { bubbles: true }));
-    return answer;
+    await null;
+    if (element.value === answer.value) return answer;
+    const current = Array.from(element.options).find((option) => option.selected);
+    const visible = ${valueVisible} && !holdsSensitiveValue(element);
+    return {
+      ...answer,
+      changedAfterwards: visible ? { label: current ? cut(labelOf(current)) : '' } : {},
+    };
   })()`;
 }
 

@@ -3509,6 +3509,38 @@ describe("browser calls of one turn (delta 175)", () => {
     );
   });
 
+  test.each([
+    { changedAfterwards: { label: "Ex" }, says: ': it now shows "Ex"' },
+    { changedAfterwards: { label: "" }, says: ": nothing is chosen in it now" },
+    { changedAfterwards: {}, says: "" },
+  ])(
+    "a choice the page put back says so (delta 176): $says",
+    async ({ changedAfterwards, says }) => {
+      const harness = new BrowserToolHarness();
+      harness.broker.queueResponses({
+        requestId: "req",
+        ok: true,
+        result: {
+          command: "select",
+          browserId: BROWSER_ID,
+          ref: "@e3",
+          value: "y",
+          label: "Why",
+          changedAfterwards,
+        },
+      });
+      const response = await harness.execute("browser_select", {
+        ...tab,
+        ref: "@e3",
+        value: "Why",
+      });
+      expect(response.structuredContent).toMatchObject({ ok: true });
+      expect(response.content[0]?.text).toBe(
+        `Selected "Why" (value "y") in browser element @e3, but the page changed the field afterwards${says}.`,
+      );
+    },
+  );
+
   test("a choice matched by its label names both", async () => {
     const harness = new BrowserToolHarness();
     harness.broker.queueResponses({

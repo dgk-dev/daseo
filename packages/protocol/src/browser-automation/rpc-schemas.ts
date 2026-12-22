@@ -784,6 +784,11 @@ export const BrowserAutomationSelectResultSchema = z.object({
   value: z.string(),
   /** Daseo delta 175: the chosen option's label, when the request matched the label. */
   label: z.string().optional(),
+  /**
+   * Daseo delta 176: the page changed the field after the choice. `label` is what it shows now
+   * ("" when nothing is chosen), left out when the caller may not see the field's value.
+   */
+  changedAfterwards: z.object({ label: z.string().optional() }).optional(),
 });
 
 export const BrowserAutomationHoverResultSchema = z.object({

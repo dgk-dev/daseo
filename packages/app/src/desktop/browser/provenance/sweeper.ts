@@ -239,13 +239,18 @@ export class BrowserAutoCloseSweeper {
   private async closeDue(due: SweepCandidate[], afterMs: number): Promise<string[]> {
     const closed: string[] = [];
     const browserHost = this.ports.getBrowserHost();
-    for (const candidate of due) {
-      // Re-checked one at a time right before closing: a person may have shown or used the tab,
-      // or an agent may have commanded it, since the sweep started.
-      if (!this.stillDue(candidate, afterMs)) continue;
+    for (const found of due) {
+      // Re-checked one at a time right before closing: a person may have shown or used the tab, an
+      // agent may have commanded it, or its creator may be at work again, since the sweep started.
+      // The creator is asked first, so nothing is awaited between the last check and the close.
+      const creators = await this.lookUpCreators(new Set([found.creatorAgentId]));
+      const creator = creators.get(found.creatorAgentId) ?? { kind: "unknown" };
+      const decision = this.decideNow(found, creator, afterMs);
+      if (!decision.close) continue;
+      const candidate = { ...found, decision };
       const live = await browserHost?.autoCloseCheck?.([candidate.browserId]);
       if (!live || live.mode !== "on" || isBlocked(candidate, live.blockers)) continue;
-      if (!this.stillDue(candidate, afterMs)) continue;
+      if (!this.decideNow(candidate, creator, afterMs).close) continue;
       const record = getBrowserRecord(candidate.browserId);
       await this.ports.closeTab(candidate);
       useBrowserProvenanceStore.getState().recordClosed({
@@ -264,7 +269,11 @@ export class BrowserAutoCloseSweeper {
     return closed;
   }
 
-  private stillDue(candidate: SweepCandidate, afterMs: number): boolean {
+  private decideNow(
+    candidate: SweepCandidate,
+    creator: CreatorAgentStatus,
+    afterMs: number,
+  ): BrowserAutoCloseDecision {
     const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[candidate.workspaceKey];
     const stillOpen =
       layout !== undefined &&
@@ -274,23 +283,18 @@ export class BrowserAutoCloseSweeper {
           tab.target.kind === "browser" &&
           tab.target.browserId === candidate.browserId,
       );
-    if (!layout || !stillOpen) return false;
-    const decision = decideBrowserAutoClose({
+    if (!layout || !stillOpen) return { close: false, keep: "unknown-origin" };
+    return decideBrowserAutoClose({
       state: useBrowserProvenanceStore.getState(),
       tab: {
         browserId: candidate.browserId,
         focusedInPane: selectedTabIds(layout).has(candidate.tabId),
       },
-      // The creator was looked up moments ago; an archived one stays archived.
-      creator:
-        candidate.decision.reason === "creator-archived"
-          ? { kind: "archived" }
-          : { kind: "active", running: false },
+      creator,
       now: this.now(),
       afterMs,
       ...(this.archivedGraceMs !== undefined ? { archivedGraceMs: this.archivedGraceMs } : {}),
     });
-    return decision.close;
   }
 }
 

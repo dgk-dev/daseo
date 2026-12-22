@@ -358,6 +358,23 @@ const resultParseCases = [
     expected: { command: "select", browserId: BROWSER_ID, ref: "@e3", value: "us" },
   },
   {
+    name: "select the page changed afterwards",
+    result: {
+      command: "select",
+      browserId: BROWSER_ID,
+      ref: "@e3",
+      value: "us",
+      changedAfterwards: { label: "Choose" },
+    },
+    expected: {
+      command: "select",
+      browserId: BROWSER_ID,
+      ref: "@e3",
+      value: "us",
+      changedAfterwards: { label: "Choose" },
+    },
+  },
+  {
     name: "hover",
     result: { command: "hover", browserId: BROWSER_ID, ref: "@e4" },
     expected: { command: "hover", browserId: BROWSER_ID, ref: "@e4" },

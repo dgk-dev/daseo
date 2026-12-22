@@ -592,7 +592,11 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
   const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
 
-  const parseToolInput = async (tool: PaseoToolDefinition, input: unknown): Promise<unknown> => {
+  const parseToolInput = async (
+    tool: PaseoToolDefinition,
+    input: unknown,
+    context: PaseoToolExecutionContext,
+  ): Promise<unknown> => {
     const inputSchema = tool.inputSchema;
     if (!inputSchema) {
       return input;
@@ -604,7 +608,12 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       typeof (inputSchema as { safeParseAsync?: unknown }).safeParseAsync === "function"
         ? (inputSchema as z.ZodType)
         : z.object(inputSchema as z.ZodRawShape).passthrough();
-    return schema.parseAsync(normalizedInput);
+    const parsed = await schema.safeParseAsync(normalizedInput);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    await tool.onInputRefused?.(normalizedInput, context);
+    throw parsed.error;
   };
 
   const tools = new Map<string, PaseoToolDefinition>();
@@ -621,6 +630,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
       ...(config.normalizeInput ? { normalizeInput: config.normalizeInput } : {}),
+      ...(config.onInputRefused ? { onInputRefused: config.onInputRefused } : {}),
       handler: handler as PaseoToolDefinition["handler"],
     });
   };
@@ -638,7 +648,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       if (!tool) {
         throw new Error(`Daseo tool not found: ${name}`);
       }
-      return tool.handler(await parseToolInput(tool, input), context);
+      return tool.handler(await parseToolInput(tool, input, context), context);
     },
   });
 

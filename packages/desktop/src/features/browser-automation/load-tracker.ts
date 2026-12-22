@@ -12,6 +12,8 @@ export interface LoadingEventSource {
   onStopLoading(listener: () => void): void;
   /** Main-frame, cross-document navigations only. */
   onStartMainFrameNavigation(listener: (url: string) => void): void;
+  /** A main-frame, cross-document navigation committed. */
+  onMainFrameNavigated(listener: () => void): void;
   onDestroyed(listener: () => void): void;
 }
 
@@ -19,11 +21,14 @@ export interface TabLoadingInfo {
   loadingForMs: number;
   /** URL of the navigation in flight, when one started while observed. */
   url: string | null;
+  /** Delta 176: set while that navigation has not committed: the tab still shows its old page. */
+  pendingUrl?: string;
 }
 
 interface LoadState {
   startedAt: number | null;
   navigationUrl: string | null;
+  pendingUrl: string | null;
 }
 
 const loadStates = new Map<number, LoadState>();
@@ -32,7 +37,11 @@ export function observeTabLoading(source: LoadingEventSource, now: () => number 
   if (loadStates.has(source.id)) {
     return;
   }
-  const state: LoadState = { startedAt: source.isLoading() ? now() : null, navigationUrl: null };
+  const state: LoadState = {
+    startedAt: source.isLoading() ? now() : null,
+    navigationUrl: null,
+    pendingUrl: null,
+  };
   loadStates.set(source.id, state);
   source.onStartLoading(() => {
     // A navigation that starts while the previous one is still loading does not
@@ -42,9 +51,14 @@ export function observeTabLoading(source: LoadingEventSource, now: () => number 
   source.onStopLoading(() => {
     state.startedAt = null;
     state.navigationUrl = null;
+    state.pendingUrl = null;
   });
   source.onStartMainFrameNavigation((url) => {
     state.navigationUrl = url;
+    state.pendingUrl = url;
+  });
+  source.onMainFrameNavigated(() => {
+    state.pendingUrl = null;
   });
   source.onDestroyed(() => loadStates.delete(source.id));
 }
@@ -74,5 +88,9 @@ export function tabLoadingInfo(
   // Loading without an observed start (it began before observation): count
   // from the first time it was seen.
   state.startedAt ??= now();
-  return { loadingForMs: Math.max(0, now() - state.startedAt), url: state.navigationUrl };
+  return {
+    loadingForMs: Math.max(0, now() - state.startedAt),
+    url: state.navigationUrl,
+    ...(state.pendingUrl !== null ? { pendingUrl: state.pendingUrl } : {}),
+  };
 }

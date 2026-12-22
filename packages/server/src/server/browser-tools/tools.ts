@@ -32,7 +32,12 @@ import {
   type BrowserAutomationTabReportResult,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserToolsBroker } from "./broker.js";
-import { AgentTabCallQueue, type AgentTabCallBlock, type AgentTabCallKind } from "./call-queue.js";
+import {
+  AgentTabCallQueue,
+  type AgentTabCall,
+  type AgentTabCallBlock,
+  type AgentTabCallKind,
+} from "./call-queue.js";
 import type { BrowserToolsResponsePayload } from "./errors.js";
 import type {
   PaseoToolConfig,
@@ -512,6 +517,29 @@ function blockOfToolResult(result: PaseoToolResult): AgentTabCallBlock {
 
 type BrowserToolHandler = Parameters<RegisterBrowserToolsOptions["registerTool"]>[2];
 
+/** Where a call takes its turn, or null for one that never waits. */
+function agentTabCallPlace(
+  options: RegisterBrowserToolsOptions,
+  name: string,
+  input: unknown,
+  context: PaseoToolExecutionContext | undefined,
+): Pick<
+  AgentTabCall<unknown>,
+  "agentId" | "browserId" | "kind" | "signal" | "onStillQueued"
+> | null {
+  const agentId = options.callerAgentId;
+  const { browserId, action } = (input ?? {}) as { browserId?: unknown; action?: unknown };
+  const kind = agentTabCallKind(name, { action });
+  if (!agentId || !kind || typeof browserId !== "string") return null;
+  return {
+    agentId,
+    browserId,
+    kind,
+    ...(context?.signal ? { signal: context.signal } : {}),
+    ...(context?.keepAlive ? { onStillQueued: context.keepAlive } : {}),
+  };
+}
+
 /** Delta 175: runs an agent's calls on one tab in the order it issued them (call-queue.ts). */
 function inTabOrder(
   options: RegisterBrowserToolsOptions,
@@ -520,19 +548,12 @@ function inTabOrder(
   handler: BrowserToolHandler,
 ): BrowserToolHandler {
   return (input, context) => {
-    const agentId = options.callerAgentId;
-    const browserId: unknown = input?.browserId;
-    const kind = agentTabCallKind(name, input ?? {});
-    if (!agentId || !kind || typeof browserId !== "string") {
-      return handler(input, context);
-    }
+    const place = agentTabCallPlace(options, name, input, context);
+    if (!place) return handler(input, context);
+    const { browserId } = place;
     return queue.run({
-      agentId,
-      browserId,
-      kind,
+      ...place,
       label: typeof input.ref === "string" ? `${name} ${input.ref}` : name,
-      ...(context?.signal ? { signal: context.signal } : {}),
-      ...(context?.keepAlive ? { onStillQueued: context.keepAlive } : {}),
       execute: () => handler(input, context),
       blockOf: blockOfToolResult,
       notExecuted: (message) =>
@@ -544,6 +565,29 @@ function inTabOrder(
           },
           context: { ...resolveBrowserToolContext(options), browserId },
         }),
+    });
+  };
+}
+
+/**
+ * Delta 176: a call whose input was refused takes its turn as a failed call of its kind, so the
+ * actions sent behind it do not run as if it had. Resolves when the refusal may be answered: an
+ * earlier answer could send a corrected call into the lane while it still drops actions.
+ */
+function refusedInTabOrder(
+  options: RegisterBrowserToolsOptions,
+  queue: AgentTabCallQueue,
+  name: string,
+): NonNullable<PaseoToolConfig["onInputRefused"]> {
+  return async (input, context) => {
+    const place = agentTabCallPlace(options, name, input, context);
+    if (!place) return;
+    await queue.run<void>({
+      ...place,
+      label: name,
+      execute: async () => {},
+      blockOf: () => "failed",
+      notExecuted: () => {},
     });
   };
 }
@@ -562,6 +606,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         ...(BROWSER_PARAMETER_ALIASES[name]
           ? { normalizeInput: (input: unknown) => normalizeBrowserToolInput(name, input) }
           : {}),
+        onInputRefused: refusedInTabOrder(options, queue, name),
       },
       inTabOrder(options, queue, name, handler),
     );
@@ -2844,6 +2889,16 @@ function formatMegabytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
+/** Delta 176: some menus act on the choice and reset themselves, so this is no failure. */
+function describeChangeAfterSelect(changed: { label?: string } | undefined): string {
+  if (!changed) return "";
+  const lead = ", but the page changed the field afterwards";
+  if (changed.label === undefined) return lead;
+  return changed.label === ""
+    ? `${lead}: nothing is chosen in it now`
+    : `${lead}: it now shows ${JSON.stringify(changed.label)}`;
+}
+
 function summarizeBrowserControlSuccess(
   result: Extract<BrowserToolsResponsePayload, { ok: true }>["result"],
 ): string | null {
@@ -2856,7 +2911,7 @@ function summarizeBrowserControlSuccess(
       result.label === undefined
         ? result.value
         : `${JSON.stringify(result.label)} (value ${JSON.stringify(result.value)})`;
-    return `Selected ${chosen} in browser element ${result.ref}.`;
+    return `Selected ${chosen} in browser element ${result.ref}${describeChangeAfterSelect(result.changedAfterwards)}.`;
   }
 
   if (result.command === "hover") {

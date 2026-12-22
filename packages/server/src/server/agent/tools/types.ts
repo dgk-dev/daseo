@@ -24,6 +24,11 @@ export interface PaseoToolConfig {
    * tools/list advertises; inputSchema stays the only contract.
    */
   normalizeInput?: (input: unknown) => unknown;
+  /**
+   * Called with the normalized arguments of a call inputSchema refused; the refusal is answered
+   * once this resolves. For a tool whose failure decides what happens to other calls (delta 176).
+   */
+  onInputRefused?: (input: unknown, context: PaseoToolExecutionContext) => Promise<void>;
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

@@ -65,6 +65,7 @@ import {
   observeInputEffect,
   type HostInputEffect,
   type InputEffectHostSignals,
+  type NavigationEnd,
 } from "./input-effect.js";
 import { watchPageSettle, type PageSettleWatch } from "./page-settle.js";
 import { runRequestedNavigation } from "./requested-navigation.js";
@@ -232,6 +233,7 @@ const NAVIGATION_COMMIT_WAIT_MS = 10_000;
 // Delta 175: shorter for a click or key, which may have waited for its element first; together they
 // must stay inside the broker's 15 s, or an input that went through would be reported as failed.
 const INPUT_NAVIGATION_COMMIT_WAIT_MS = 5_000;
+const ERR_ABORTED = -3;
 const PIXEL_CAPTURE_TIMEOUT_MS = 5_000;
 const FULL_PAGE_CAPTURE_TIMEOUT_MS = 30_000;
 const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
@@ -2204,6 +2206,7 @@ async function executeClick(
  * forward, and reload do. Answering at the start left the old page in place for as long as the
  * server took, so the read an agent sent behind the click read the page it had just left. A
  * navigation that never commits (a download, a 204) ends the wait when the tab stops loading.
+ * Delta 176: the effect says how it ended, since the old page stays up unless it committed.
  */
 async function observeInputEffectToCommit(
   contents: TabContents,
@@ -2212,10 +2215,10 @@ async function observeInputEffectToCommit(
   const commits = watchMainFrameCommits(contents);
   try {
     const observed = await observeInputEffect(input);
-    if (observed.effect?.kind === "navigation" && !observed.effect.sameDocument) {
-      await waitForMainFrameCommit(contents, commits, INPUT_NAVIGATION_COMMIT_WAIT_MS);
-    }
-    return observed;
+    const { effect } = observed;
+    if (effect?.kind !== "navigation" || effect.sameDocument) return observed;
+    const end = await followNavigation(contents, commits, INPUT_NAVIGATION_COMMIT_WAIT_MS);
+    return { ...observed, effect: { ...effect, end } };
   } finally {
     commits.stop();
   }
@@ -2336,6 +2339,7 @@ async function executeSelect(
       ref,
       value: result.value,
       ...(result.label !== undefined ? { label: result.label } : {}),
+      ...(result.changedAfterwards ? { changedAfterwards: result.changedAfterwards } : {}),
     },
   };
 }
@@ -3011,11 +3015,39 @@ function waitScriptPageScript(script: string): string {
   })()`;
 }
 
+/**
+ * Delta 176: a navigation still waiting for its server when the wait begins. The tab stops loading
+ * without it too (a download, a 204), and that is not the load of the page the caller waits for.
+ */
+async function waitForPendingNavigation(
+  contents: TabContents,
+  deadline: number,
+): Promise<{ url: string; end: NavigationEnd } | null> {
+  const url = contents.getLoadingInfo?.()?.pendingUrl;
+  if (url === undefined) return null;
+  const commits = watchMainFrameCommits(contents);
+  try {
+    return { url, end: await followNavigation(contents, commits, deadline - Date.now()) };
+  } finally {
+    commits.stop();
+  }
+}
+
 async function waitForLoad(
   requestId: string,
   target: ResolvedTabTarget,
   deadline: number,
 ): Promise<AutomationCommandPayload> {
+  const navigation = await waitForPendingNavigation(target.contents, deadline);
+  if (navigation?.end.kind === "no-page" || navigation?.end.kind === "failed") {
+    return fail(
+      requestId,
+      "browser_unknown_error",
+      navigation.end.kind === "failed"
+        ? `The navigation to ${navigation.url} failed: ${navigation.end.reason}; the tab shows the browser's error page.`
+        : `The navigation to ${navigation.url} ended without a new page (a download or an empty answer); the tab still shows the previous page.`,
+    );
+  }
   do {
     if (!target.contents.isLoading()) {
       return waitMatched(requestId, target.browserId, "load");
@@ -3293,7 +3325,7 @@ async function recordTypedField(
     const start = element.selectionStart ?? before.length;
     const end = element.selectionEnd ?? before.length;
     const replacesAll = start === 0 && end === before.length;
-    if (!replacesAll && fieldWrites().written.get(element) !== before) return;
+    if (!replacesAll && !holdsOwnText(element)) return;
     recordFieldWrite(element, before.slice(0, start) + text + before.slice(end), true);
   })()`);
 }
@@ -3511,6 +3543,8 @@ interface MainFrameCommit {
 
 interface MainFrameCommitWatch {
   latest(): MainFrameCommit | null;
+  /** The net error of a navigation that ended on the browser's error page. */
+  failure(): string | null;
   stop(): void;
 }
 
@@ -3521,10 +3555,41 @@ function watchMainFrameCommits(contents: TabContents): MainFrameCommitWatch {
   const unsubscribe = contents.onMainFrameNavigated?.((url, response) => {
     latest = { url, ...(response ? { response } : {}) };
   });
+  let failure: string | null = null;
+  const unsubscribeFailed = contents.onMainFrameLoadFailed?.((_url, code, description) => {
+    // Chromium also reports an abort for a download, a 204, and a load a new navigation replaced.
+    if (code !== ERR_ABORTED) failure = description || `net error ${code}`;
+  });
   return {
     latest: () => latest,
-    stop: () => unsubscribe?.(),
+    failure: () => failure,
+    stop: () => {
+      unsubscribe?.();
+      unsubscribeFailed?.();
+    },
   };
+}
+
+/** Delta 176: follows a cross-document navigation that has started, for at most `waitMs`. */
+async function followNavigation(
+  contents: TabContents,
+  commits: MainFrameCommitWatch,
+  waitMs: number,
+): Promise<NavigationEnd> {
+  const deadline = Date.now() + waitMs;
+  let stoppedBefore = false;
+  for (;;) {
+    await delay(WAIT_POLL_INTERVAL_MS);
+    if (commits.latest() || contents.isDestroyed()) return { kind: "committed" };
+    const loading = contents.isLoading();
+    // Seen twice: a navigation that replaces this one stops the tab for a moment.
+    if (!loading && stoppedBefore) {
+      const reason = commits.failure();
+      return reason === null ? { kind: "no-page" } : { kind: "failed", reason };
+    }
+    if (loading && Date.now() >= deadline) return { kind: "pending", waitedMs: waitMs };
+    stoppedBefore = !loading;
+  }
 }
 
 // A history move or reload returns once its document commits; it does not wait for the load,

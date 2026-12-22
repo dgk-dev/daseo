@@ -54,6 +54,7 @@ import {
   watchPaseoBrowserPasskeyChoices,
 } from "./passkey-choice-surface.js";
 import { getPaseoBrowserPasskeys, markPaseoBrowserUserGesture } from "./passkeys.js";
+import { runUntilTabCloses } from "./closed-tab.js";
 import { executeAutomationCommand } from "./service.js";
 import { logBrowserStage } from "./stage-log.js";
 import { startScreencast, stopScreencast } from "./screencast.js";
@@ -373,6 +374,7 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
       contents.addListener?.("did-start-navigation", (details) => {
         if (details.isMainFrame && !details.isSameDocument && details.url) listener(details.url);
       }),
+    onMainFrameNavigated: (listener) => contents.addListener?.("did-navigate", () => listener()),
     onDestroyed: (listener) => contents.once("destroyed", listener),
   });
   const cdpQueue = getCdpQueue(contentsId);
@@ -1025,7 +1027,12 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
     };
     const tabEvents = getPaseoBrowserTabEvents();
     if (browserId && parsed.data.agentId) tabEvents.linkAgent(browserId, parsed.data.agentId);
-    const payload = await respond();
+    const contents = browserId
+      ? getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId)
+      : null;
+    const payload = contents
+      ? await runUntilTabCloses({ contents, requestId: parsed.data.requestId, run: respond })
+      : await respond();
     const events = tabEvents.drain({
       ...(browserId ? { browserId } : {}),
       ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),

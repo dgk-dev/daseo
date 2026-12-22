@@ -162,7 +162,9 @@ describe("AgentTabCallQueue (delta 175)", () => {
     await h.finish("wait", "failed");
     expect(h.started.at(-1)).toBe("snapshot");
     await vi.advanceTimersByTimeAsync(FAILED_CALL_HOLD_MS);
-    expect(h.answers.get("submit")).toBe(FAILED("wait"));
+    expect(h.answers.get("submit")).toBe(
+      `${FAILED("wait")} If this call is what makes the awaited thing happen, send it before the wait.`,
+    );
   });
 
   test("a dialog an action opened releases the queue and drops the actions behind it", async () => {

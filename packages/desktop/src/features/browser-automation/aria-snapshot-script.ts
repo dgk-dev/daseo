@@ -65,6 +65,23 @@ export const FIELD_WRITES_SOURCE = String.raw`
       writes.anyHidden = true;
     }
   }
+
+  function holdsSensitiveValue(element) {
+    if (String(element.type || '').toLowerCase() === 'password') return true;
+    const tokens = String(element.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+    return tokens.some((token) => token === 'one-time-code' || token === 'current-password' ||
+      token === 'new-password' || token.startsWith('cc-'));
+  }
+
+  // Daseo delta 176. Whether the field still holds what the agent wrote, or that text as the page
+  // formats it (01012345678 as 010-1234-5678): the same letters and digits in the same order.
+  function holdsOwnText(element) {
+    const written = fieldWrites().written.get(element);
+    if (written === undefined) return false;
+    if (written === element.value) return true;
+    const reduced = (text) => String(text).replace(/[^\p{L}\p{N}]/gu, '');
+    return reduced(written) !== '' && reduced(written) === reduced(element.value);
+  }
 `;
 
 // Adapted from Playwright's injected ARIA snapshot model.
@@ -138,15 +155,8 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return 'value=' + JSON.stringify(text.length > MAX_SHOWN_VALUE ? text.slice(0, MAX_SHOWN_VALUE) + '…' : text);
   }
 
-  function holdsSensitiveValue(element) {
-    if (String(element.type || '').toLowerCase() === 'password') return true;
-    const tokens = String(element.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-    return tokens.some((token) => token === 'one-time-code' || token === 'current-password' ||
-      token === 'new-password' || token.startsWith('cc-'));
-  }
-
-  // Daseo delta 175. What a field holds: the value only when the agent itself wrote it and it still
-  // stands (a prefilled one can be an API key), else that it is filled. A select shows its choice.
+  // Daseo delta 175. What a field holds: the value only when it is text the agent itself wrote (a
+  // prefilled one can be an API key), else that it is filled. A select shows its choice.
   function valueAttribute(element) {
     if (element.tagName.toLowerCase() === 'select') {
       if (isHiddenField(element) || holdsSensitiveValue(element)) {
@@ -160,7 +170,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
     }
     if (isTextField(element)) {
       if (!element.value) return null;
-      const own = !holdsSensitiveValue(element) && fieldWrites().written.get(element) === element.value;
+      const own = !holdsSensitiveValue(element) && holdsOwnText(element);
       return own ? shownValue(element.value) : 'filled=true';
     }
     return isHiddenField(element) && element.textContent ? 'filled=true' : null;

@@ -27,9 +27,20 @@ export type PageInputEffect =
   | { kind: "focus" }
   | { kind: "none" };
 
+/**
+ * Daseo delta 176: how far a cross-document navigation got. `pending`: still waiting for the
+ * server when the wait for it ended. `no-page`: it ended and the tab keeps its page (a download, a
+ * 204). `failed`: the tab shows the browser's error page.
+ */
+export type NavigationEnd =
+  | { kind: "committed" }
+  | { kind: "pending"; waitedMs: number }
+  | { kind: "no-page" }
+  | { kind: "failed"; reason: string };
+
 /** What main saw: the input started something outside the page's own DOM. */
 export type HostInputEffect =
-  | { kind: "navigation"; url: string; sameDocument: boolean }
+  | { kind: "navigation"; url: string; sameDocument: boolean; end?: NavigationEnd }
   | {
       kind: "opened";
       type: "popup_opened" | "tab_opened" | "download_started";
@@ -133,11 +144,28 @@ export function describeInputEffect(effect: InputEffect, verb: InputVerb): strin
   }
 }
 
+// The wait named here was measured against a 7 s, a redirecting, a never-answering, and a 204 server
+// (2026-12-22): a url wait misses a redirect, and networkidle or settled say nothing of a
+// navigation that brought no page.
+function describeNavigation(url: string, end: NavigationEnd | undefined): string {
+  const started = `navigation started to ${url}`;
+  switch (end?.kind) {
+    case "pending":
+      return `${started}, but the new page has not arrived after ${Math.round(end.waitedMs / 1000)} s; the tab still shows the previous page. To wait for it, call browser_wait with load "load" and timeoutMs 30000`;
+    case "no-page":
+      return `${started} and ended without a new page (a download or an empty answer); the tab still shows the previous page`;
+    case "failed":
+      return `${started} and failed: ${end.reason}; the tab shows the browser's error page`;
+    default:
+      return started;
+  }
+}
+
 function describeHostEffect(effect: HostInputEffect): string {
   if (effect.kind === "navigation") {
     return effect.sameDocument
       ? `the page URL changed to ${effect.url}`
-      : `navigation started to ${effect.url}`;
+      : describeNavigation(effect.url, effect.end);
   }
   if (effect.kind === "page-dialog") return `the page opened a ${effect.type} dialog`;
   const at = effect.url ? ` at ${effect.url}` : "";

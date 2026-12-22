@@ -95,6 +95,11 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** Where the mcp-config-agent of this run writes the MCP servers the daemon gave it. */
+function agentMcpConfigPath(paseoHome) {
+  return path.join(paseoHome, "e2e-agent-mcp-servers.json");
+}
+
 function seedPaseoHome(paseoHome, listen, workspaceRoot) {
   const timestamp = "2026-01-01T00:00:00.000Z";
   const projects = workspaceIds.map((workspaceId, index) => {
@@ -131,9 +136,19 @@ function seedPaseoHome(paseoHome, listen, workspaceRoot) {
     daemon: {
       listen,
       relay: { enabled: false },
-      mcp: { enabled: true, injectIntoAgents: false },
+      mcp: { enabled: true, injectIntoAgents: true },
       browserTools: { enabled: true },
       cors: { allowedOrigins: ["*"] },
+    },
+    agents: {
+      providers: {
+        "mcp-config": {
+          extends: "acp",
+          label: "MCP config",
+          command: [process.execPath, path.join(scriptDir, "support", "mcp-config-agent.mjs")],
+          env: { PASEO_E2E_MCP_CONFIG_PATH: agentMcpConfigPath(paseoHome) },
+        },
+      },
     },
   });
   writeJson(path.join(paseoHome, "projects", "projects.json"), projects);
@@ -222,10 +237,73 @@ async function waitForDesktopStatus(page) {
   );
 }
 
+const HTML = { "content-type": "text/html; charset=utf-8" };
+
+/**
+ * Daseo delta 176: pages that change what is entered, and answers that bring no page. Tells whether
+ * it answered.
+ */
+function answerTruthPage(requestUrl, response) {
+  if (requestUrl.pathname === "/no-content") {
+    response.writeHead(204);
+    response.end();
+    return true;
+  }
+  if (requestUrl.pathname === "/file") {
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename=daseo-browser-e2e-${process.pid}.bin`,
+    });
+    response.end("x");
+    return true;
+  }
+  if (requestUrl.pathname === "/links") {
+    response.writeHead(200, HTML);
+    response.end(`<!doctype html>
+      <html>
+        <head><title>Links</title></head>
+        <body>
+          <h1>Links page</h1>
+          <a href="/order?page=late&after=7000">Late page</a>
+          <a href="/no-content">No content</a>
+          <a href="/no-content?after=7000">Late no content</a>
+          <a href="/file">File</a>
+          <a href="http://127.0.0.1:${requestUrl.searchParams.get("refusedPort")}/">Refused</a>
+        </body>
+      </html>`);
+    return true;
+  }
+  if (requestUrl.pathname === "/changing-form") {
+    response.writeHead(200, HTML);
+    response.end(`<!doctype html>
+      <html>
+        <head><title>Changing form</title></head>
+        <body>
+          <form onsubmit="event.preventDefault(); window.__submits = (window.__submits ?? 0) + 1">
+            <label>File <input id="file" type="file"></label>
+            <label>Phone <input id="phone" oninput="this.value = this.value.replace(/\\D/g, '').replace(/^(\\d{3})(\\d{4})(\\d+)$/, '$1-$2-$3')"></label>
+            <label>Amount <input id="amount" oninput="this.value = this.value.replace(/\\B(?=(\\d{3})+$)/g, ',')"></label>
+            <label>Menu <select id="menu" onchange="this.value = 'x'">
+              <option value="x">Ex</option><option value="y">Why</option>
+            </select></label>
+            <button>Send</button>
+          </form>
+        </body>
+      </html>`);
+    return true;
+  }
+  return false;
+}
+
 async function startTargetPage() {
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    // Delta 176: `after` brings a page later than the 5 s a click waits for it. Every other request
+    // is answered at once: the popup checks read a page right after it opened.
+    const after = Number(requestUrl.searchParams.get("after") ?? 0);
+    if (after > 0) await delay(after);
+    if (answerTruthPage(requestUrl, response)) return;
+    response.writeHead(200, HTML);
     if (requestUrl.pathname === "/popup") {
       const label = requestUrl.searchParams.get("label") ?? "Popup";
       response.end(`<!doctype html>
@@ -494,7 +572,11 @@ async function waitForGuestSelector(client, browserId) {
   return false;
 }
 
-async function createCallerAgent(daemonPort, workspaceId = workspaceIds[0]) {
+async function createCallerAgent(
+  daemonPort,
+  workspaceId = workspaceIds[0],
+  { provider = "mock/ten-second-stream", settings = { modeId: "load-test" } } = {},
+) {
   const transport = new StreamableHTTPClientTransport(
     new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
   );
@@ -506,8 +588,8 @@ async function createCallerAgent(daemonPort, workspaceId = workspaceIds[0]) {
         relationship: { kind: "detached" },
         workspace: { kind: "existing", workspaceId },
         title: `Browser desktop browser E2E caller ${workspaceId}`,
-        provider: "mock/ten-second-stream",
-        settings: { modeId: "load-test" },
+        provider,
+        settings,
         initialPrompt: "Remain available while the browser bridge regression runs.",
         background: true,
       },
@@ -607,6 +689,12 @@ async function clickGuestElement(page, client, browserId, selector) {
     return { x: rect.x, y: rect.y };
   }, browserId);
   assert(webviewRect, `Browser webview ${browserId} was unavailable`);
+  // A webview just moved into its pane gets no input until the host has drawn a frame with it
+  // there: without these two frames the click was lost in about half of the rounds (2026-12-22).
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
   await page.mouse.click(
     webviewRect.x + elementRect.x + elementRect.width / 2,
     webviewRect.y + elementRect.y + elementRect.height / 2,
@@ -882,16 +970,16 @@ async function runTabLifecycleRegression({ page, client, workspaceId, targetUrl,
 }
 
 async function ensureHumanPopupPresented({ page, originalDeck, rootBrowserId, popupBrowserId }) {
-  const snapshot = await readPopupTargets(page, rootBrowserId);
-  const alreadyVisible = snapshot?.targets?.find(
-    (target) => target.browserId === popupBrowserId,
-  )?.isVisible;
-  if (!alreadyVisible) {
-    // CDP mouse injection does not focus the native BrowserWindow on every CI host. The
-    // activation decision itself is covered by the manager unit test; this path still proves
-    // that a physically created popup can be presented without an OS child window.
-    await originalDeck.getByRole("button", { name: "Show pop-ups (1)" }).click();
-  }
+  // CDP mouse injection does not focus the native BrowserWindow on every CI host, so the popup may
+  // not present itself. The activation decision itself is covered by the manager unit test; this
+  // path still proves that a physically created popup can be presented without an OS child window.
+  // The button toggles, and says "Return to page" once a popup is presented: its label is read and
+  // the click made in one step in the page, so a popup presented meanwhile is not put away.
+  await originalDeck
+    .getByRole("button", { name: /^(Show pop-ups \(1\)|Return to page)$/ })
+    .evaluate((button) => {
+      if (button.getAttribute("aria-label") !== "Return to page") button.click();
+    });
   await waitForPopupVisibility(page, rootBrowserId, popupBrowserId, true);
 }
 
@@ -2031,6 +2119,166 @@ async function browserToolText(client, name, args) {
   return result.content.map((part) => part.text ?? "").join("\n");
 }
 
+function refInSnapshot(text, line) {
+  const ref = new RegExp(`${line}[^\\n]*ref=(@(?:f\\d+)?e\\d+)`).exec(text)?.[1];
+  assert(ref, `No ref for ${line} in:\n${text}`);
+  return ref;
+}
+
+/** Connects as an agent the daemon started does: with the URL and token it handed that agent. */
+async function connectAsAgentItself(daemonPort, paseoHome) {
+  await createCallerAgent(daemonPort, workspaceIds[0], {
+    provider: "mcp-config/none",
+    settings: {},
+  });
+  const configPath = agentMcpConfigPath(paseoHome);
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(configPath)) {
+    assert(Date.now() < deadline, "The daemon gave its agent no MCP servers");
+    await delay(100);
+  }
+  const server = JSON.parse(fs.readFileSync(configPath, "utf8")).find((entry) => entry.url);
+  assert(server, "The daemon gave its agent no HTTP MCP server");
+  return experimental_createMCPClient({
+    transport: new StreamableHTTPClientTransport(new URL(server.url), {
+      requestInit: {
+        headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+      },
+    }),
+  });
+}
+
+/** Delta 176: an agent is never told something worked, or shown an old page as the new one. */
+async function runBrowserTruthRegression({ client, agentItself, targetUrl }) {
+  const { browserId } = await callBrowserTool(client, "browser_new_tab", {
+    url: `${targetUrl}changing-form`,
+  });
+  const tab = { browserId };
+  await callBrowserTool(client, "browser_wait", { ...tab, load: "load" });
+  const report = {};
+  const submits = () => evaluateJson(client, browserId, "() => window.__submits ?? 0");
+  let page = await browserToolText(client, "browser_snapshot", tab);
+  const send = { ...tab, ref: refInSnapshot(page, 'button "Send"') };
+
+  // A call the input schema refuses counts as failed for the calls behind it.
+  const [upload, submit] = await Promise.all([
+    client.callTool({
+      name: "browser_upload",
+      args: { ...tab, ref: refInSnapshot(page, 'textbox "File"') },
+    }),
+    browserToolText(client, "browser_click", send),
+  ]);
+  report.refusedUpload = upload.content[0].text;
+  report.submitBehindIt = submit;
+  assert(upload.isError === true, `The upload was not refused: ${JSON.stringify(upload)}`);
+  assert(submit.startsWith("Not executed:"), `The submit ran: ${submit}`);
+  assert((await submits()) === 0, "A submit behind a refused upload went through");
+  await callBrowserTool(client, "browser_click", send);
+  assert((await submits()) === 1, "The next turn's submit did not run once");
+
+  // The page puts the choice back; the agent itself is told what the field shows.
+  const menu = { ...tab, ref: refInSnapshot(page, 'combobox "Menu'), value: "Why" };
+  report.selectPutBack = await browserToolText(agentItself, "browser_select", menu);
+  assert(
+    report.selectPutBack.includes('the page changed the field afterwards: it now shows "Ex"'),
+    `The undone choice is not told: ${report.selectPutBack}`,
+  );
+  const hiddenSelect = await browserToolText(client, "browser_select", menu);
+  assert(
+    hiddenSelect.includes("the page changed the field afterwards.") &&
+      !hiddenSelect.includes('"Ex"'),
+    `The undone choice shows a value to a credential tool: ${hiddenSelect}`,
+  );
+
+  // The page formats what is typed: shown to the agent itself, never to anyone else.
+  const phone = { ...tab, ref: refInSnapshot(page, 'textbox "Phone"') };
+  const amount = { ...tab, ref: refInSnapshot(page, 'textbox "Amount"') };
+  const formatted = {};
+  for (const [name, writer] of Object.entries({ agentItself, client })) {
+    await callBrowserTool(writer, "browser_fill", { ...phone, value: "01012345678" });
+    await callBrowserTool(writer, "browser_fill", { ...amount, value: "" });
+    await callBrowserTool(writer, "browser_type", { ...amount, text: "1000" });
+    page = await browserToolText(writer, "browser_snapshot", tab);
+    formatted[name] = page.split("\n").filter((line) => /textbox "(Phone|Amount)"/.test(line));
+  }
+  report.formatted = formatted;
+  assert(
+    formatted.agentItself[0]?.includes('value="010-1234-5678"') &&
+      formatted.agentItself[1]?.includes('value="1,000"'),
+    `Formatted values are not shown to the agent: ${JSON.stringify(formatted)}`,
+  );
+  assert(
+    formatted.client.length === 2 &&
+      formatted.client.every((line) => line.includes("filled=true") && !line.includes("value=")),
+    `A credential tool's formatted value is shown: ${JSON.stringify(formatted)}`,
+  );
+
+  // How a navigation a click started ended, and what the read behind it saw.
+  const linksUrl = `${targetUrl}links?refusedPort=${await reservePort()}`;
+  const clickLink = async (name) => {
+    await callBrowserTool(client, "browser_navigate", { ...tab, url: linksUrl });
+    const links = await browserToolText(client, "browser_snapshot", tab);
+    const [click, read] = await Promise.all([
+      browserToolText(client, "browser_click", {
+        ...tab,
+        ref: refInSnapshot(links, `link "${name}"`),
+      }),
+      browserToolText(client, "browser_read", tab),
+    ]);
+    return { click, readOldPage: read.includes("Links page") };
+  };
+  const PREVIOUS = "the tab still shows the previous page";
+  const load = { ...tab, load: "load", timeoutMs: 30_000 };
+  report.late = await clickLink("Late page");
+  assert(
+    report.late.click.includes(`has not arrived after 5 s; ${PREVIOUS}`) && report.late.readOldPage,
+    `A pending navigation is not told: ${JSON.stringify(report.late)}`,
+  );
+  await callBrowserTool(client, "browser_wait", load);
+  page = await browserToolText(client, "browser_read", tab);
+  assert(page.includes("Order late"), `The advised wait ended on the previous page:\n${page}`);
+
+  report.lateNoContent = await clickLink("Late no content");
+  report.waitWithoutPage = await browserToolText(client, "browser_wait", load);
+  assert(
+    report.waitWithoutPage.includes(`ended without a new page`),
+    `The advised wait reported a load that never came: ${report.waitWithoutPage}`,
+  );
+  for (const name of ["No content", "File"]) {
+    const ended = await clickLink(name);
+    report[name] = ended;
+    assert(
+      ended.click.includes("ended without a new page (a download or an empty answer)") &&
+        ended.readOldPage,
+      `A navigation without a page is not told (${name}): ${JSON.stringify(ended)}`,
+    );
+  }
+  const download = await callBrowserTool(client, "browser_wait", { ...tab, download: true });
+  fs.rmSync(download.download.path);
+  report.refused = await clickLink("Refused");
+  assert(
+    report.refused.click.includes("ERR_CONNECTION_REFUSED") && !report.refused.readOldPage,
+    `A failed navigation is not told: ${JSON.stringify(report.refused)}`,
+  );
+
+  // The tab is closed while a command runs on it.
+  await callBrowserTool(client, "browser_navigate", { ...tab, url: linksUrl });
+  const waiting = client.callTool({
+    name: "browser_wait",
+    args: { ...tab, text: "Never", timeoutMs: 20_000 },
+  });
+  await delay(400);
+  await callBrowserTool(client, "browser_close_tab", tab);
+  const closed = await waiting;
+  report.closedDuringWait = closed.structuredContent.error;
+  assert(
+    report.closedDuringWait?.code === "browser_tab_not_found" &&
+      closed.content[0].text.startsWith("The tab was closed while this command ran."),
+    `A wait on a closed tab answered: ${JSON.stringify(closed)}`,
+  );
+  return report;
+}
+
 /** Delta 175: calls of one turn run in issued order, choices are truthful, values stay private. */
 async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, targetUrl }) {
   const rounds = 20;
@@ -2038,11 +2286,6 @@ async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, 
     url: `${targetUrl}order?page=home`,
   });
   const tab = { browserId };
-  const refIn = (text, line) => {
-    const ref = new RegExp(`${line}[^\\n]*ref=(@(?:f\\d+)?e\\d+)`).exec(text)?.[1];
-    assert(ref, `No ref for ${line} in:\n${text}`);
-    return ref;
-  };
   const report = { rounds, staleAfterNavigate: 0, staleAfterClick: 0 };
 
   for (let round = 0; round < rounds; round += 1) {
@@ -2055,7 +2298,10 @@ async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, 
       browserToolText(client, "browser_snapshot", tab),
     ]);
     if (!text.includes(`Order ${page}`)) report.staleAfterNavigate += 1;
-    const ref = refIn(await browserToolText(client, "browser_snapshot", tab), 'link "Details"');
+    const ref = refInSnapshot(
+      await browserToolText(client, "browser_snapshot", tab),
+      'link "Details"',
+    );
     const [, after] = await Promise.all([
       browserToolText(client, "browser_click", { ...tab, ref }),
       browserToolText(client, "browser_read", tab),
@@ -2090,11 +2336,11 @@ async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, 
   await callBrowserTool(client, "browser_navigate", { ...tab, url: `${targetUrl}order-form` });
   await callBrowserTool(client, "browser_wait", { ...tab, settled: true });
   let page = await browserToolText(client, "browser_snapshot", tab);
-  const country = refIn(page, 'combobox "Country');
-  const send = refIn(page, 'button "Send"');
-  const bank = refIn(page, 'combobox "Bank');
-  const key = refIn(page, 'textbox "API key"');
-  const email = refIn(page, 'textbox "Email"');
+  const country = refInSnapshot(page, 'combobox "Country');
+  const send = refInSnapshot(page, 'button "Send"');
+  const bank = refInSnapshot(page, 'combobox "Bank');
+  const key = refInSnapshot(page, 'textbox "API key"');
+  const email = refInSnapshot(page, 'textbox "Email"');
   assert(!page.includes("prefilled-secret"), `A prefilled value is shown:\n${page}`);
   const formState = () =>
     evaluateJson(
@@ -2214,9 +2460,14 @@ async function runAgentTabAutoCloseRegression({
     unseen = (await callBrowserTool(agentClient, "browser_new_tab", { url: `${targetUrl}unseen` }))
       .browserId;
     // The agent's own typing must not keep its tab (delta 175).
-    await callBrowserTool(agentClient, "browser_evaluate", {
+    await callBrowserTool(agentClient, "browser_wait", { browserId: unseen, load: "load" });
+    const unseenSnapshot = await browserToolText(agentClient, "browser_snapshot", {
       browserId: unseen,
-      function: "() => { document.body.append(document.createElement('input')); }",
+    });
+    await callBrowserTool(agentClient, "browser_type", {
+      browserId: unseen,
+      ref: refInSnapshot(unseenSnapshot, 'textbox "Typing target"'),
+      text: "typed by the agent",
     });
     kept = (
       await callBrowserTool(agentClient, "browser_new_tab", {
@@ -2651,6 +2902,17 @@ async function main() {
       targetUrl: target.url,
     });
     console.log(`Browser call order regression passed: ${JSON.stringify(report.callOrder)}`);
+    const agentItself = await connectAsAgentItself(daemonPort, paseoHome);
+    try {
+      report.truth = await runBrowserTruthRegression({
+        client,
+        agentItself,
+        targetUrl: target.url,
+      });
+    } finally {
+      await agentItself.close();
+    }
+    console.log(`Browser truth regression passed: ${JSON.stringify(report.truth)}`);
     report.lifecycle = await runTabLifecycleRegression({
       artifactDir,
       page,

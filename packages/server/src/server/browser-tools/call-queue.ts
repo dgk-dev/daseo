@@ -112,7 +112,7 @@ export class AgentTabCallQueue {
     lane.entries.splice(lane.entries.indexOf(turn.entry), 1);
     // A read that failed changed nothing an action behind it could depend on.
     if (block !== null && call.kind !== "read") {
-      await this.blockActionsBehind(lane, describeBlock(call.label, block), arrivedAt);
+      await this.blockActionsBehind(lane, describeBlock(call, block), arrivedAt);
     } else {
       startReadyEntries(lane);
     }
@@ -202,8 +202,16 @@ function startReadyEntries(lane: Lane): void {
   }
 }
 
-function describeBlock(label: string, block: Exclude<AgentTabCallBlock, null>): string {
-  return block === "opened-dialog"
-    ? `Not executed: an earlier action in this turn opened a page dialog that waits for an answer (${label}). Answer it with browser_handle_dialog, then call this again if it is still needed.`
-    : `Not executed: an earlier action in this turn failed (${label}).`;
+function describeBlock(
+  { kind, label }: { kind: AgentTabCallKind; label: string },
+  block: Exclude<AgentTabCallBlock, null>,
+): string {
+  if (block === "opened-dialog") {
+    return `Not executed: an earlier action in this turn opened a page dialog that waits for an answer (${label}). Answer it with browser_handle_dialog, then call this again if it is still needed.`;
+  }
+  const failed = `Not executed: an earlier action in this turn failed (${label}).`;
+  // A wait sent ahead of the action it waits for can only time out (delta 176).
+  return kind === "wait"
+    ? `${failed} If this call is what makes the awaited thing happen, send it before the wait.`
+    : failed;
 }

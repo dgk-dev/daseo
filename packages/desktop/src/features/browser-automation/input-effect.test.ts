@@ -4,6 +4,7 @@ import {
   INPUT_EFFECT_WINDOW_MS,
   observeInputEffect,
   type InputEffectPage,
+  type NavigationEnd,
 } from "./input-effect.js";
 
 // The page side of the probe runs in jsdom in aria-snapshot-script.test.ts and in Chromium in the
@@ -154,6 +155,21 @@ describe("describeInputEffect", () => {
         "click",
       ),
     ).toBe("navigation started to https://a.test/x");
+    const ended = (end: NavigationEnd) =>
+      describeInputEffect(
+        { kind: "navigation", url: "https://a.test/x", sameDocument: false, end },
+        "click",
+      );
+    expect(ended({ kind: "committed" })).toBe("navigation started to https://a.test/x");
+    expect(ended({ kind: "pending", waitedMs: 5_000 })).toBe(
+      'navigation started to https://a.test/x, but the new page has not arrived after 5 s; the tab still shows the previous page. To wait for it, call browser_wait with load "load" and timeoutMs 30000',
+    );
+    expect(ended({ kind: "no-page" })).toBe(
+      "navigation started to https://a.test/x and ended without a new page (a download or an empty answer); the tab still shows the previous page",
+    );
+    expect(ended({ kind: "failed", reason: "ERR_CONNECTION_REFUSED" })).toBe(
+      "navigation started to https://a.test/x and failed: ERR_CONNECTION_REFUSED; the tab shows the browser's error page",
+    );
     expect(
       describeInputEffect(
         { kind: "overlay", role: "dialog", name: "Create Passkey", appearing: true },

@@ -2,7 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
+  CallToolRequestSchema,
   isJSONRPCRequest,
+  type CallToolRequest,
   type CallToolResult,
   type JSONRPCMessage,
   type ServerNotification,
@@ -11,11 +13,19 @@ import {
 
 import { addModelVisibleStructuredContent } from "./tools/paseo-tool-serialization.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./tools/paseo-tools.js";
-import type { PaseoToolCatalog, PaseoToolResult } from "./tools/types.js";
+import type {
+  PaseoToolCatalog,
+  PaseoToolExecutionContext,
+  PaseoToolResult,
+} from "./tools/types.js";
 
 export type AgentMcpServerOptions = PaseoToolHostDependencies;
 
 type McpToolContext = RequestHandlerExtra<ServerRequest, ServerNotification>;
+type ToolCallHandler = (
+  request: CallToolRequest,
+  context: McpToolContext,
+) => CallToolResult | Promise<CallToolResult>;
 
 function toMcpToolResult(result: PaseoToolResult): CallToolResult {
   const modelVisibleResult = addModelVisibleStructuredContent(result);
@@ -57,8 +67,59 @@ function normalizeToolCallMessage(
 }
 
 class AgentMcpServer extends McpServer {
+  /** The calls whose arguments passed their inputSchema, by the context the SDK gives each call. */
+  private readonly accepted = new WeakSet<object>();
+
   public constructor(private readonly catalog: PaseoToolCatalog) {
     super({ name: "agent-mcp", version: "2.0.0" });
+    this.installRefusalHook();
+  }
+
+  /** Registers every tool of the catalog. */
+  public registerCatalog(): void {
+    for (const tool of this.catalog.tools.values()) {
+      this.registerTool(
+        tool.name,
+        {
+          title: tool.title,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        },
+        async (args: unknown, context?: McpToolContext) => {
+          if (context) this.accepted.add(context);
+          return toMcpToolResult(
+            await this.catalog.executeTool(tool.name, args, toExecutionContext(context)),
+          );
+        },
+      );
+    }
+  }
+
+  /**
+   * Daseo delta 176: McpServer validates a call's arguments itself and answers a refusal without
+   * the tool ever hearing of it. Its tools/call handler is installed through the public
+   * setRequestHandler when the first tool is registered; wrapping it there tells the tool
+   * (onInputRefused) and leaves validation and the refusal's text to the SDK.
+   */
+  private installRefusalHook(): void {
+    const install = this.server.setRequestHandler.bind(this.server) as (
+      schema: unknown,
+      handler: ToolCallHandler,
+    ) => void;
+    const setRequestHandler = (schema: unknown, handler: ToolCallHandler): void =>
+      install(schema, schema === CallToolRequestSchema ? this.reportingRefusals(handler) : handler);
+    Object.assign(this.server, { setRequestHandler });
+  }
+
+  private reportingRefusals(handler: ToolCallHandler): ToolCallHandler {
+    return async (request, context) => {
+      const result = await handler(request, context);
+      if (!this.accepted.has(context)) {
+        const { name, arguments: input } = request.params;
+        await this.catalog.getTool(name)?.onInputRefused?.(input, toExecutionContext(context));
+      }
+      return result;
+    };
   }
 
   public override async connect(transport: Transport): Promise<void> {
@@ -96,27 +157,13 @@ function progressKeepAlive(context: McpToolContext | undefined): (() => void) | 
   };
 }
 
+function toExecutionContext(context: McpToolContext | undefined): PaseoToolExecutionContext {
+  return { signal: context?.signal, keepAlive: progressKeepAlive(context) };
+}
+
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);
   const server = new AgentMcpServer(catalog);
-
-  for (const tool of catalog.tools.values()) {
-    server.registerTool(
-      tool.name,
-      {
-        title: tool.title,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      },
-      async (args: unknown, context?: McpToolContext) =>
-        toMcpToolResult(
-          await catalog.executeTool(tool.name, args, {
-            signal: context?.signal,
-            keepAlive: progressKeepAlive(context),
-          }),
-        ),
-    );
-  }
-
+  server.registerCatalog();
   return server;
 }

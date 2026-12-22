@@ -28,11 +28,15 @@ class FakeLoadingContents implements LoadingEventSource {
     this.add("navigate", (url) => listener(url ?? ""));
   }
 
+  public onMainFrameNavigated(listener: () => void): void {
+    this.add("commit", listener);
+  }
+
   public onDestroyed(listener: () => void): void {
     this.add("destroyed", listener);
   }
 
-  public emit(event: "start" | "stop" | "navigate" | "destroyed", url?: string): void {
+  public emit(event: "start" | "stop" | "navigate" | "commit" | "destroyed", url?: string): void {
     if (event === "start") this.loading = true;
     if (event === "stop") this.loading = false;
     for (const listener of this.listeners.get(event) ?? []) listener(url);
@@ -53,6 +57,12 @@ describe("tab load tracker", () => {
     contents.emit("start");
     now += 45_000;
 
+    expect(tabLoadingInfo(101, contents.isLoading(), () => now)).toEqual({
+      loadingForMs: 45_000,
+      url: "https://slow.test/admin",
+      pendingUrl: "https://slow.test/admin",
+    });
+    contents.emit("commit");
     expect(tabLoadingInfo(101, contents.isLoading(), () => now)).toEqual({
       loadingForMs: 45_000,
       url: "https://slow.test/admin",
