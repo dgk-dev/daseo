@@ -57,6 +57,7 @@ export const BROWSER_AUTOMATION_COMMAND_NAMES = [
   "network_export",
   "passkey_use",
   "settle",
+  "keep_tab",
 ] as const;
 
 export const BrowserAutomationCommandNameSchema = z.enum(BROWSER_AUTOMATION_COMMAND_NAMES);
@@ -91,6 +92,16 @@ const BrowserAutomationDialogPreArmFields = {
 const BrowserAutomationSnapshotAfterFields = {
   snapshot: z.boolean().optional(),
 };
+/**
+ * Daseo delta 175: true when the agent itself issued this write, so a snapshot may show the value
+ * back. Absent (a credential tool, an older daemon), the field reads `filled=true`. Sent only to a
+ * host that advertises `keep_tab`; an older host's strict args reject it.
+ */
+const BrowserAutomationValueVisibleFields = {
+  valueVisible: z.boolean().optional(),
+};
+/** Daseo delta 175: why a tab stays open after its agent is done, for the user to look at. */
+const BrowserAutomationKeepOpenSchema = z.string().min(1).max(200);
 /** Delta 104: how long an action with `snapshot` waits for the page to settle. */
 export const BROWSER_AUTOMATION_SNAPSHOT_SETTLE_TIMEOUT_MS = 4_000;
 /** Delta 104: how long the snapshot after a settle may take before it is given up. */
@@ -116,6 +127,8 @@ export const BrowserAutomationNewTabCommandSchema = z.object({
   args: z
     .object({
       url: BrowserAutomationHttpUrlSchema.optional(),
+      /** Delta 175: sent only to a host that advertises `keep_tab`. */
+      keepOpen: BrowserAutomationKeepOpenSchema.optional(),
     })
     .strict()
     .default({}),
@@ -148,6 +161,7 @@ export const BrowserAutomationFillCommandSchema = z.object({
   args: BrowserAutomationTabTargetSchema.extend({
     ref: BrowserAutomationRefSchema,
     value: z.string(),
+    ...BrowserAutomationValueVisibleFields,
     ...BrowserAutomationSnapshotAfterFields,
   }),
 });
@@ -181,6 +195,7 @@ export const BrowserAutomationTypeCommandSchema = z.object({
   args: BrowserAutomationTabTargetSchema.extend({
     ref: BrowserAutomationRefSchema.optional(),
     text: z.string(),
+    ...BrowserAutomationValueVisibleFields,
     ...BrowserAutomationSnapshotAfterFields,
   }),
 });
@@ -240,6 +255,7 @@ export const BrowserAutomationSelectCommandSchema = z.object({
   args: BrowserAutomationTabTargetSchema.extend({
     ref: BrowserAutomationRefSchema,
     value: z.string(),
+    ...BrowserAutomationValueVisibleFields,
     ...BrowserAutomationSnapshotAfterFields,
   }),
 });
@@ -533,6 +549,18 @@ export const BrowserAutomationSettleCommandSchema = z.object({
   }),
 });
 
+/**
+ * Daseo delta 175: marks an open tab to stay after its agent is done, or removes the mark when
+ * `keepOpen` is absent. Also the capability a host advertises for `keepOpen` on `new_tab` and
+ * `valueVisible` on `fill`, `type`, and `select`.
+ */
+export const BrowserAutomationKeepTabCommandSchema = z.object({
+  command: z.literal("keep_tab"),
+  args: BrowserAutomationTabTargetSchema.extend({
+    keepOpen: BrowserAutomationKeepOpenSchema.optional(),
+  }),
+});
+
 export const BrowserAutomationCommandSchema = z.discriminatedUnion("command", [
   BrowserAutomationListTabsCommandSchema,
   BrowserAutomationNewTabCommandSchema,
@@ -569,6 +597,7 @@ export const BrowserAutomationCommandSchema = z.discriminatedUnion("command", [
   BrowserAutomationNetworkExportCommandSchema,
   BrowserAutomationPasskeyUseCommandSchema,
   BrowserAutomationSettleCommandSchema,
+  BrowserAutomationKeepTabCommandSchema,
 ]);
 
 export const BrowserAutomationTabInfoSchema = z.object({
@@ -751,7 +780,10 @@ export const BrowserAutomationSelectResultSchema = z.object({
   command: z.literal("select"),
   browserId: BrowserAutomationBrowserIdSchema,
   ref: BrowserAutomationRefSchema,
+  /** The chosen option's value. */
   value: z.string(),
+  /** Daseo delta 175: the chosen option's label, when the request matched the label. */
+  label: z.string().optional(),
 });
 
 export const BrowserAutomationHoverResultSchema = z.object({
@@ -1196,6 +1228,13 @@ export const BrowserAutomationSettleResultSchema = z.object({
   snapshotError: z.string().optional(),
 });
 
+/** Daseo delta 175: the tab's keep-open reason after the command; absent when it has none. */
+export const BrowserAutomationKeepTabResultSchema = z.object({
+  command: z.literal("keep_tab"),
+  browserId: BrowserAutomationBrowserIdSchema,
+  keepOpen: z.string().optional(),
+});
+
 export const BrowserAutomationResultSchema = z.discriminatedUnion("command", [
   BrowserAutomationListTabsResultSchema,
   BrowserAutomationNewTabResultSchema,
@@ -1232,6 +1271,7 @@ export const BrowserAutomationResultSchema = z.discriminatedUnion("command", [
   BrowserAutomationNetworkExportResultSchema,
   BrowserAutomationPasskeyUseResultSchema,
   BrowserAutomationSettleResultSchema,
+  BrowserAutomationKeepTabResultSchema,
 ]);
 
 export const BrowserAutomationErrorSchema = z.object({

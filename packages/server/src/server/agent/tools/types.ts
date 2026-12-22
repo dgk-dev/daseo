@@ -3,6 +3,8 @@ import type { z } from "zod";
 export interface PaseoToolExecutionContext {
   signal?: AbortSignal;
   sendUpdate?: (update: PaseoToolResult) => void;
+  /** Tells the caller the call is still pending, which restarts its request timeout (delta 175). */
+  keepAlive?: () => void;
 }
 
 export interface PaseoToolResult {

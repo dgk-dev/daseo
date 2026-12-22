@@ -69,10 +69,12 @@ import {
 import { watchPageSettle, type PageSettleWatch } from "./page-settle.js";
 import { runRequestedNavigation } from "./requested-navigation.js";
 import {
+  type BrowserSelectFailure,
   BrowserSnapshotEngine,
   type BrowserRefTarget,
   type ScriptPage,
 } from "./snapshot-engine.js";
+import { FIELD_WRITES_SOURCE } from "./aria-snapshot-script.js";
 import {
   FOCUSED_FRAME_SCRIPT,
   FrameLocator,
@@ -227,6 +229,9 @@ const WAIT_POLL_INTERVAL_MS = 25;
 // back/forward/reload wait this long for the main frame to commit so they can report its HTTP
 // status; a navigation still waiting for its response after that returns without one.
 const NAVIGATION_COMMIT_WAIT_MS = 10_000;
+// Delta 175: shorter for a click or key, which may have waited for its element first; together they
+// must stay inside the broker's 15 s, or an input that went through would be reported as failed.
+const INPUT_NAVIGATION_COMMIT_WAIT_MS = 5_000;
 const PIXEL_CAPTURE_TIMEOUT_MS = 5_000;
 const FULL_PAGE_CAPTURE_TIMEOUT_MS = 30_000;
 const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
@@ -913,6 +918,8 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
     executeListTabs(requestId, workspaceId, registry),
   new_tab: ({ requestId }) =>
     fail(requestId, "browser_unsupported", "browser_new_tab is handled by the app runtime."),
+  keep_tab: ({ requestId }) =>
+    fail(requestId, "browser_unsupported", "browser_keep_tab is handled by the app runtime."),
   snapshot: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
     const snapshotCommand = command as Extract<BrowserAutomationCommand, { command: "snapshot" }>;
     return executeSnapshot(
@@ -948,6 +955,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       fillCommand.args.browserId,
       fillCommand.args.ref,
       fillCommand.args.value,
+      fillCommand.args.valueVisible === true,
       registry,
       snapshotEngine,
     );
@@ -978,6 +986,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       typeCommand.args.browserId,
       typeCommand.args.ref,
       typeCommand.args.text,
+      typeCommand.args.valueVisible === true,
       registry,
       snapshotEngine,
     );
@@ -1081,6 +1090,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       selectCommand.args.browserId,
       selectCommand.args.ref,
       selectCommand.args.value,
+      selectCommand.args.valueVisible === true,
       registry,
       snapshotEngine,
     );
@@ -2155,7 +2165,7 @@ async function executeClick(
     return fail(requestId, "browser_unsupported", "browser_click requires trusted browser input");
   }
   // Daseo delta 100: the result names what the click caused.
-  const observed = await observeInputEffect({
+  const observed = await observeInputEffectToCommit(target.contents, {
     page: refTarget.page,
     elementExpression,
     signals: inputEffectSignals(target.contents),
@@ -2189,6 +2199,28 @@ async function executeClick(
   };
 }
 
+/**
+ * Delta 175: an input that starts a navigation answers when the new document commits, as back,
+ * forward, and reload do. Answering at the start left the old page in place for as long as the
+ * server took, so the read an agent sent behind the click read the page it had just left. A
+ * navigation that never commits (a download, a 204) ends the wait when the tab stops loading.
+ */
+async function observeInputEffectToCommit(
+  contents: TabContents,
+  input: Parameters<typeof observeInputEffect>[0],
+): ReturnType<typeof observeInputEffect> {
+  const commits = watchMainFrameCommits(contents);
+  try {
+    const observed = await observeInputEffect(input);
+    if (observed.effect?.kind === "navigation" && !observed.effect.sameDocument) {
+      await waitForMainFrameCommit(contents, commits, INPUT_NAVIGATION_COMMIT_WAIT_MS);
+    }
+    return observed;
+  } finally {
+    commits.stop();
+  }
+}
+
 function inputEffectSignals(contents: TabContents): InputEffectHostSignals {
   return {
     ...(contents.onMainFrameNavigationStarted
@@ -2212,6 +2244,7 @@ async function executeFill(
   browserId: string,
   ref: string,
   value: string,
+  valueVisible: boolean,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
 ): Promise<AutomationCommandPayload> {
@@ -2231,6 +2264,7 @@ async function executeFill(
       text: value,
       registry,
       snapshotEngine,
+      valueVisible,
       replaceContents: true,
     });
     if ("failure" in typed) {
@@ -2243,6 +2277,7 @@ async function executeFill(
     page: target.contents,
     ref,
     value,
+    valueVisible,
   });
   if (!result.ok) {
     return staleRefFailure(requestId, ref);
@@ -2272,6 +2307,7 @@ async function executeSelect(
   browserId: string,
   ref: string,
   value: string,
+  valueVisible: boolean,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
 ): Promise<AutomationCommandPayload> {
@@ -2284,15 +2320,50 @@ async function executeSelect(
     page: target.contents,
     ref,
     value,
+    valueVisible,
   });
   if (!result.ok) {
-    return staleRefFailure(requestId, ref);
+    return "optionCount" in result
+      ? fail(requestId, "browser_denied", describeSelectFailure(ref, result))
+      : staleRefFailure(requestId, ref);
   }
   return {
     requestId,
     ok: true,
-    result: { command: "select", browserId: target.browserId, ref, value },
+    result: {
+      command: "select",
+      browserId: target.browserId,
+      ref,
+      value: result.value,
+      ...(result.label !== undefined ? { label: result.label } : {}),
+    },
   };
+}
+
+/** Delta 175. The requested text is left out on purpose: it can be a stored secret. */
+function describeSelectFailure(ref: string, failure: BrowserSelectFailure): string {
+  const list = () => {
+    const lines = failure.options.map(
+      (option) =>
+        `- ${JSON.stringify(option.label)} value=${JSON.stringify(option.value)}${option.disabled ? " (disabled)" : ""}`,
+    );
+    const more = failure.optionCount - failure.options.length;
+    return [...lines, ...(more > 0 ? [`(${more} more)`] : [])].join("\n");
+  };
+  switch (failure.reason) {
+    case "not_a_select":
+      return `${ref} is not a select element, so nothing was chosen. Click it, then click the option in the list that opens.`;
+    case "select_disabled":
+      return `The select ${ref} is disabled, so nothing was chosen.`;
+    case "option_disabled":
+      return `That option of ${ref} is disabled, so nothing was chosen. Options:\n${list()}`;
+    case "ambiguous_label":
+      return `${failure.optionCount} options of ${ref} have that label, so nothing was chosen. Pass the value of one:\n${list()}`;
+    case "no_match":
+      return failure.optionCount === 0
+        ? `The select ${ref} has no options yet, so nothing was chosen.`
+        : `No option of ${ref} has that value or label, so nothing was chosen. Options:\n${list()}`;
+  }
 }
 
 async function executeHover(
@@ -3085,6 +3156,7 @@ async function executeType(
   browserId: string,
   ref: string | undefined,
   text: string,
+  valueVisible: boolean,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
 ): Promise<AutomationCommandPayload> {
@@ -3092,7 +3164,15 @@ async function executeType(
   if ("ok" in target) {
     return target;
   }
-  const typed = await typeIntoTarget({ requestId, target, ref, text, registry, snapshotEngine });
+  const typed = await typeIntoTarget({
+    requestId,
+    target,
+    ref,
+    text,
+    registry,
+    snapshotEngine,
+    valueVisible,
+  });
   if ("failure" in typed) {
     return typed.failure;
   }
@@ -3115,6 +3195,7 @@ async function typeIntoTarget(input: {
   text: string;
   registry: BrowserRegistry;
   snapshotEngine: BrowserSnapshotEngine;
+  valueVisible: boolean;
   replaceContents?: boolean;
 }): Promise<{ failure: FailurePayload } | { point?: { x: number; y: number } }> {
   const { requestId, target, ref, text, registry, snapshotEngine } = input;
@@ -3169,8 +3250,52 @@ async function typeIntoTarget(input: {
   if (route.kind === "unreachable") {
     return { failure: unreachableFocusFailure(requestId, "browser_type") };
   }
+  // Before the text goes in, so no snapshot can catch a credential tool's text unmarked.
+  await recordTypedField(target.contents, refTarget, text, input.valueVisible);
   await sendTextAlong(target.contents, route, text);
   return actionable?.ok ? { point: actionable.target.point } : {};
+}
+
+/**
+ * Delta 175: notes which field the text goes into. Text the agent typed counts as written by it
+ * when the field was empty or already held only its own text; the snapshot compares the note with
+ * what the field really holds. Without a ref the field is the focused one, looked up in the main
+ * document and in cross-origin frames.
+ */
+async function recordTypedField(
+  contents: TabContents,
+  refTarget: BrowserRefTarget | null,
+  text: string,
+  visible: boolean,
+): Promise<void> {
+  const focusFrame = refTarget
+    ? null
+    : await findFocusedFrame(contents, new FrameLocator(contents.listFrames?.() ?? []));
+  if (focusFrame === "unreachable") return;
+  const page = refTarget?.page ?? focusFrame ?? contents;
+  await page.executeJavaScript(String.raw`(() => {
+    ${FIELD_WRITES_SOURCE}
+    let element = ${refTarget ? refTarget.elementExpression : "document.activeElement"};
+    while (element) {
+      const inner = element.shadowRoot || (element.tagName === 'IFRAME' && element.contentDocument);
+      if (!inner || !inner.activeElement || inner.activeElement === inner.body) break;
+      element = inner.activeElement;
+    }
+    if (!element) return;
+    const text = ${JSON.stringify(text)};
+    if (!${visible}) {
+      recordFieldWrite(element, '', false);
+      return;
+    }
+    // Text added to a field a credential tool filled does not make the field the agent's.
+    if (fieldWrites().hidden.has(element) && (element.value || element.textContent)) return;
+    const before = 'value' in element ? element.value : '';
+    const start = element.selectionStart ?? before.length;
+    const end = element.selectionEnd ?? before.length;
+    const replacesAll = start === 0 && end === before.length;
+    if (!replacesAll && fieldWrites().written.get(element) !== before) return;
+    recordFieldWrite(element, before.slice(0, start) + text + before.slice(end), true);
+  })()`);
 }
 
 async function executeKeypress(
@@ -3218,7 +3343,7 @@ async function executeKeypress(
     }
     if (ACTIVATION_KEYS.has(key)) {
       // Armed after focusing, so moving focus to the element is not counted as the key's effect.
-      const observed = await observeInputEffect({
+      const observed = await observeInputEffectToCommit(target.contents, {
         page: refTarget.page,
         elementExpression,
         signals: inputEffectSignals(target.contents),
@@ -3408,8 +3533,9 @@ function watchMainFrameCommits(contents: TabContents): MainFrameCommitWatch {
 async function waitForMainFrameCommit(
   contents: TabContents,
   commits: MainFrameCommitWatch,
+  waitMs = NAVIGATION_COMMIT_WAIT_MS,
 ): Promise<MainFrameCommit | null> {
-  const deadline = Date.now() + NAVIGATION_COMMIT_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   do {
     if (commits.latest()) {
       break;

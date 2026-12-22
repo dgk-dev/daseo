@@ -145,7 +145,7 @@ describe("discarding the tabs of an archived workspace (delta 137)", () => {
     const edited = addTab({ browserId: "a-edited", workspaceId: "ws-a", webContentsId: 1_001 });
     const plain = addTab({ browserId: "a-plain", workspaceId: "ws-a", webContentsId: 1_002 });
     const other = addTab({ browserId: "b-plain", workspaceId: "ws-b", webContentsId: 1_003 });
-    markPaseoBrowserEdited(edited.id);
+    markPaseoBrowserEdited(edited.id, "agent");
 
     await expect(discardPaseoBrowserTabsOfArchivedWorkspace("ws-a")).resolves.toBe(2);
 
@@ -174,7 +174,7 @@ describe("discarding the tabs of an archived workspace (delta 137)", () => {
     });
     addTab({ browserId: "d-shared", workspaceId: "ws-d", webContentsId: 2_003, pid: 77 });
     const finishDownload = trackPaseoBrowserDownload(downloading.id);
-    markPaseoBrowserEdited(downloading.id);
+    markPaseoBrowserEdited(downloading.id, "agent");
 
     try {
       await expect(discardPaseoBrowserTabsOfArchivedWorkspace("ws-c")).resolves.toBe(0);

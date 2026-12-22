@@ -9,6 +9,7 @@ import {
   type BrowserAutomationExecuteRequest,
   type BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import { AgentTabCallQueue } from "./call-queue.js";
 import { browserToolsFailure, type BrowserToolsResponsePayload } from "./errors.js";
 import type { BrowserHostStallListener, SecurityPromptProbe } from "./host-stall.js";
 
@@ -127,7 +128,37 @@ function requestsPageSnapshot(command: BrowserAutomationCommand): boolean {
   return (command.args as { snapshot?: unknown }).snapshot === true;
 }
 
+/**
+ * Delta 175: leaves out the optional arguments a host from before `keep_tab` rejects. Such a host
+ * shows no field values and keeps every archived agent's tab for the grace, so nothing is lost.
+ */
+function withoutUnsupportedArgs(
+  command: BrowserAutomationCommand,
+  supportedCommands: ReadonlySet<BrowserAutomationCommandName>,
+): BrowserAutomationCommand {
+  if (supportedCommands.has("keep_tab")) return command;
+  if (command.command === "new_tab") {
+    const { keepOpen: _keepOpen, ...args } = command.args;
+    return { command: "new_tab", args };
+  }
+  if (command.command === "fill") {
+    const { valueVisible: _valueVisible, ...args } = command.args;
+    return { command: "fill", args };
+  }
+  if (command.command === "type") {
+    const { valueVisible: _valueVisible, ...args } = command.args;
+    return { command: "type", args };
+  }
+  if (command.command === "select") {
+    const { valueVisible: _valueVisible, ...args } = command.args;
+    return { command: "select", args };
+  }
+  return command;
+}
+
 export class BrowserToolsBroker {
+  /** Delta 175: the order of each agent's tool calls on a tab; tools.ts runs them through it. */
+  public readonly agentTabCalls = new AgentTabCallQueue();
   private readonly defaultTimeoutMs: number;
   private readonly createRequestId: () => string;
   private readonly clients = new Map<string, RegisteredBrowserHost>();
@@ -347,7 +378,10 @@ export class BrowserToolsBroker {
       request.data.command.command,
       await this.sendRequest({
         host: host.value,
-        request: request.data,
+        request: {
+          ...request.data,
+          command: withoutUnsupportedArgs(request.data.command, host.value.supportedCommands),
+        },
         timeoutMs: (input.timeoutMs ?? this.defaultTimeoutMs) + pageSnapshotBudget,
       }),
     );
@@ -656,6 +690,13 @@ export class BrowserToolsBroker {
         requestId: params.requestId,
         code: "browser_unsupported",
         message: `browser_passkeys use needs a newer Daseo desktop app than the ${describeBrowserHost(params.host)}. Update the Daseo app; until then click the site's passkey button.`,
+      });
+    }
+    if (params.commandName === "keep_tab") {
+      return browserToolsFailure({
+        requestId: params.requestId,
+        code: "browser_unsupported",
+        message: `browser_keep_tab needs a newer Daseo desktop app than the ${describeBrowserHost(params.host)}. Update the Daseo app; this one keeps a finished agent's unseen tabs for hours anyway.`,
       });
     }
     if (params.commandName === "settle") {

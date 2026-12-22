@@ -1542,4 +1542,52 @@ describe("BrowserToolsBroker host stall diagnosis (delta 92)", () => {
     await expect(answered).resolves.toMatchObject({ ok: true });
     expect(listener.events).toEqual(["answered"]);
   });
+
+  test("an older desktop app gets no argument it would reject (delta 175)", async () => {
+    const older = BROWSER_AUTOMATION_COMMAND_NAMES.filter((name) => name !== "keep_tab");
+    const commands: BrowserAutomationCommand[] = [
+      { command: "new_tab", args: { url: "https://a.test", keepOpen: "Look" } },
+      {
+        command: "fill",
+        args: { browserId: BROWSER_ID, ref: "@e1", value: "a", valueVisible: true },
+      },
+      { command: "type", args: { browserId: BROWSER_ID, text: "a", valueVisible: true } },
+      {
+        command: "select",
+        args: { browserId: BROWSER_ID, ref: "@e1", value: "a", valueVisible: true, snapshot: true },
+      },
+    ];
+    for (const supportedCommands of [older, BROWSER_AUTOMATION_COMMAND_NAMES]) {
+      const broker = createBroker();
+      const host = new FakeBrowserHostClient("host-1", { supportedCommands });
+      broker.registerClient(host);
+      for (const command of commands) {
+        void broker.execute({ command });
+      }
+      const args = host.receivedRequests.map((request) => request.command.args);
+      expect(args).toHaveLength(commands.length);
+      if (supportedCommands === older) {
+        expect(args).toEqual([
+          { url: "https://a.test" },
+          { browserId: BROWSER_ID, ref: "@e1", value: "a" },
+          { browserId: BROWSER_ID, text: "a" },
+          { browserId: BROWSER_ID, ref: "@e1", value: "a", snapshot: true },
+        ]);
+      } else {
+        expect(args).toEqual(commands.map((command) => command.args));
+      }
+      broker.unregisterClient("host-1");
+    }
+  });
+
+  test("browser_keep_tab on an older desktop app says so (delta 175)", async () => {
+    const broker = createBroker();
+    broker.registerClient(
+      new FakeBrowserHostClient("host-1", { supportedCommands: ["list_tabs"] }),
+    );
+    const payload = await broker.execute({
+      command: { command: "keep_tab", args: { browserId: BROWSER_ID, keepOpen: "Look" } },
+    });
+    expect(payload).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+  });
 });

@@ -153,6 +153,8 @@ export interface PaseoToolHostDependencies {
    * Used for cwd/mode inheritance when agents spawn child agents.
    */
   callerAgentId?: string;
+  /** The call came over the tool connection the daemon gave that agent (browser tools, delta 175). */
+  callerIsAgentItself?: boolean;
   /**
    * Optional resolver for session-bound speak handlers.
    * Used by hidden voice agents to narrate through daemon-managed TTS.
@@ -1300,6 +1302,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       registerTool,
       broker: options.browserToolsBroker,
       callerAgentId,
+      ...(options.callerIsAgentItself ? { callerIsAgentItself: true } : {}),
       resolveCallerAgent,
     });
   }

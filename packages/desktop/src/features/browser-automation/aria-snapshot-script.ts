@@ -24,7 +24,7 @@ export const INSERTION_LOG_SOURCE = String.raw`
           }
         }
       });
-      observer.observe(document.documentElement, { childList: true, subtree: true });
+      observer.observe(document, { childList: true, subtree: true });
     } catch {}
     Object.defineProperty(window, key, { configurable: true, enumerable: false, value: log });
     return log;
@@ -38,6 +38,32 @@ export const INSERTION_LOG_SOURCE = String.raw`
       if (at !== undefined) return at;
     }
     return null;
+  }
+`;
+
+// Daseo delta 175. What the browser tools wrote into this document's fields: `written` maps a field
+// to the text the agent itself put there, `hidden` holds fields a credential tool wrote. The writes
+// (snapshot-engine.ts) and the snapshot share it; it ends with the document.
+export const FIELD_WRITES_SOURCE = String.raw`
+  function fieldWrites() {
+    const key = Symbol.for('paseo.browser-automation.field-writes');
+    const existing = window[key];
+    if (existing && existing.written instanceof WeakMap && existing.hidden instanceof WeakSet) return existing;
+    const writes = { written: new WeakMap(), hidden: new WeakSet(), anyHidden: false };
+    Object.defineProperty(window, key, { configurable: true, enumerable: false, value: writes });
+    return writes;
+  }
+
+  function recordFieldWrite(element, text, visible) {
+    const writes = fieldWrites();
+    if (visible) {
+      writes.hidden.delete(element);
+      writes.written.set(element, text);
+    } else {
+      writes.written.delete(element);
+      writes.hidden.add(element);
+      writes.anyHidden = true;
+    }
   }
 `;
 
@@ -63,6 +89,82 @@ export const ARIA_SHARED_SOURCE = String.raw`
     'textbox',
     'treeitem'
   ]);
+
+  ${FIELD_WRITES_SOURCE}
+
+  // An input whose value is text somebody entered, as opposed to a button's caption or a state.
+  // Its value may be a prefilled secret, so it never serves as a name.
+  const VALUE_IS_NOT_TEXT = new Set([
+    'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'
+  ]);
+
+  function isTextField(element) {
+    const tag = element.tagName.toLowerCase();
+    if (tag === 'textarea') return true;
+    return tag === 'input' && !VALUE_IS_NOT_TEXT.has(String(element.type || 'text').toLowerCase());
+  }
+
+  function isHiddenField(element) {
+    return fieldWrites().hidden.has(element);
+  }
+
+  // Whether the element's own text is what a credential tool put there. A select's text is its
+  // options, the same before and after the choice, so only its value is hidden.
+  function hidesItsText(element) {
+    return isHiddenField(element) && element.nodeName !== 'SELECT';
+  }
+
+  // textContent without what a text field holds: a textarea's prefilled text is its child text.
+  function textOf(element) {
+    if (!element) return '';
+    const writes = fieldWrites();
+    const tag = element.tagName ? element.tagName.toLowerCase() : '';
+    if (tag === 'textarea' || hidesItsText(element)) return '';
+    if (!writes.anyHidden && !(element.querySelector && element.querySelector('textarea'))) {
+      return element.textContent || '';
+    }
+    let text = '';
+    for (const child of Array.from(element.childNodes)) {
+      if (child.nodeType === 3) text += child.data;
+      else if (child.nodeType === 1) text += textOf(child);
+    }
+    return text;
+  }
+
+  const MAX_SHOWN_VALUE = 100;
+
+  function shownValue(value) {
+    const text = normalizeText(value);
+    return 'value=' + JSON.stringify(text.length > MAX_SHOWN_VALUE ? text.slice(0, MAX_SHOWN_VALUE) + '…' : text);
+  }
+
+  function holdsSensitiveValue(element) {
+    if (String(element.type || '').toLowerCase() === 'password') return true;
+    const tokens = String(element.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+    return tokens.some((token) => token === 'one-time-code' || token === 'current-password' ||
+      token === 'new-password' || token.startsWith('cc-'));
+  }
+
+  // Daseo delta 175. What a field holds: the value only when the agent itself wrote it and it still
+  // stands (a prefilled one can be an API key), else that it is filled. A select shows its choice.
+  function valueAttribute(element) {
+    if (element.tagName.toLowerCase() === 'select') {
+      if (isHiddenField(element) || holdsSensitiveValue(element)) {
+        return element.value ? 'filled=true' : null;
+      }
+      const labels = Array.from(element.options || [])
+        .filter((option) => option.selected)
+        .map((option) => normalizeText(option.label || option.text))
+        .filter(Boolean);
+      return labels.length > 0 ? shownValue(labels.join(', ')) : null;
+    }
+    if (isTextField(element)) {
+      if (!element.value) return null;
+      const own = !holdsSensitiveValue(element) && fieldWrites().written.get(element) === element.value;
+      return own ? shownValue(element.value) : 'filled=true';
+    }
+    return isHiddenField(element) && element.textContent ? 'filled=true' : null;
+  }
 
   function normalizeText(value) {
     return String(value || '').replace(/[\u200b\u00ad]/g, '').replace(/[\r\n\s\t]+/g, ' ').trim();
@@ -231,10 +333,10 @@ export const ARIA_SHARED_SOURCE = String.raw`
         ? window.CSS.escape(element.id)
         : String(element.id).replace(/"/g, '\\"');
       const label = treeRootOf(element).querySelector('label[for="' + escapedId + '"]');
-      if (label) return normalizeText(label.textContent);
+      if (label) return normalizeText(textOf(label));
     }
     const closestLabel = element.closest('label');
-    return closestLabel ? normalizeText(closestLabel.textContent) : '';
+    return closestLabel ? normalizeText(textOf(closestLabel)) : '';
   }
 
   function nameFor(element, role) {
@@ -242,7 +344,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
     const labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy) {
       const root = treeRootOf(element);
-      const text = labelledBy.split(/\s+/).map((id) => (root.getElementById ? root.getElementById(id) : element.ownerDocument.getElementById(id))?.textContent || '').join(' ');
+      const text = labelledBy.split(/\s+/).map((id) => textOf(root.getElementById ? root.getElementById(id) : element.ownerDocument.getElementById(id))).join(' ');
       const normalized = normalizeText(text);
       if (normalized) return normalized;
     }
@@ -252,17 +354,16 @@ export const ARIA_SHARED_SOURCE = String.raw`
       element.getAttribute('alt'),
       element.getAttribute('title'),
       tag === 'input' || tag === 'textarea' ? element.getAttribute('placeholder') : null,
-      tag === 'input' || tag === 'textarea' ? element.value : null,
+      tag === 'input' && !isTextField(element) ? element.value : null,
       role === 'button' || role === 'link' || role === 'heading' || ACTIONABLE_ROLES.has(role)
-        ? element.textContent
+        ? textOf(element)
         : null
     ];
     return normalizeText(pieces.find((piece) => normalizeText(piece).length > 0) || '');
   }
 
   function fingerprintNameFor(element, role, name) {
-    const tag = element.tagName.toLowerCase();
-    if (tag !== 'input' && tag !== 'textarea') return name;
+    if (element.tagName.toLowerCase() !== 'input' || isTextField(element)) return name;
     const mutableValue = normalizeText(element.value);
     if (!mutableValue || name !== mutableValue) return name;
     return '';
@@ -357,6 +458,8 @@ export const ARIA_SHARED_SOURCE = String.raw`
     if (element.getAttribute('aria-selected')) attrs.push('selected=' + element.getAttribute('aria-selected'));
     // Disabled controls get no ref (isActionable); the attribute says why.
     if (ACTIONABLE_ROLES.has(role) && inheritedDisabled(element)) attrs.push('disabled=true');
+    const value = valueAttribute(element);
+    if (value) attrs.push(value);
     if (element === focusedElement) attrs.push('focused=true');
     if (appearingFor(element, styleOf(element))) attrs.push('appearing=true');
     return attrs;
@@ -391,6 +494,8 @@ export const ARIA_SHARED_SOURCE = String.raw`
   // A same-origin iframe renders its document's body in place of its own
   // (fallback) children; a cross-origin one renders nothing.
   function renderedChildren(element) {
+    // What a text field holds is on its own line (valueAttribute), never as child text.
+    if (!element || element.nodeName === 'TEXTAREA' || hidesItsText(element)) return [];
     if (isFrameElement(element)) {
       const doc = frameDocument(element);
       const body = doc && (doc.body || doc.documentElement);
@@ -423,6 +528,14 @@ export const ARIA_SHARED_SOURCE = String.raw`
   }
 `;
 
+// Daseo delta 175. A tab that just opened has a document with no body, or no document element at all,
+// for a moment. The scripts say so (`pending`) and the host asks again for a while; a document that
+// has no body on purpose (XML, a frameset) is not pending once it is loaded.
+const DOCUMENT_PENDING_SOURCE = String.raw`
+  const pageRoot = document.body || document.documentElement;
+  const pending = !document.documentElement || (!document.body && document.readyState === 'loading');
+`;
+
 /** What one snapshot may hold in total; a frame's snapshot gets what the page above it left. */
 export interface AriaSnapshotLimits {
   nodes: number;
@@ -438,7 +551,7 @@ export function buildAriaSnapshotScript(limits: AriaSnapshotLimits = ARIA_SNAPSH
   const MAX_NODES = ${Math.max(0, Math.floor(limits.nodes))};
   const MAX_REFS = ${Math.max(0, Math.floor(limits.refs))};
   const MAX_TEXT_LENGTH = ${Math.max(0, Math.floor(limits.text))};
-${ARIA_SHARED_SOURCE}
+${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
   // leadingSpace/trailingSpace record whitespace the page had at the edges of the
   // run before normalizeText trimmed it, so the renderer joins inline runs with a
   // space only where the page has one ("<span>T</span><span>h</span>" is "Th").
@@ -558,7 +671,7 @@ ${ARIA_SHARED_SOURCE}
     attributes: [],
     children: []
   };
-  for (const child of renderedChildren(document.body || document.documentElement)) {
+  for (const child of renderedChildren(pageRoot)) {
     const childSnapshot = visitNode(child, 1);
     if (childSnapshot) root.children.push(childSnapshot);
     if (truncated) break;
@@ -566,6 +679,7 @@ ${ARIA_SHARED_SOURCE}
 
   return JSON.stringify({
     marker: MARKER,
+    pending,
     root,
     refs: Array.from(runtime.refs.entries()).map(([ref, element]) => {
       const role = roleFor(element) || 'generic';
@@ -599,7 +713,7 @@ export function buildAriaFindScript(query: AriaFindQuery): string {
   const MARKER = ${JSON.stringify(ARIA_FIND_SCRIPT_MARKER)};
   const QUERY = ${JSON.stringify(query)};
   const MAX_TEXT = 200;
-${ARIA_SHARED_SOURCE}
+${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
   const runtime = ensureRuntime(true);
   const focusedElement = deepActiveElement();
   const LANDMARK_ROLES = new Set([
@@ -659,7 +773,7 @@ ${ARIA_SHARED_SOURCE}
       match.ref = refFor(runtime, element);
       match.fingerprint = fingerprintFor(element, role, name);
     } else {
-      const text = normalizeText(element.textContent);
+      const text = normalizeText(textOf(element));
       if (text && text !== name) match.text = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '…' : text;
     }
     const landmark = landmarkFor(element);
@@ -670,7 +784,7 @@ ${ARIA_SHARED_SOURCE}
   const matches = [];
   const frames = [];
   let total = 0;
-  const stack = renderedChildren(document.body || document.documentElement).reverse();
+  const stack = renderedChildren(pageRoot).reverse();
   while (stack.length > 0) {
     const node = stack.pop();
     if (!isElement(node)) continue;
@@ -693,6 +807,6 @@ ${ARIA_SHARED_SOURCE}
     for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
   }
 
-  return JSON.stringify({ marker: MARKER, matches, total, frames });
+  return JSON.stringify({ marker: MARKER, pending, matches, total, frames });
 })()`;
 }

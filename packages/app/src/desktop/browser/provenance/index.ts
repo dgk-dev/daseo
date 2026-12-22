@@ -14,6 +14,7 @@ import {
   recordHumanOpen,
   recordHumanUse,
   removeRecentlyClosedBrowser,
+  setBrowserKeepOpen,
   type BrowserProvenanceState,
   type RecentlyClosedBrowser,
 } from "./state";
@@ -26,7 +27,8 @@ export type {
 } from "./state";
 
 interface BrowserProvenanceStore extends BrowserProvenanceState {
-  agentOpened: (input: { browserId: string; agentId: string }) => void;
+  agentOpened: (input: { browserId: string; agentId: string; keepOpen?: string }) => void;
+  setKeepOpen: (input: { browserId: string; keepOpen?: string }) => void;
   humanOpened: (input: { browserId: string }) => void;
   agentCommanded: (input: { browserId?: string; agentId: string }) => void;
   humanUsed: (input: { browserId: string }) => void;
@@ -42,6 +44,7 @@ export const useBrowserProvenanceStore = create<BrowserProvenanceStore>()(
     (set, get) => ({
       ...EMPTY_BROWSER_PROVENANCE_STATE,
       agentOpened: (input) => set((state) => recordAgentOpen(state, { ...input, now: Date.now() })),
+      setKeepOpen: (input) => set((state) => setBrowserKeepOpen(state, input)),
       humanOpened: (input) => set((state) => recordHumanOpen(state, { ...input, now: Date.now() })),
       agentCommanded: (input) =>
         set((state) => recordAgentCommand(state, { ...input, now: Date.now() })),

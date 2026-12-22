@@ -77,6 +77,25 @@ class AgentMcpServer extends McpServer {
   }
 }
 
+/**
+ * Daseo delta 175: a progress notification for a caller that asked for them (Pi's MCP adapter
+ * restarts its 60 s request timeout on each), so a call waiting its turn is not given up and then
+ * run with nobody waiting for it.
+ */
+function progressKeepAlive(context: McpToolContext | undefined): (() => void) | undefined {
+  const progressToken = context?._meta?.progressToken;
+  if (!context || progressToken === undefined) {
+    return undefined;
+  }
+  let progress = 0;
+  return () => {
+    progress += 1;
+    void context
+      .sendNotification({ method: "notifications/progress", params: { progressToken, progress } })
+      .catch(() => undefined);
+  };
+}
+
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
   const catalog = await createPaseoToolCatalog(options);
   const server = new AgentMcpServer(catalog);
@@ -90,7 +109,12 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
         inputSchema: tool.inputSchema,
       },
       async (args: unknown, context?: McpToolContext) =>
-        toMcpToolResult(await catalog.executeTool(tool.name, args, { signal: context?.signal })),
+        toMcpToolResult(
+          await catalog.executeTool(tool.name, args, {
+            signal: context?.signal,
+            keepAlive: progressKeepAlive(context),
+          }),
+        ),
     );
   }
 

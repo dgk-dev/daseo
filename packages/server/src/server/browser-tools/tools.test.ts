@@ -60,6 +60,7 @@ class BrowserToolHarness {
       workspaceId: "wks_workspace_a",
     },
     private readonly callerAgentId: string | null = "agent-1",
+    callerIsAgentItself = false,
   ) {
     registerBrowserTools({
       registerTool: (name, config, handler) => {
@@ -67,6 +68,7 @@ class BrowserToolHarness {
       },
       broker: this.broker as Pick<BrowserToolsBroker, "execute">,
       ...(this.callerAgentId ? { callerAgentId: this.callerAgentId } : {}),
+      ...(callerIsAgentItself ? { callerIsAgentItself } : {}),
       resolveCallerAgent: () => this.callerAgent,
     });
   }
@@ -780,6 +782,7 @@ describe("registerBrowserTools", () => {
       "browser_list_tabs",
       "browser_tab_report",
       "browser_new_tab",
+      "browser_keep_tab",
       "browser_snapshot",
       "browser_read",
       "browser_click",
@@ -3352,6 +3355,181 @@ describe("argument aliases and refusal guidance (delta 129)", () => {
         }
       }
     }
+  });
+});
+
+describe("browser calls of one turn (delta 175)", () => {
+  function denied(message: string): BrowserToolsResponsePayload {
+    return {
+      requestId: "req",
+      ok: false,
+      error: { code: "browser_denied", message, retryable: false },
+    };
+  }
+
+  /** Holds every broker answer until the test gives it. */
+  function heldHarness(callerAgentId: string | null = "agent-1") {
+    const harness = new BrowserToolHarness(undefined, callerAgentId);
+    const pending: Array<{
+      command: string;
+      answer: (payload: BrowserToolsResponsePayload) => void;
+    }> = [];
+    harness.broker.execute = (input) =>
+      new Promise((resolve) => {
+        pending.push({ command: input.command.command, answer: resolve });
+      });
+    const sent = () => pending.map((call) => call.command);
+    return { harness, pending, sent };
+  }
+
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const tab = { browserId: BROWSER_ID };
+
+  test("a failed select followed by a submit submits nothing, and the snapshot still runs", async () => {
+    const harness = new BrowserToolHarness();
+    harness.broker.queueResponses(denied("No option has that value or label."));
+    const [select, submit, snapshot] = await Promise.all([
+      harness.execute("browser_select", { ...tab, ref: "@e3", value: "South Korea" }),
+      harness.execute("browser_click", { ...tab, ref: "@e9" }),
+      harness.execute("browser_snapshot", tab),
+    ]);
+    expect(harness.broker.calls.map((call) => call.command.command)).toEqual([
+      "select",
+      "snapshot",
+    ]);
+    expect(select.content[0]?.text).toBe("No option has that value or label.");
+    expect(submit.content[0]?.text).toBe(
+      "Not executed: an earlier action in this turn failed (browser_select @e3).",
+    );
+    expect(submit.structuredContent).toMatchObject({ ok: false, context: { ...tab } });
+    expect(snapshot.structuredContent).toMatchObject({ ok: true });
+
+    await harness.execute("browser_click", { ...tab, ref: "@e9" });
+    expect(harness.broker.calls.at(-1)?.command.command).toBe("click");
+  });
+
+  test("a read sent next to a click waits for it", async () => {
+    const { harness, pending, sent } = heldHarness();
+    void harness.execute("browser_click", { ...tab, ref: "@e1" });
+    void harness.execute("browser_snapshot", tab);
+    void harness.execute("browser_network", { ...tab, action: "list" });
+    await tick();
+    expect(sent()).toEqual(["click"]);
+    pending[0]?.answer(listTabsPayload());
+    await tick();
+    expect(sent()).toEqual(["click", "snapshot", "network"]);
+  });
+
+  test("dialogs, closing, listing, the report, and passkeys never wait", async () => {
+    const { harness, sent } = heldHarness();
+    void harness.execute("browser_wait", { ...tab, text: "Done" });
+    void harness.execute("browser_handle_dialog", { ...tab, accept: true });
+    void harness.execute("browser_close_tab", tab);
+    void harness.execute("browser_list_tabs", {});
+    void harness.execute("browser_tab_report", {});
+    void harness.execute("browser_passkeys", { ...tab, action: "status" });
+    void harness.execute("browser_passkeys", { ...tab, action: "use" });
+    void harness.execute("browser_click", { ...tab, ref: "@e1" });
+    await tick();
+    expect(sent()).toEqual([
+      "wait",
+      "handle_dialog",
+      "close_tab",
+      "list_tabs",
+      "tab_report",
+      "passkeys",
+      "passkey_use",
+    ]);
+  });
+
+  test("calls without an agent id are not queued", async () => {
+    const { harness, sent } = heldHarness(null);
+    void harness.execute("browser_click", { ...tab, ref: "@e1" });
+    void harness.execute("browser_snapshot", tab);
+    await tick();
+    expect(sent()).toEqual(["click", "snapshot"]);
+  });
+
+  test("a dialog opened in the middle of a turn drops the next action; its answer goes through", async () => {
+    const harness = new BrowserToolHarness();
+    const opened = {
+      browserId: BROWSER_ID,
+      type: "confirm" as const,
+      message: "Delete?",
+      openedAt: 1,
+    };
+    harness.broker.queueResponses({ ...listTabsPayload(), openDialog: opened });
+    const [, submit] = await Promise.all([
+      harness.execute("browser_click", { ...tab, ref: "@e1" }),
+      harness.execute("browser_click", { ...tab, ref: "@e2" }),
+    ]);
+    expect(submit.content[0]?.text).toContain("opened a page dialog that waits for an answer");
+    await harness.execute("browser_handle_dialog", { ...tab, accept: true });
+    expect(harness.broker.calls.map((call) => call.command.command)).toEqual([
+      "click",
+      "handle_dialog",
+    ]);
+  });
+
+  test("a pause holds its place like any other wait", async () => {
+    const { harness, sent } = heldHarness();
+    const paused = harness.execute("browser_wait", { ...tab, timeoutMs: 30 });
+    void harness.execute("browser_click", { ...tab, ref: "@e1" });
+    await tick();
+    expect(sent()).toEqual([]);
+    await paused;
+    await tick();
+    expect(sent()).toEqual(["click"]);
+  });
+
+  test("only the agent's own connection lets a snapshot show what was written", async () => {
+    for (const own of [true, false]) {
+      const harness = new BrowserToolHarness(undefined, "agent-1", own);
+      await harness.execute("browser_fill", { ...tab, ref: "@e1", value: "a" });
+      await harness.execute("browser_type", { ...tab, ref: "@e1", text: "a" });
+      await harness.execute("browser_select", { ...tab, ref: "@e1", value: "a" });
+      for (const call of harness.broker.calls) {
+        expect("valueVisible" in call.command.args).toBe(own);
+      }
+    }
+  });
+
+  test("keepOpen goes with a new tab and marks an open one", async () => {
+    const harness = new BrowserToolHarness();
+    await harness.execute("browser_new_tab", { url: "https://a.test", keepOpen: "Report" });
+    await harness.execute("browser_keep_tab", { ...tab, keepOpen: "Report" });
+    await harness.execute("browser_keep_tab", tab);
+    expect(harness.broker.calls.map((call) => call.command)).toEqual([
+      { command: "new_tab", args: { url: "https://a.test", keepOpen: "Report" } },
+      { command: "keep_tab", args: { ...tab, keepOpen: "Report" } },
+      { command: "keep_tab", args: tab },
+    ]);
+    expect(harness.description("browser_new_tab")).toContain(
+      "Close each tab you opened with browser_close_tab as soon as you no longer need it; pass keepOpen only for a page the user should look at",
+    );
+  });
+
+  test("a choice matched by its label names both", async () => {
+    const harness = new BrowserToolHarness();
+    harness.broker.queueResponses({
+      requestId: "req",
+      ok: true,
+      result: {
+        command: "select",
+        browserId: BROWSER_ID,
+        ref: "@e3",
+        value: "KR",
+        label: "South Korea",
+      },
+    });
+    const response = await harness.execute("browser_select", {
+      ...tab,
+      ref: "@e3",
+      value: "south korea",
+    });
+    expect(response.content[0]?.text).toBe(
+      'Selected "South Korea" (value "KR") in browser element @e3.',
+    );
   });
 });
 

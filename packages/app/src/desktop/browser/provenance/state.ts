@@ -23,6 +23,8 @@ export interface BrowserProvenance {
   lastHumanInteractionAt?: number;
   /** A person has seen or used the tab at least once. Such a tab is never closed automatically. */
   humanTouched: boolean;
+  /** Delta 175: why the agent left the tab for the user; it then outlives its agent for a while. */
+  keepOpen?: string;
 }
 
 export type BrowserAutoCloseReason = "creator-archived" | "creator-idle";
@@ -56,6 +58,7 @@ const BrowserProvenanceSchema = z.object({
   lastAgentId: z.string().min(1).optional(),
   lastHumanInteractionAt: z.number().optional(),
   humanTouched: z.boolean(),
+  keepOpen: z.string().min(1).optional(),
 });
 
 const RecentlyClosedBrowserSchema = z.object({
@@ -88,7 +91,7 @@ export function normalizeBrowserProvenanceState(value: unknown): BrowserProvenan
 /** An agent opened the tab: it starts unseen. */
 export function recordAgentOpen<S extends BrowserProvenanceState>(
   state: S,
-  input: { browserId: string; agentId: string; now: number },
+  input: { browserId: string; agentId: string; keepOpen?: string; now: number },
 ): S {
   return {
     ...state,
@@ -101,9 +104,32 @@ export function recordAgentOpen<S extends BrowserProvenanceState>(
         lastAgentCommandAt: input.now,
         lastAgentId: input.agentId,
         humanTouched: false,
+        ...(input.keepOpen ? { keepOpen: input.keepOpen } : {}),
       },
     },
     agentLastCommandAt: { ...state.agentLastCommandAt, [input.agentId]: input.now },
+  };
+}
+
+/**
+ * Marks a tab for the user to look at, or removes the mark. A tab of unknown origin has nothing to
+ * mark: it is never closed automatically.
+ */
+export function setBrowserKeepOpen<S extends BrowserProvenanceState>(
+  state: S,
+  input: { browserId: string; keepOpen?: string },
+): S {
+  const existing = state.provenanceByBrowserId[input.browserId];
+  if (!existing) {
+    return state;
+  }
+  const { keepOpen: _previous, ...rest } = existing;
+  return {
+    ...state,
+    provenanceByBrowserId: {
+      ...state.provenanceByBrowserId,
+      [input.browserId]: input.keepOpen ? { ...rest, keepOpen: input.keepOpen } : rest,
+    },
   };
 }
 

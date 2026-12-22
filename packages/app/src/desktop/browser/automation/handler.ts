@@ -23,7 +23,13 @@ import {
 } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useBrowserProvenanceStore } from "@/desktop/browser/provenance";
-import { mountBrowserAutoCloseSweeper } from "@/desktop/browser/provenance/sweeper";
+import {
+  isFinishedCreatorUpdate,
+  isWorkingSnapshot,
+  mountBrowserAutoCloseSweeper,
+  type BrowserAutoCloseCreatorSnapshot,
+} from "@/desktop/browser/provenance/sweeper";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import {
   countUnseenTabsOpenedByAgent,
   listUnseenAgentOpenedTabs,
@@ -49,10 +55,21 @@ type BrowserAutomationListTabsResult = Extract<
 type BrowserAutomationTabInfo = BrowserAutomationListTabsResult["tabs"][number];
 type BrowserAutomationErrorCode = BrowserAutomationFailurePayload["error"]["code"];
 
+type AgentUpdateMessage = Extract<SessionOutboundMessage, { type: "agent_update" }>;
+type AgentGoneMessage = Extract<
+  SessionOutboundMessage,
+  { type: "agent_archived" | "agent_deleted" }
+>;
+
 interface BrowserAutomationClient {
   on(
     type: "browser.automation.execute.request",
     handler: (message: BrowserAutomationExecuteRequest) => void,
+  ): () => void;
+  on(type: "agent_update", handler: (message: AgentUpdateMessage) => void): () => void;
+  on(
+    type: "agent_archived" | "agent_deleted",
+    handler: (message: AgentGoneMessage) => void,
   ): () => void;
   sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void;
   sendBrowserStreamFrame?(input: {
@@ -63,9 +80,11 @@ interface BrowserAutomationClient {
     dataBase64: string;
   }): void;
   /** Delta 98: the daemon's record of an agent (archived ones included), for the tab auto-close. */
-  fetchAgent?(agentId: string): Promise<{
-    agent: { status: string; archivedAt?: string | null; backgroundWaits?: { pending: number } };
-  } | null>;
+  fetchAgent?(agentId: string): Promise<{ agent: BrowserAutoCloseCreatorSnapshot } | null>;
+  /** Delta 175: the agents a finished scheduled run started, to see whether one still works. */
+  fetchAgents?(options: {
+    filter: { labels: Record<string, string>; includeArchived: boolean };
+  }): Promise<{ entries: Array<{ agent: BrowserAutoCloseCreatorSnapshot }> }>;
 }
 
 function isBrowserStreamFramePayload(payload: unknown): payload is {
@@ -142,11 +161,26 @@ export function mountBrowserAutomationHandler(
   });
   // Delta 98: the desktop app closes agent-opened tabs nobody looked at (on by default, delta 160).
   const fetchAgent = options.client.fetchAgent?.bind(options.client);
+  const fetchAgents = options.client.fetchAgents?.bind(options.client);
   const unmountAutoClose =
     options.serverId && fetchAgent && getHost()?.browser?.autoCloseCheck
       ? mountBrowserAutoCloseSweeper({
           serverId: options.serverId,
           fetchAgent: async (agentId) => (await fetchAgent(agentId))?.agent ?? null,
+          ...(fetchAgents
+            ? {
+                hasWorkingSubagents: async (agentId: string) => {
+                  const { entries } = await fetchAgents({
+                    filter: {
+                      labels: { [PARENT_AGENT_ID_LABEL]: agentId },
+                      includeArchived: false,
+                    },
+                  });
+                  return entries.some((entry) => isWorkingSnapshot(entry.agent));
+                },
+              }
+            : {}),
+          onAgentDone: (listener) => watchAgentsDone(options.client, listener),
           getBrowserHost: () => getHost()?.browser,
           closeTab: (input) =>
             removeWorkspaceBrowserTab({ ...input, browserHost: getHost()?.browser }),
@@ -156,6 +190,24 @@ export function mountBrowserAutomationHandler(
     unmountAutoClose?.();
     unsubscribeStreamFrames?.();
     unsubscribe();
+  };
+}
+
+/** Delta 175: calls back when the daemon says an agent was archived, deleted, or finished its run. */
+function watchAgentsDone(
+  client: BrowserAutomationClient,
+  listener: (agentId: string) => void,
+): () => void {
+  const subscriptions = [
+    client.on("agent_update", ({ payload }) => {
+      if (payload.kind === "remove") listener(payload.agentId);
+      else if (isFinishedCreatorUpdate(payload.agent)) listener(payload.agent.id);
+    }),
+    client.on("agent_archived", ({ payload }) => listener(payload.agentId)),
+    client.on("agent_deleted", ({ payload }) => listener(payload.agentId)),
+  ];
+  return () => {
+    for (const unsubscribe of subscriptions) unsubscribe();
   };
 }
 
@@ -230,6 +282,10 @@ async function resolveBrowserAutomationRequest(
         waitForBrowserRegistration,
         ...(registrationWaitTimeoutMs !== undefined ? { registrationWaitTimeoutMs } : {}),
       });
+    }
+
+    if (request.command.command === "keep_tab") {
+      return keepBrowserTabForRequest({ request, serverId });
     }
 
     if (request.command.command === "resize") {
@@ -723,6 +779,31 @@ function browserTabNotFound(requestId: string, browserId: string): BrowserAutoma
   });
 }
 
+/** Delta 175: marks a tab of the agent's workspace to stay for the user, or removes the mark. */
+function keepBrowserTabForRequest(params: {
+  request: BrowserAutomationExecuteRequest;
+  serverId?: string;
+}): BrowserAutomationResponsePayload {
+  const { request, serverId } = params;
+  const { browserId, keepOpen } = (
+    request.command as Extract<BrowserAutomationExecuteRequest["command"], { command: "keep_tab" }>
+  ).args;
+  if (
+    !serverId ||
+    !findWorkspaceBrowserTab({ serverId, workspaceId: request.workspaceId, browserId })
+  ) {
+    return browserTabNotFound(request.requestId, browserId);
+  }
+  useBrowserProvenanceStore
+    .getState()
+    .setKeepOpen({ browserId, ...(keepOpen ? { keepOpen } : {}) });
+  return {
+    requestId: request.requestId,
+    ok: true,
+    result: { command: "keep_tab", browserId, ...(keepOpen ? { keepOpen } : {}) },
+  };
+}
+
 async function closeBrowserTabForRequest(params: {
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
@@ -884,7 +965,11 @@ async function openBrowserTabForRequest(params: {
   // Recorded with the layout tab (delta 160) so it holds its slot while it registers; a failed
   // open forgets it again.
   if (request.agentId) {
-    useBrowserProvenanceStore.getState().agentOpened({ browserId, agentId: request.agentId });
+    useBrowserProvenanceStore.getState().agentOpened({
+      browserId,
+      agentId: request.agentId,
+      ...(command.args.keepOpen ? { keepOpen: command.args.keepOpen } : {}),
+    });
   } else {
     useBrowserProvenanceStore.getState().humanOpened({ browserId });
   }

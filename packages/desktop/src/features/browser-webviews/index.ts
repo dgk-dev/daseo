@@ -56,6 +56,16 @@ const browserTabLifecycle = new BrowserTabLifecycle({
 // Tabs edited (by the user or an agent) since their last document load keep their page under
 // memory pressure; a cross-document navigation clears the mark.
 const editedWebContentsIds = new Set<number>();
+// Delta 175. Of those, the tabs only an agent edited: their input was the agent's own and does not
+// keep a finished agent's tab open. Input by a person, or that nobody can be named for, leaves the
+// set for good (until the next document).
+const editedOnlyByAgentIds = new Set<number>();
+// Agent commands running on a tab now, and tabs an agent sent a command to since the document
+// loaded: they tell whose input an event or a mark found on the page was.
+const runningAgentCommands = new Map<number, number>();
+const agentReachedWebContentsIds = new Set<number>();
+// Tabs a person had on screen or used from the phone since the document loaded.
+const personReachedWebContentsIds = new Set<number>();
 const browserTabDiscarder = new BrowserTabDiscarder({
   lifecycle: browserTabLifecycle,
   readPressureLevel: readMacMemoryPressureLevel,
@@ -241,8 +251,51 @@ export function runPaseoBrowserTabDiscardCheck(): Promise<number> {
 }
 
 /** An agent command that may leave unsaved input behind marks the tab like typing does. */
-export function markPaseoBrowserEdited(webContentsId: number): void {
+export function markPaseoBrowserEdited(webContentsId: number, by: "agent" | "person"): void {
+  if (by === "person") {
+    editedOnlyByAgentIds.delete(webContentsId);
+  } else if (!editedWebContentsIds.has(webContentsId)) {
+    editedOnlyByAgentIds.add(webContentsId);
+  }
   editedWebContentsIds.add(webContentsId);
+}
+
+/** Runs one command on a tab, so the input events it causes are known to be the sender's. */
+export async function runPaseoBrowserCommandAs<T>(
+  webContentsId: number,
+  by: "agent" | "person",
+  run: () => Promise<T>,
+): Promise<T> {
+  if (by === "person") {
+    personReachedWebContentsIds.add(webContentsId);
+    return run();
+  }
+  agentReachedWebContentsIds.add(webContentsId);
+  runningAgentCommands.set(webContentsId, (runningAgentCommands.get(webContentsId) ?? 0) + 1);
+  try {
+    return await run();
+  } finally {
+    // A navigation the command made cleared the mark; the tab is still one this agent works on.
+    agentReachedWebContentsIds.add(webContentsId);
+    const remaining = (runningAgentCommands.get(webContentsId) ?? 1) - 1;
+    if (remaining > 0) runningAgentCommands.set(webContentsId, remaining);
+    else runningAgentCommands.delete(webContentsId);
+  }
+}
+
+/** Whose an input event on the tab is: the agent's while one of its commands runs there. */
+function markEditedByInputEvent(webContentsId: number): void {
+  markPaseoBrowserEdited(
+    webContentsId,
+    runningAgentCommands.has(webContentsId) ? "agent" : "person",
+  );
+}
+
+function clearPaseoBrowserEditMarks(webContentsId: number): void {
+  editedWebContentsIds.delete(webContentsId);
+  editedOnlyByAgentIds.delete(webContentsId);
+  agentReachedWebContentsIds.delete(webContentsId);
+  personReachedWebContentsIds.delete(webContentsId);
 }
 
 function readMacMemoryPressureLevel(): Promise<number | undefined> {
@@ -362,6 +415,8 @@ export type BrowserCloseBlockReason =
   | "presented"
   | "held"
   | "edited"
+  /** Delta 175: only an agent typed into it; an archived creator's unmarked tab closes anyway. */
+  | "edited-by-agent"
   | "downloading"
   | "freeze-exempt"
   | "audible"
@@ -370,7 +425,7 @@ export type BrowserCloseBlockReason =
 /**
  * Delta 98: for each browser id, what live state keeps it open, or null when nothing does: a pane
  * shows it, something holds it awake (a command, capture, or phone stream), its page was typed
- * into, is downloading, capturing network, holding a dialog, or playing sound, or a popup it
+ * into (by a person, or only by an agent: delta 175), is downloading, capturing network, holding a dialog, or playing sound, or a popup it
  * opened is still open. A browser with no guest has no live state and gets null.
  */
 export function getPaseoBrowserCloseBlocks(
@@ -381,6 +436,7 @@ export function getPaseoBrowserCloseBlocks(
   const block = (browserId: string, reason: BrowserCloseBlockReason) => {
     if (blocks[browserId] === null) blocks[browserId] = reason;
   };
+  const editedByAgent: string[] = [];
   for (const key of presentedBrowserKeys) {
     const browserId = key.slice(key.indexOf(":") + 1);
     if (browserId in blocks) block(browserId, "presented");
@@ -396,10 +452,17 @@ export function getPaseoBrowserCloseBlocks(
     const contents = allWebContents.fromId(entry.webContentsId);
     if (!contents || contents.isDestroyed()) continue;
     if (entry.held) block(browserId, "held");
-    const pageKeep = getPaseoBrowserPageKeepReason(entry.webContentsId);
-    if (pageKeep) block(browserId, pageKeep);
+    for (const pageKeep of listPaseoBrowserPageKeepReasons(entry.webContentsId)) {
+      if (pageKeep === "edited" && editedOnlyByAgentIds.has(entry.webContentsId)) {
+        editedByAgent.push(browserId);
+      } else {
+        block(browserId, pageKeep);
+      }
+    }
     if (contents.isCurrentlyAudible()) block(browserId, "audible");
   }
+  // Last, so it never hides a reason that keeps every tab.
+  for (const browserId of editedByAgent) block(browserId, "edited-by-agent");
   return blocks;
 }
 
@@ -536,10 +599,16 @@ async function markIfPageWasEdited(contents: DiscardableBrowserWebContents): Pro
       ]),
       timedOut,
     ]);
+    // The page only knows that it was edited (a ticked box, a picked option). It was the agent's
+    // doing when an agent used this document and no person had it on screen or on the phone.
+    const byAgent =
+      edited === true &&
+      agentReachedWebContentsIds.has(contents.id) &&
+      !personReachedWebContentsIds.has(contents.id);
     // A page that cannot answer is kept, not risked.
-    if (edited !== false) editedWebContentsIds.add(contents.id);
+    if (edited !== false) markPaseoBrowserEdited(contents.id, byAgent ? "agent" : "person");
   } catch {
-    editedWebContentsIds.add(contents.id);
+    markPaseoBrowserEdited(contents.id, "person");
   } finally {
     clearTimeout(timer);
   }
@@ -600,11 +669,11 @@ export function preparePaseoBrowserWebContents(
   browserTabLifecycle.track(toLifecycleTarget(contents, discardable, focusHold, popup));
   if (discardable) {
     discardable.on("before-input-event", (_event, input) => {
-      if (isEditingKeyInput(input)) editedWebContentsIds.add(webContentsId);
+      if (isEditingKeyInput(input)) markEditedByInputEvent(webContentsId);
     });
     // The context menu's Cut and Paste edit a field without a key press.
     discardable.on("context-menu", (_event, params) => {
-      if (params.isEditable) editedWebContentsIds.add(webContentsId);
+      if (params.isEditable) markEditedByInputEvent(webContentsId);
     });
     // Mouse-only edits (a ticked box, a picked option, a dropped file) are read from the page.
     discardable.on("dom-ready", () => {
@@ -615,7 +684,11 @@ export function preparePaseoBrowserWebContents(
         .catch(() => {});
     });
     discardable.on("did-navigate", () => {
-      editedWebContentsIds.delete(webContentsId);
+      clearPaseoBrowserEditMarks(webContentsId);
+      // Still on screen: what is typed next is the person's.
+      if (presentationReleasesByWebContentsId.has(webContentsId)) {
+        personReachedWebContentsIds.add(webContentsId);
+      }
     });
   }
   contents.once("destroyed", () => {
@@ -623,7 +696,8 @@ export function preparePaseoBrowserWebContents(
     browserTabLifecycle.untrack(webContentsId);
     presentationReleasesByWebContentsId.delete(webContentsId);
     downloadsByWebContentsId.delete(webContentsId);
-    editedWebContentsIds.delete(webContentsId);
+    clearPaseoBrowserEditMarks(webContentsId);
+    runningAgentCommands.delete(webContentsId);
     focusEmulationHoldsByWebContentsId.get(webContentsId)?.dispose();
     focusEmulationHoldsByWebContentsId.delete(webContentsId);
   });
@@ -647,6 +721,7 @@ export function setPaseoBrowserPresented(input: {
 /** Popup targets are native views; main knows their visibility directly. */
 export function setPaseoBrowserContentsPresented(webContentsId: number, presented: boolean): void {
   focusEmulationHoldsByWebContentsId.get(webContentsId)?.setPresented(presented);
+  if (presented) personReachedWebContentsIds.add(webContentsId);
   const release = presentationReleasesByWebContentsId.get(webContentsId);
   if (presented && !release) {
     presentationReleasesByWebContentsId.set(webContentsId, browserTabLifecycle.hold(webContentsId));

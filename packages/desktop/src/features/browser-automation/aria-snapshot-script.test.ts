@@ -609,3 +609,255 @@ describe("appearing elements, background click order, and the input probe", () =
     expect(observed.effect).toEqual({ kind: "submit-cancelled" });
   });
 });
+
+describe("field values in snapshots (delta 175)", () => {
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const originalScroll = Element.prototype.scrollIntoView;
+  const SECRET = "sk-live-0123456789";
+  let engine: BrowserSnapshotEngine;
+
+  beforeEach(() => {
+    Element.prototype.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    Element.prototype.scrollIntoView = () => {};
+    engine = new BrowserSnapshotEngine();
+  });
+
+  afterEach(() => {
+    Element.prototype.getBoundingClientRect = originalRect;
+    Element.prototype.scrollIntoView = originalScroll;
+    document.body.innerHTML = "";
+  });
+
+  function render(html: string): void {
+    document.head.innerHTML = `<style>${INLINE_STYLE}</style>`;
+    document.body.innerHTML = html;
+  }
+
+  async function snapshot(): Promise<string> {
+    return (await engine.snapshot({ browserId: "b", page: page() })).snapshot;
+  }
+
+  async function refOf(role: string): Promise<string> {
+    const ref = new RegExp(`- ${role}[^\\n]*ref=(@e\\d+)`).exec(await snapshot())?.[1];
+    if (!ref) throw new Error(`No ${role} in the snapshot`);
+    return ref;
+  }
+
+  async function write(role: string, value: string, valueVisible: boolean) {
+    const ref = await refOf(role);
+    return engine.fill({ browserId: "b", page: page(), ref, value, valueVisible });
+  }
+
+  it("shows what the agent wrote while the field still holds it", async () => {
+    render('<input aria-label="Email">');
+    await write("textbox", "a@b.co", true);
+    expect(await snapshot()).toContain('- textbox "Email" [value="a@b.co" focused=true ref=');
+    (document.querySelector("input") as HTMLInputElement).value = "page@changed.it";
+    const changed = await snapshot();
+    expect(changed).toContain('- textbox "Email" [filled=true focused=true ref=');
+    expect(changed).not.toContain("page@changed.it");
+  });
+
+  it("cuts a long value at 100 characters", async () => {
+    render('<input aria-label="Note">');
+    await write("textbox", "x".repeat(150), true);
+    expect(await snapshot()).toContain(`value="${"x".repeat(100)}…"`);
+  });
+
+  it("never shows a value a credential tool wrote", async () => {
+    render('<input aria-label="API key"><div contenteditable="true" aria-label="Note"></div>');
+    await write("textbox", SECRET, false);
+    expect(await snapshot()).toContain('- textbox "API key" [filled=true');
+    expect(await snapshot()).not.toContain(SECRET);
+  });
+
+  it.each([
+    ["a labelled field", `<input aria-label="Key" value="${SECRET}">`],
+    ["a field with no name of its own", `<input value="${SECRET}">`],
+    ["an email field", `<input type="email" value="${SECRET}">`],
+    ["a textarea", `<textarea>${SECRET}</textarea>`],
+    ["a textarea in its label", `<label>Key <textarea>${SECRET}</textarea></label>`],
+    ["a textarea in a cell", `<table><tr><td><textarea>${SECRET}</textarea></td></tr></table>`],
+    [
+      "a textarea that names another element",
+      `<textarea id="k">${SECRET}</textarea><button aria-labelledby="k">Copy</button>`,
+    ],
+  ])("never shows a prefilled value: %s", async (_name, html) => {
+    render(html);
+    const text = await snapshot();
+    expect(text).toContain("filled=true");
+    expect(text).not.toContain(SECRET);
+    for (const role of ["textbox", "cell", "button"]) {
+      const found = await engine.find({
+        browserId: "b",
+        page: page(),
+        query: { role, name: null, exact: false, pattern: null, limit: 10 },
+      });
+      expect(JSON.stringify(found)).not.toContain(SECRET);
+    }
+  });
+
+  it.each([
+    'type="password"',
+    'autocomplete="one-time-code"',
+    'autocomplete="section-pay cc-number"',
+    'autocomplete="current-password"',
+    'autocomplete="new-password"',
+  ])("never shows a value of a sensitive field, even the agent's own: %s", async (attribute) => {
+    render(`<input aria-label="Field" ${attribute}>`);
+    await write("textbox", "424242", true);
+    expect(await snapshot()).toContain('- textbox "Field" [filled=true');
+    expect(await snapshot()).not.toContain("424242");
+  });
+
+  it("keeps an empty field and a button's caption as they were", async () => {
+    render('<input aria-label="Empty"><input type="submit" value="Send">');
+    const text = await snapshot();
+    expect(text).toMatch(/- textbox "Empty" \[ref=@e\d+\]/);
+    expect(text).toMatch(/- button "Send" \[ref=@e\d+\]/);
+  });
+
+  it("a field without a name keeps its ref while it is typed into", async () => {
+    render("<input>");
+    const ref = await refOf("textbox");
+    (document.querySelector("input") as HTMLInputElement).value = "typed";
+    const filled = await engine.fill({ browserId: "b", page: page(), ref, value: "x" });
+    expect(filled).toEqual({ ok: true });
+  });
+
+  const COUNTRIES = `<select aria-label="Country">
+    <option value="">Choose</option><option value="KR"> South
+    Korea </option><option value="US">United States</option>
+    <option value="a">Georgia</option><option value="b">georgia</option>
+    <option value="XX" disabled>Nowhere</option></select>`;
+  const chosen = () => (document.querySelector("select") as HTMLSelectElement).value;
+  async function choose(value: string, valueVisible = true) {
+    const ref = await refOf("combobox");
+    return engine.select({ browserId: "b", page: page(), ref, value, valueVisible });
+  }
+
+  it("selects by exact value first, then by label", async () => {
+    render(COUNTRIES);
+    expect(await choose("US")).toEqual({ ok: true, value: "US" });
+    expect(await choose("  south korea")).toEqual({ ok: true, value: "KR", label: "South Korea" });
+    expect(chosen()).toBe("KR");
+    expect(await snapshot()).toContain('- combobox "Country" [value="South Korea"');
+    expect(await choose("a")).toEqual({ ok: true, value: "a" });
+  });
+
+  it("refuses an unknown, ambiguous, or disabled option and changes nothing", async () => {
+    render(COUNTRIES);
+    await choose("US");
+    const events: string[] = [];
+    for (const type of ["input", "change", "focus"]) {
+      document.querySelector("select")?.addEventListener(type, () => events.push(type));
+    }
+    expect(await choose("Nonsense")).toMatchObject({ reason: "no_match", optionCount: 6 });
+    expect(await choose("Georgia")).toMatchObject({
+      reason: "ambiguous_label",
+      options: [
+        { value: "a", label: "Georgia", disabled: false },
+        { value: "b", label: "georgia", disabled: false },
+      ],
+    });
+    expect(await choose("XX")).toMatchObject({ reason: "option_disabled" });
+    expect(chosen()).toBe("US");
+    expect(events).toEqual([]);
+    const failure = await choose(SECRET, false);
+    expect(JSON.stringify(failure)).not.toContain(SECRET);
+  });
+
+  it("lists at most 40 options", async () => {
+    const options = Array.from({ length: 60 }, (_, i) => `<option value="${i}">Row ${i}</option>`);
+    render(`<select aria-label="Row">${options.join("")}</select>`);
+    const failure = await choose("Nope");
+    if (failure.ok || !("optionCount" in failure)) throw new Error("expected a select failure");
+    expect(failure.options).toHaveLength(40);
+    expect(failure.optionCount).toBe(60);
+  });
+
+  it("refuses a disabled select and an element that is no select", async () => {
+    render(COUNTRIES);
+    const ref = await refOf("combobox");
+    (document.querySelector("select") as HTMLSelectElement).matches = (selector: string) =>
+      selector === ":disabled";
+    expect(await engine.select({ browserId: "b", page: page(), ref, value: "US" })).toMatchObject({
+      reason: "select_disabled",
+    });
+    render('<input role="combobox" aria-label="City" >');
+    expect(await choose("Seoul")).toMatchObject({ reason: "not_a_select" });
+  });
+
+  it("selects inside a same-origin iframe", async () => {
+    render("<iframe></iframe>");
+    const inner = (document.querySelector("iframe") as HTMLIFrameElement).contentDocument;
+    if (!inner) throw new Error("no frame document");
+    inner.body.innerHTML = '<select aria-label="City"><option value="1">Seoul</option></select>';
+    const rect = document.body.getBoundingClientRect;
+    const frameWindow = inner.defaultView as unknown as { Element: typeof Element };
+    frameWindow.Element.prototype.getBoundingClientRect = rect;
+    frameWindow.Element.prototype.scrollIntoView = () => {};
+    for (const node of [inner.documentElement, inner.body, ...inner.body.querySelectorAll("*")]) {
+      (node as HTMLElement).style.opacity = "1";
+    }
+    expect(await choose("seoul")).toEqual({ ok: true, value: "1", label: "Seoul" });
+  });
+
+  it("a select in its label keeps its name and ref after a credential tool chose", async () => {
+    render(
+      COUNTRIES.replace(' aria-label="Country"', "").replace("<select", "<label>Country <select"),
+    );
+    const ref = await refOf("combobox");
+    const pick = (value: string) =>
+      engine.select({ browserId: "b", page: page(), ref, value, valueVisible: false });
+    expect(await pick("KR")).toEqual({ ok: true, value: "KR" });
+    expect(await pick("US")).toEqual({ ok: true, value: "US" });
+  });
+
+  it("does not show a choice a credential tool made", async () => {
+    render(COUNTRIES);
+    await choose("KR", false);
+    expect(await snapshot()).toMatch(/- combobox "Country" \[filled=true [^\]]*\]/);
+  });
+});
+
+describe("a document without a body (delta 175)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (!document.documentElement) document.append(document.createElement("html"));
+    if (!document.body) document.documentElement.append(document.createElement("body"));
+  });
+
+  const query: AriaFindQuery = {
+    role: "button",
+    name: null,
+    exact: false,
+    pattern: null,
+    limit: 10,
+  };
+
+  it("snapshot and find wait for the body, then read it", async () => {
+    document.documentElement.remove();
+    setTimeout(() => {
+      const root = document.createElement("html");
+      root.innerHTML = "<body>Ready</body>";
+      document.append(root);
+    }, 120);
+    const result = await new BrowserSnapshotEngine().snapshot({ browserId: "b", page: page() });
+    expect(result.snapshot).not.toContain("no content yet");
+    expect(document.body).not.toBeNull();
+  });
+
+  it("answers with a note, never a throw, when no body comes", async () => {
+    document.documentElement.remove();
+    const engine = new BrowserSnapshotEngine();
+    const result = await engine.snapshot({ browserId: "b", page: page() });
+    expect(result.snapshot).toContain("The page has no content yet");
+    expect(result.stats.refCount).toBe(0);
+    expect(await engine.find({ browserId: "b", page: page(), query })).toEqual({
+      matches: [],
+      total: 0,
+    });
+  });
+});

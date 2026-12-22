@@ -145,6 +145,7 @@ import { createAssistantImageSnapshots } from "./assistant-image-snapshots/creat
 import { AgentStorage } from "./agent/agent-storage.js";
 import { FileBackedAgentTimelineStore } from "./agent/file-backed-agent-timeline-store.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
+import { McpCallsInFlight } from "./agent/mcp-calls-in-flight.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
   createPaseoToolCatalog,
@@ -231,6 +232,7 @@ import { terminateWithTreeKill } from "../utils/tree-kill.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
   createRequireBearerMiddleware,
+  hasAgentMcpCapabilityToken,
   isAgentMcpRequestAuthorized,
   type DaemonAuthConfig,
 } from "./auth.js";
@@ -1571,7 +1573,10 @@ export async function createPaseoDaemon(
     logger,
   });
   const createAgentToolCatalog = (runtime: PaseoToolRuntimeContext) =>
-    createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
+    createPaseoToolCatalog({
+      ...createAgentToolHostDependencies(runtime),
+      callerIsAgentItself: runtime.callerAgentId !== undefined,
+    });
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
   agentManager.setPaseoToolsEnabled(config.mcpInjectIntoAgents !== false);
 
@@ -1579,11 +1584,16 @@ export async function createPaseoDaemon(
   let agentMcpBaseUrl: string | null = null;
   {
     const agentMcpRoute = "/mcp/agents";
+    const callsInFlight = new McpCallsInFlight();
 
-    const createAgentMcpSession = async (callerAgentId?: string) => {
-      const agentMcpServer = await createAgentMcpServer(
-        createAgentToolHostDependencies({ callerAgentId }),
-      );
+    const createAgentMcpSession = async (
+      callerAgentId: string | undefined,
+      callerIsAgentItself: boolean,
+    ) => {
+      const agentMcpServer = await createAgentMcpServer({
+        ...createAgentToolHostDependencies({ callerAgentId }),
+        callerIsAgentItself,
+      });
 
       // Stateless mode: each HTTP request builds a fresh server + transport that is
       // torn down when the response closes, so no per-session state is retained between
@@ -1698,11 +1708,19 @@ export async function createPaseoDaemon(
           );
         }
 
-        const { server, transport } = await createAgentMcpSession(callerAgentId);
+        const callerIsAgentItself = hasAgentMcpCapabilityToken({
+          capabilityToken: agentMcpAuthToken,
+          authorizationHeader: req.header("authorization"),
+        });
+        const { server, transport } = await createAgentMcpSession(
+          callerAgentId,
+          callerIsAgentItself,
+        );
         res.on("close", () => {
           void transport.close();
           void server.close();
         });
+        callsInFlight.receive({ callerAgentId, callerIsAgentItself }, req.body, res);
 
         await transport.handleRequest(
           req as unknown as IncomingMessage,

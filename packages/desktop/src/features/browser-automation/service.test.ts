@@ -1000,6 +1000,56 @@ describe("executeAutomationCommand", () => {
     expect(browser.tab.debugCommands).toEqual([]);
   });
 
+  test.each([
+    { ends: "commits", sameDocument: false },
+    { ends: "stops loading without a commit", sameDocument: false },
+    { ends: "stays in the document", sameDocument: true },
+  ])(
+    "a click that starts a navigation answers once it $ends (delta 175)",
+    async ({ ends, sameDocument }) => {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = formElements();
+      browser.tab.inputProbeEffect = { kind: "none" };
+      const start = { notify: (_url: string, _sameDocument: boolean) => {} };
+      Object.assign(browser.tab, {
+        onMainFrameNavigationStarted: (listener: typeof start.notify) => {
+          start.notify = listener;
+          return () => {};
+        },
+      });
+      await browser.snapshot();
+      const sendDebugCommand = browser.tab.sendDebugCommand.bind(browser.tab);
+      browser.tab.sendDebugCommand = async (command, params) => {
+        const result = await sendDebugCommand(command, params);
+        if (params?.type === "mouseReleased") {
+          browser.tab.loading = !sameDocument;
+          start.notify("https://a.test/next", sameDocument);
+        }
+        return result;
+      };
+      let answered = false;
+      const click = browser
+        .execute({
+          command: "click",
+          args: {
+            browserId: BROWSER_A,
+            ref: "@e4",
+            button: "left",
+            doubleClick: false,
+            modifiers: [],
+          },
+        })
+        .finally(() => {
+          answered = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(answered).toBe(sameDocument);
+      if (ends === "commits") browser.tab.navigationListener?.("https://a.test/next");
+      browser.tab.loading = false;
+      expect(await click).toMatchObject({ ok: true, result: { command: "click" } });
+    },
+  );
+
   test("click options choose the trusted mouse button, double-click count, and modifiers", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.snapshotNodes = [
@@ -1104,16 +1154,19 @@ describe("executeAutomationCommand", () => {
       name: "fill updates a ref from the latest snapshot",
       command: { command: "fill", args: { browserId: BROWSER_A, ref: "@e1", value: "Ada" } },
       result: { command: "fill", browserId: BROWSER_A, ref: "@e1" },
+      scriptResult: { ok: true },
       scriptParts: ['"@e1"', "Ada"],
     },
     {
       name: "select sets the requested value on a ref",
       command: { command: "select", args: { browserId: BROWSER_A, ref: "@e3", value: "us" } },
       result: { command: "select", browserId: BROWSER_A, ref: "@e3", value: "us" },
+      scriptResult: { ok: true, value: "us" },
       scriptParts: ['"@e3"', "us"],
     },
-  ] as const)("$name", async ({ command, result, scriptParts }) => {
+  ] as const)("$name", async ({ command, result, scriptResult, scriptParts }) => {
     const browser = new BrowserAutomationHarness();
+    browser.tab.actionScriptResult = scriptResult;
     browser.tab.snapshotNodes = formElements();
 
     requireSnapshotRefs(await browser.snapshot());
@@ -1125,6 +1178,50 @@ describe("executeAutomationCommand", () => {
       result,
     });
     expect(containsScript(browser.tab, ...scriptParts)).toBe(true);
+  });
+
+  test.each([
+    {
+      reason: "no_match",
+      options: [
+        { value: "KR", label: "South Korea", disabled: false },
+        { value: "XX", label: "Nowhere", disabled: true },
+      ],
+      optionCount: 60,
+      says: [
+        "No option of @e3 has that value or label, so nothing was chosen.",
+        '- "South Korea" value="KR"',
+        '- "Nowhere" value="XX" (disabled)',
+        "(58 more)",
+      ],
+    },
+    {
+      reason: "ambiguous_label",
+      options: [
+        { value: "1", label: "Seoul", disabled: false },
+        { value: "2", label: "Seoul", disabled: false },
+      ],
+      optionCount: 2,
+      says: ["2 options of @e3 have that label", 'value="1"', 'value="2"'],
+    },
+    { reason: "option_disabled", options: [], optionCount: 0, says: ["is disabled"] },
+    { reason: "select_disabled", options: [], optionCount: 0, says: ["is disabled"] },
+    { reason: "not_a_select", options: [], optionCount: 0, says: ["is not a select element"] },
+  ])("a select that cannot choose fails: $reason (delta 175)", async ({ says, ...failure }) => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.actionScriptResult = { ok: false, ...failure };
+    browser.tab.snapshotNodes = formElements();
+    await browser.snapshot();
+
+    const action = await browser.execute({
+      command: "select",
+      args: { browserId: BROWSER_A, ref: "@e3", value: "stored-secret" },
+    });
+
+    if (action.ok) throw new Error("expected a failure");
+    expect(action.error.code).toBe("browser_denied");
+    for (const part of says) expect(action.error.message).toContain(part);
+    expect(action.error.message).not.toContain("stored-secret");
   });
 
   test("hover moves the trusted browser pointer to the actionable point", async () => {

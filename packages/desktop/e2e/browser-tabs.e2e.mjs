@@ -10,6 +10,8 @@ import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { experimental_createMCPClient } from "ai";
+import { WebSocket } from "ws";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { chromium } from "playwright";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
@@ -30,10 +32,11 @@ const timeoutMs = 90_000;
 const LIFECYCLE_THROTTLE_MS = 4_000;
 const LIFECYCLE_FREEZE_MS = 8_000;
 const LIFECYCLE_BACKGROUND_RGB = { r: 42, g: 157, b: 143 };
-// Delta 98: the agent-tab auto-close runs on (not rehearsal) in this run, sweeps every 3 s, and
-// waits 10 s (six hours in production) after an archived creator last used a tab.
-const AUTO_CLOSE_SWEEP_MS = 3_000;
-const AUTO_CLOSE_ARCHIVED_GRACE_MS = 10_000;
+// Delta 98: the agent-tab auto-close runs on (not rehearsal) in this run. It sweeps every 40 s, so
+// that a tab closed sooner after its agent's archive was closed for the archive (delta 175), and
+// keeps a marked tab 20 s (six hours in production) after its archived creator last used it.
+const AUTO_CLOSE_SWEEP_MS = 40_000;
+const AUTO_CLOSE_ARCHIVED_GRACE_MS = 20_000;
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -167,6 +170,21 @@ function stopProcess(child) {
   }
 }
 
+/**
+ * Waits until Electron lists the app's page. Playwright 1.66 attached before the window exists
+ * never reports the page that opens later (seen with Electron 45.8.2, 2026-12-22).
+ */
+async function waitForAppTarget(cdpPort, expoPort) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).catch(() => null);
+    const targets = response?.ok ? await response.json() : [];
+    if (targets.some((target) => target.url.includes(`localhost:${expoPort}`))) return;
+    await delay(250);
+  }
+  throw new Error("Electron never opened the app's page");
+}
+
 async function waitForAppPage(browser, expoPort) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -177,7 +195,10 @@ async function waitForAppPage(browser, expoPort) {
     }
     await delay(250);
   }
-  throw new Error("Timed out waiting for the real Electron app renderer");
+  const seen = browser.contexts().flatMap((context) => context.pages().map((page) => page.url()));
+  throw new Error(
+    `Timed out waiting for the real Electron app renderer; pages seen: ${JSON.stringify(seen)}`,
+  );
 }
 
 async function waitForDesktopStatus(page) {
@@ -252,6 +273,46 @@ async function startTargetPage() {
             </script>
           </body>
         </html>`);
+      return;
+    }
+    // Delta 175: pages whose content tells which page a read saw. The slow answer keeps the old
+    // page up for a while after the click or navigate that leaves it.
+    if (requestUrl.pathname === "/order") {
+      const name = requestUrl.searchParams.get("page") ?? "home";
+      await delay(80);
+      response.end(`<!doctype html>
+        <html>
+          <head><title>Order ${name}</title></head>
+          <body><h1>Order ${name}</h1><a href="/order?page=details">Details</a></body>
+        </html>`);
+      return;
+    }
+    if (requestUrl.pathname === "/order-form") {
+      const frame = new URL("/order-frame", `http://localhost:${server.address().port}`);
+      response.end(`<!doctype html>
+        <html>
+          <head><title>Order form</title></head>
+          <body>
+            <form onsubmit="event.preventDefault(); window.__submits = (window.__submits ?? 0) + 1">
+              <label>Country <select id="country">
+                <option value="">Choose</option>
+                <option value="KR">South Korea</option>
+                <option value="US">United States</option>
+              </select></label>
+              <label>Email <input id="email"></label>
+              <label>API key <input id="key" value="prefilled-secret"></label>
+              <button>Send</button>
+            </form>
+            <iframe title="Pay" src="${frame}" width="400" height="120"></iframe>
+          </body>
+        </html>`);
+      return;
+    }
+    if (requestUrl.pathname === "/order-frame") {
+      response.end(`<!doctype html>
+        <html><body><label>Bank <select id="bank">
+          <option value="1">First Bank</option><option value="2">Second Bank</option>
+        </select></label></body></html>`);
       return;
     }
     if (requestUrl.pathname === "/oauth-idp") {
@@ -1493,9 +1554,9 @@ async function runRegression({
   }
   recordViewportMismatch(
     failures,
-    "inactive browser preserves the shared viewport",
+    "inactive responsive browser returns to the resident viewport (delta 143)",
     await readViewport(client, browserId),
-    responsiveViewport,
+    { width: 1280, height: 800 },
   );
   const focusContinuitySentinel = "preserve-browser-document-across-focus";
   await callBrowserTool(client, "browser_evaluate", {
@@ -1964,6 +2025,166 @@ async function runPageDialogSurfaceRegression({ page, serverId, targetUrl, artif
 // the tab no person saw is closed; it lands in the workspace's recently closed list and reopens at
 // its URL from the new-tab menu. Every other agent in this run stays active and under 24 hours
 // idle, so none of their tabs qualify.
+/** The text a tool answers with, whether it succeeded or not. */
+async function browserToolText(client, name, args) {
+  const result = await client.callTool({ name, args });
+  return result.content.map((part) => part.text ?? "").join("\n");
+}
+
+/** Delta 175: calls of one turn run in issued order, choices are truthful, values stay private. */
+async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, targetUrl }) {
+  const rounds = 20;
+  const { browserId } = await callBrowserTool(client, "browser_new_tab", {
+    url: `${targetUrl}order?page=home`,
+  });
+  const tab = { browserId };
+  const refIn = (text, line) => {
+    const ref = new RegExp(`${line}[^\\n]*ref=(@(?:f\\d+)?e\\d+)`).exec(text)?.[1];
+    assert(ref, `No ref for ${line} in:\n${text}`);
+    return ref;
+  };
+  const report = { rounds, staleAfterNavigate: 0, staleAfterClick: 0 };
+
+  for (let round = 0; round < rounds; round += 1) {
+    const page = `n${round}`;
+    const [, text] = await Promise.all([
+      browserToolText(client, "browser_navigate", {
+        ...tab,
+        url: `${targetUrl}order?page=${page}`,
+      }),
+      browserToolText(client, "browser_snapshot", tab),
+    ]);
+    if (!text.includes(`Order ${page}`)) report.staleAfterNavigate += 1;
+    const ref = refIn(await browserToolText(client, "browser_snapshot", tab), 'link "Details"');
+    const [, after] = await Promise.all([
+      browserToolText(client, "browser_click", { ...tab, ref }),
+      browserToolText(client, "browser_read", tab),
+    ]);
+    if (!after.includes("Order details")) report.staleAfterClick += 1;
+  }
+  assert(
+    report.staleAfterNavigate === 0 && report.staleAfterClick === 0,
+    `Same-turn reads saw the old page: ${JSON.stringify(report)}`,
+  );
+
+  // A snapshot sent the moment a tab opens never throws.
+  report.snapshotRightAfterOpen = 0;
+  for (let round = 0; round < rounds; round += 1) {
+    const opened = await callBrowserTool(client, "browser_new_tab", {
+      url: `${targetUrl}order?page=fresh${round}`,
+    });
+    const [snapshot, found] = await Promise.all([
+      client.callTool({ name: "browser_snapshot", args: { browserId: opened.browserId } }),
+      client.callTool({
+        name: "browser_find",
+        args: { browserId: opened.browserId, role: "heading" },
+      }),
+    ]);
+    if (snapshot.structuredContent?.ok && found.structuredContent?.ok) {
+      report.snapshotRightAfterOpen += 1;
+    }
+    await callBrowserTool(client, "browser_close_tab", { browserId: opened.browserId });
+  }
+  assert(report.snapshotRightAfterOpen === rounds, `Snapshot failed: ${JSON.stringify(report)}`);
+
+  await callBrowserTool(client, "browser_navigate", { ...tab, url: `${targetUrl}order-form` });
+  await callBrowserTool(client, "browser_wait", { ...tab, settled: true });
+  let page = await browserToolText(client, "browser_snapshot", tab);
+  const country = refIn(page, 'combobox "Country');
+  const send = refIn(page, 'button "Send"');
+  const bank = refIn(page, 'combobox "Bank');
+  const key = refIn(page, 'textbox "API key"');
+  const email = refIn(page, 'textbox "Email"');
+  assert(!page.includes("prefilled-secret"), `A prefilled value is shown:\n${page}`);
+  const formState = () =>
+    evaluateJson(
+      client,
+      browserId,
+      "() => ({ country: document.querySelector('#country').value, submits: window.__submits ?? 0 })",
+    );
+
+  await callBrowserTool(client, "browser_select", { ...tab, ref: country, value: "south korea" });
+  assert((await formState()).country === "KR", "Selecting by label did not choose the option");
+  const [refused, submit] = await Promise.all([
+    browserToolText(client, "browser_select", { ...tab, ref: country, value: "Nonsense" }),
+    browserToolText(client, "browser_click", { ...tab, ref: send }),
+  ]);
+  report.refusedSelect = refused;
+  report.droppedSubmit = submit;
+  assert(refused.includes('"United States" value="US"'), `The options are not listed: ${refused}`);
+  assert(submit.startsWith("Not executed:"), `The submit ran: ${submit}`);
+  let state = await formState();
+  assert(state.country === "KR" && state.submits === 0, `Form changed: ${JSON.stringify(state)}`);
+  // Stragglers of the same turn, and then the next turn.
+  for (const ms of [1, 10, 30]) {
+    const failing = browserToolText(client, "browser_select", { ...tab, ref: country, value: "?" });
+    await delay(ms);
+    const late = await browserToolText(client, "browser_click", { ...tab, ref: send });
+    await failing;
+    assert(late.startsWith("Not executed:"), `A submit ${ms} ms later ran: ${late}`);
+  }
+  await callBrowserTool(client, "browser_click", { ...tab, ref: send });
+  state = await formState();
+  assert(state.submits === 1, `The next turn's submit did not run once: ${JSON.stringify(state)}`);
+
+  // Inside a cross-origin iframe.
+  await callBrowserTool(client, "browser_select", { ...tab, ref: bank, value: "Second Bank" });
+  const bankRefused = await browserToolText(client, "browser_select", {
+    ...tab,
+    ref: bank,
+    value: "Third Bank",
+  });
+  assert(bankRefused.includes('"First Bank" value="1"'), `Bank options missing: ${bankRefused}`);
+
+  // This client is not an agent's own connection, like the credential tools: what it writes is
+  // never shown.
+  await callBrowserTool(client, "browser_fill", { ...tab, ref: key, value: "stored-secret" });
+  await callBrowserTool(client, "browser_type", { ...tab, ref: email, text: "typed-secret" });
+  page = await browserToolText(client, "browser_snapshot", tab);
+  assert(
+    !page.includes("stored-secret") && !page.includes("typed-secret"),
+    `A credential tool's value is shown:\n${page}`,
+  );
+  assert(/textbox "API key" \[filled=true/.test(page), `The key is not marked filled:\n${page}`);
+  report.formSnapshot = page.split("\n").filter((line) => /textbox|combobox/.test(line));
+
+  // The phone's input reaches a tab while an agent's wait is pending on it.
+  const phone = new DaemonClient({
+    url: `ws://127.0.0.1:${daemonPort}/ws`,
+    clientId: `phone-${Date.now()}`,
+    clientType: "cli",
+    webSocketFactory: (url, options) => new WebSocket(url, { headers: options?.headers }),
+  });
+  await phone.connect();
+  try {
+    await evaluateJson(
+      client,
+      browserId,
+      "() => { document.querySelector('#email').focus(); return true; }",
+    );
+    const waiting = browserToolText(client, "browser_wait", {
+      ...tab,
+      text: "Never",
+      timeoutMs: 4000,
+    });
+    await delay(200);
+    const startedAt = Date.now();
+    const typed = await phone.sendBrowserRemoteInput({
+      browserId,
+      workspaceId,
+      input: { kind: "text", text: "p" },
+    });
+    report.phoneInputMs = Date.now() - startedAt;
+    assert(typed.ok, `Phone input failed: ${JSON.stringify(typed)}`);
+    assert(report.phoneInputMs < 2_000, `Phone input waited: ${report.phoneInputMs}ms`);
+    await waiting;
+  } finally {
+    await phone.close();
+  }
+  await callBrowserTool(client, "browser_close_tab", tab);
+  return report;
+}
+
 function autoCloseLogLines(artifactDir, action) {
   const log = fs.readFileSync(path.join(artifactDir, "desktop.log"), "utf8");
   return log.split(`[browser-auto-close] ${action}`).slice(1);
@@ -1986,11 +2207,23 @@ async function runAgentTabAutoCloseRegression({
   const agentClient = await experimental_createMCPClient({ transport });
   let shown;
   let unseen;
+  let kept;
   try {
     shown = (await callBrowserTool(agentClient, "browser_new_tab", { url: `${targetUrl}shown` }))
       .browserId;
     unseen = (await callBrowserTool(agentClient, "browser_new_tab", { url: `${targetUrl}unseen` }))
       .browserId;
+    // The agent's own typing must not keep its tab (delta 175).
+    await callBrowserTool(agentClient, "browser_evaluate", {
+      browserId: unseen,
+      function: "() => { document.body.append(document.createElement('input')); }",
+    });
+    kept = (
+      await callBrowserTool(agentClient, "browser_new_tab", {
+        url: `${targetUrl}kept`,
+        keepOpen: "Report for the user",
+      })
+    ).browserId;
   } finally {
     await agentClient.close();
   }
@@ -2023,21 +2256,28 @@ async function runAgentTabAutoCloseRegression({
     await root.close();
   }
 
-  // The grace keeps the tab through the first sweeps after the archive.
-  await delay(AUTO_CLOSE_SWEEP_MS + 500);
-  const closedTooSoon = autoCloseLogLines(artifactDir, "closed").some((chunk) =>
-    chunk.slice(0, 400).includes(unseen),
-  );
-  assert(!closedTooSoon, `The unseen tab ${unseen} closed inside the archived-creator grace`);
-  const deadline = Date.now() + AUTO_CLOSE_ARCHIVED_GRACE_MS + AUTO_CLOSE_SWEEP_MS * 5 + 15_000;
-  while (
-    !autoCloseLogLines(artifactDir, "closed").some((chunk) => chunk.slice(0, 400).includes(unseen))
-  ) {
-    assert(Date.now() < deadline, `The unseen agent tab ${unseen} was never closed`);
+  // Delta 175: the unmarked tab closes soon after the archive; the marked one keeps its grace.
+  const archivedAt = Date.now();
+  const isClosed = (browserId) =>
+    autoCloseLogLines(artifactDir, "closed").some((chunk) =>
+      chunk.slice(0, 400).includes(browserId),
+    );
+  while (!isClosed(unseen)) {
+    assert(Date.now() - archivedAt < 60_000, `The unseen agent tab ${unseen} was never closed`);
     await delay(250);
   }
+  const closedAfterMs = Date.now() - archivedAt;
+  assert(!isClosed(kept), `The marked tab ${kept} closed with the unmarked one`);
+  while (!isClosed(kept)) {
+    assert(
+      Date.now() - archivedAt < AUTO_CLOSE_ARCHIVED_GRACE_MS + 60_000,
+      `The marked tab ${kept} outlived its grace`,
+    );
+    await delay(250);
+  }
+  const keptClosedAfterMs = Date.now() - archivedAt;
   // A few more sweeps: the shown tab must stay.
-  await delay(AUTO_CLOSE_SWEEP_MS * 2);
+  await delay(AUTO_CLOSE_SWEEP_MS + 2_000);
   const closedLines = autoCloseLogLines(artifactDir, "closed");
   assert(
     !closedLines.some((chunk) => chunk.slice(0, 400).includes(shown)),
@@ -2071,7 +2311,16 @@ async function runAgentTabAutoCloseRegression({
     browserTabsAfter === browserTabsBefore + 1,
     `Reopening added ${browserTabsAfter - browserTabsBefore} tabs`,
   );
-  return { agentId, shown, unseen, closedLines: closedLines.length, browserTabsAfter };
+  return {
+    agentId,
+    shown,
+    unseen,
+    kept,
+    closedAfterMs,
+    keptClosedAfterMs,
+    closedLines: closedLines.length,
+    browserTabsAfter,
+  };
 }
 
 // One plain CDP session on the app renderer only. Playwright attaches to every new page with
@@ -2134,6 +2383,11 @@ async function runOAuthRoundTrip(client, targetUrl, label) {
     url: new URL("/oauth-opener", targetUrl).toString(),
   });
   const openerId = created.browserId;
+  // browser_new_tab answers before the first page loads (delta 123).
+  await callBrowserTool(client, "browser_wait", {
+    browserId: openerId,
+    text: "Sign in with popup",
+  });
   const button = await callBrowserTool(client, "browser_find", {
     browserId: openerId,
     role: "button",
@@ -2349,6 +2603,7 @@ async function main() {
     );
     children.push(desktop.child);
     await waitForPort(cdpPort, "Electron CDP", desktop);
+    await waitForAppTarget(cdpPort, expoPort);
 
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
     for (const context of browser.contexts()) {
@@ -2389,6 +2644,13 @@ async function main() {
       callerAgentId,
       artifactDir,
     });
+    report.callOrder = await runBrowserCallOrderRegression({
+      client,
+      daemonPort,
+      workspaceId: workspaceIds[0],
+      targetUrl: target.url,
+    });
+    console.log(`Browser call order regression passed: ${JSON.stringify(report.callOrder)}`);
     report.lifecycle = await runTabLifecycleRegression({
       artifactDir,
       page,

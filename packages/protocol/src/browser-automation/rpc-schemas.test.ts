@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  BrowserAutomationCommandSchema,
   BrowserAutomationExecuteRequestSchema,
   BrowserAutomationExecuteResponseSchema,
+  BrowserAutomationResultSchema,
 } from "./rpc-schemas.js";
 
 const BROWSER_ID = "11111111-1111-4111-8111-111111111111";
@@ -1577,5 +1579,31 @@ describe("snapshot after an action and settle (Daseo delta 104)", () => {
     });
     const plain = response({ requestId: "req-click", ok: true, result: click });
     expect(plain.data?.payload).toEqual({ requestId: "req-click", ok: true, result: click });
+  });
+
+  test("takes the delta 175 fields as optional and still parses payloads without them", () => {
+    const browserId = "11111111-1111-4111-8111-111111111111";
+    const commands = [
+      { command: "new_tab", args: {} },
+      { command: "new_tab", args: { keepOpen: "Report to read" } },
+      { command: "fill", args: { browserId, ref: "@e1", value: "a" } },
+      { command: "fill", args: { browserId, ref: "@e1", value: "a", valueVisible: true } },
+      { command: "type", args: { browserId, text: "a", valueVisible: true } },
+      { command: "select", args: { browserId, ref: "@e1", value: "a", valueVisible: true } },
+      { command: "keep_tab", args: { browserId } },
+      { command: "keep_tab", args: { browserId, keepOpen: "Report to read" } },
+    ];
+    for (const command of commands) {
+      expect(BrowserAutomationCommandSchema.parse(command)).toEqual(command);
+    }
+    const results = [
+      { command: "select", browserId, ref: "@e1", value: "KR" },
+      { command: "select", browserId, ref: "@e1", value: "KR", label: "South Korea" },
+      { command: "keep_tab", browserId },
+      { command: "keep_tab", browserId, keepOpen: "Report to read" },
+    ];
+    for (const result of results) {
+      expect(BrowserAutomationResultSchema.parse(result)).toEqual(result);
+    }
   });
 });

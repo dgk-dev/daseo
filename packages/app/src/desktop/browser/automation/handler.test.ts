@@ -41,12 +41,10 @@ class FakeDaemonClient {
   public readonly sentResponses: BrowserAutomationExecuteResponse[] = [];
   private handler: ((request: BrowserAutomationExecuteRequest) => void) | null = null;
 
-  public on(
-    type: "browser.automation.execute.request",
-    handler: (request: BrowserAutomationExecuteRequest) => void,
-  ): () => void {
+  // The handler listens to requests here; agent updates are for the tab auto-close sweeper.
+  public on(type: string, handler: (message: never) => void): () => void {
     expect(type).toBe("browser.automation.execute.request");
-    this.handler = handler;
+    this.handler = handler as (request: BrowserAutomationExecuteRequest) => void;
     return () => {
       if (this.handler === handler) {
         this.handler = null;
@@ -1337,6 +1335,64 @@ describe("mountBrowserAutomationHandler", () => {
       DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE,
     );
     expect(harness.resident.ensuredWebviews).toHaveLength(DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE);
+  });
+
+  test("keepOpen is recorded with a new tab, and keep_tab sets and removes it (delta 175)", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    const request = newTab({ requestId: "open", agentId: "agent-1" });
+    harness.receive({
+      ...request,
+      command: { command: "new_tab", args: { url: "https://a.test/", keepOpen: "Report" } },
+    });
+    await flushAsyncWork();
+    const opened = lastPayload(harness);
+    if (!opened.ok || opened.result.command !== "new_tab") throw new Error("Expected a new tab");
+    const { browserId } = opened.result;
+    const mark = () =>
+      useBrowserProvenanceStore.getState().provenanceByBrowserId[browserId]?.keepOpen;
+    expect(mark()).toBe("Report");
+
+    const keep = (args: { browserId: string; keepOpen?: string }) => ({
+      ...request,
+      requestId: "keep",
+      command: { command: "keep_tab" as const, args },
+    });
+    harness.receive(keep({ browserId }));
+    await flushAsyncWork();
+    expect(mark()).toBeUndefined();
+    expect(lastPayload(harness)).toMatchObject({ ok: true, result: { command: "keep_tab" } });
+
+    harness.receive(keep({ browserId, keepOpen: "Read this" }));
+    await flushAsyncWork();
+    expect(mark()).toBe("Read this");
+
+    harness.receive(keep({ browserId: "99999999-9999-4999-8999-999999999999", keepOpen: "x" }));
+    await flushAsyncWork();
+    expect(lastPayload(harness)).toMatchObject({
+      ok: false,
+      error: { code: "browser_tab_not_found" },
+    });
+  });
+
+  test("agent tab limit: marked tabs count, and nothing is closed to make room (delta 175)", async () => {
+    const harness = new BrowserAutomationHandlerHarness();
+    harness.mount({ serverId: "server-1" });
+    const opened = await openAgentTabs(harness, DEFAULT_MAX_AGENT_TABS_PER_WORKSPACE);
+    for (const browserId of opened) {
+      useBrowserProvenanceStore.getState().setKeepOpen({ browserId, keepOpen: "Report" });
+    }
+
+    harness.receive(newTab({ requestId: "over-limit", agentId: "agent-1" }));
+    await flushAsyncWork();
+
+    expect(harness.client.sentResponses.at(-1)?.payload).toMatchObject({
+      requestId: "over-limit",
+      ok: false,
+      error: { code: "browser_denied" },
+    });
+    expect(harness.browser.unregisteredWorkspaceBrowsers).toEqual([]);
+    for (const browserId of opened) expect(getBrowserRecord(browserId)).not.toBeNull();
   });
 
   test("agent tab limit (delta 160): closing one of the 20 frees a slot for the next open", async () => {

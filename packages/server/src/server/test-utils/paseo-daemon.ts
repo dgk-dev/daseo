@@ -22,6 +22,7 @@ interface TestPaseoDaemonOptions {
   listen?: string;
   logger?: Parameters<typeof createPaseoDaemon>[1];
   mcpEnabled?: boolean;
+  browserToolsEnabled?: boolean;
   mcpDebug?: boolean;
   isDev?: boolean;
   relayEnabled?: boolean;
@@ -175,6 +176,7 @@ async function prepareTestDaemonConfig(
     corsAllowedOrigins: options.corsAllowedOrigins ?? [],
     hostnames: options.hostnames ?? true,
     mcpEnabled: options.mcpEnabled ?? true,
+    browserToolsEnabled: options.browserToolsEnabled,
     staticDir,
     mcpDebug: options.mcpDebug ?? false,
     isDev: options.isDev,

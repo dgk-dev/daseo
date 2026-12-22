@@ -4,6 +4,7 @@ import {
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
+  hasAgentMcpCapabilityToken,
   hashDaemonPassword,
   isAgentMcpRequestAuthorized,
   isBearerTokenValidAsync,
@@ -117,6 +118,21 @@ describe("agent MCP request authorizer", () => {
         password: CORRECT_PASSWORD_HASH,
         capabilityToken: CAPABILITY_TOKEN,
         authorizationHeader: "Bearer wrong-token",
+      }),
+    ).toBe(false);
+  });
+
+  test("only a request with the injected capability token is an agent's own (delta 175)", () => {
+    const capabilityToken = "run-token";
+    const own = (authorizationHeader: string | undefined) =>
+      hasAgentMcpCapabilityToken({ capabilityToken, authorizationHeader });
+    expect(own("Bearer run-token")).toBe(true);
+    expect(own("Bearer other-one")).toBe(false);
+    expect(own(undefined)).toBe(false);
+    expect(
+      hasAgentMcpCapabilityToken({
+        capabilityToken: null,
+        authorizationHeader: "Bearer run-token",
       }),
     ).toBe(false);
   });

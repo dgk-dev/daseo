@@ -4,6 +4,7 @@ import {
   ARIA_SNAPSHOT_LIMITS,
   ARIA_SNAPSHOT_SCRIPT_MARKER,
   BROWSER_AUTOMATION_RUNTIME,
+  FIELD_WRITES_SOURCE,
   buildAriaFindScript,
   buildAriaSnapshotScript,
   type AriaFindQuery,
@@ -77,6 +78,8 @@ interface BrowserRefFingerprint {
 
 interface RawAriaSnapshot {
   marker: string;
+  /** The document had no body yet (delta 175). */
+  pending: boolean;
   root: SnapshotNode;
   refs: BrowserRefMetadata[];
   truncated: boolean;
@@ -108,6 +111,28 @@ export interface BrowserFindResult {
 export type BrowserRefActionResult =
   | { ok: true }
   | { ok: false; reason: "stale_ref" | "missing_ref" };
+
+/** One option of a select, as a failed choice lists it. */
+export interface BrowserSelectOption {
+  value: string;
+  label: string;
+  disabled: boolean;
+}
+
+/** Delta 175: why a select kept its choice. Never carries what was asked for. */
+export interface BrowserSelectFailure {
+  ok: false;
+  reason: "not_a_select" | "select_disabled" | "no_match" | "ambiguous_label" | "option_disabled";
+  /** The options to choose from; for an ambiguous label, only those that share it. */
+  options: BrowserSelectOption[];
+  optionCount: number;
+}
+
+export type BrowserSelectResult =
+  | { ok: true; value: string; label?: string }
+  | BrowserRefFailure
+  | BrowserSelectFailure;
+
 type BrowserRefFailure = Extract<BrowserRefActionResult, { ok: false }>;
 
 type BrowserRefResolveResult = { ok: true; metadata: BrowserRefMetadata } | BrowserRefFailure;
@@ -123,6 +148,12 @@ interface FrameSnapshotState {
 
 const TRUNCATION_MARKER = '- text: "Snapshot truncated."';
 const MAX_RENDERED_TEXT_LENGTH = 80_000;
+// Delta 175: how long a snapshot or find waits for a tab that just opened to get a body.
+const PENDING_DOCUMENT_WAIT_MS = 1_000;
+const PENDING_DOCUMENT_POLL_MS = 50;
+const EMPTY_PAGE_NOTE =
+  '- text: "The page has no content yet: its document has no body. Take another snapshot when it has loaded."';
+const MAX_LISTED_SELECT_OPTIONS = 40;
 
 export class BrowserSnapshotEngine {
   private readonly statesByBrowserId = new Map<string, BrowserRefState>();
@@ -148,8 +179,8 @@ export class BrowserSnapshotEngine {
     scopeRef?: string;
     interactiveOnly?: boolean;
   }): Promise<BrowserAriaSnapshot | BrowserRefFailure> {
-    const rawSnapshot = parseAriaSnapshot(
-      await input.page.executeJavaScript(buildAriaSnapshotScript()),
+    const rawSnapshot = await whenDocumentHasBody(async () =>
+      parseAriaSnapshot(await input.page.executeJavaScript(buildAriaSnapshotScript())),
     );
     const refs = new Map(rawSnapshot.refs.map((ref) => [ref.ref, ref]));
     let stats = rawSnapshot.stats;
@@ -179,7 +210,8 @@ export class BrowserSnapshotEngine {
     if (input.interactiveOnly) {
       root = keepInteractive(root) ?? { kind: "group", children: [] };
     }
-    const rendered = renderSnapshot(root);
+    const emptyPage = rawSnapshot.pending && (rawSnapshot.root.children ?? []).length === 0;
+    const rendered = emptyPage ? EMPTY_PAGE_NOTE : renderSnapshot(root);
     const capped = capRenderedSnapshot(rendered, truncated);
     return {
       format: "aria-yaml",
@@ -257,8 +289,8 @@ export class BrowserSnapshotEngine {
     page: SnapshotPage;
     query: AriaFindQuery;
   }): Promise<BrowserFindResult> {
-    const raw = parseFindResult(
-      await input.page.executeJavaScript(buildAriaFindScript(input.query)),
+    const raw = await whenDocumentHasBody(async () =>
+      parseFindResult(await input.page.executeJavaScript(buildAriaFindScript(input.query))),
     );
     const state = this.statesByBrowserId.get(input.browserId) ?? { refs: new Map() };
     for (const match of raw.matches) {
@@ -311,8 +343,14 @@ export class BrowserSnapshotEngine {
     page: SnapshotPage;
     ref: string;
     value: string;
+    /** Delta 175: the agent itself wrote the value, so a snapshot may show it back. */
+    valueVisible?: boolean;
   }): Promise<BrowserRefActionResult> {
-    return this.runRefScript(input, (ref) => buildFillScript(ref, input.value));
+    return readActionResult(
+      await this.runRefScript(input, (ref) =>
+        buildFillScript(ref, input.value, input.valueVisible === true),
+      ),
+    );
   }
 
   async select(input: {
@@ -320,8 +358,13 @@ export class BrowserSnapshotEngine {
     page: SnapshotPage;
     ref: string;
     value: string;
-  }): Promise<BrowserRefActionResult> {
-    return this.runRefScript(input, (ref) => buildSelectScript(ref, input.value));
+    valueVisible?: boolean;
+  }): Promise<BrowserSelectResult> {
+    return readSelectResult(
+      await this.runRefScript(input, (ref) =>
+        buildSelectScript(ref, input.value, input.valueVisible === true),
+      ),
+    );
   }
 
   clearBrowser(browserId: string): void {
@@ -368,21 +411,21 @@ export class BrowserSnapshotEngine {
   private async runRefScript(
     input: { browserId: string; page: SnapshotPage; ref: string },
     buildScript: (ref: BrowserRefMetadata) => string,
-  ): Promise<BrowserRefActionResult> {
+  ): Promise<unknown> {
     const resolved = this.resolveRef(input);
     if (!resolved.ok) {
       return resolved;
     }
     const { metadata } = resolved;
     if (!metadata.frame) {
-      return readActionResult(await input.page.executeJavaScript(buildScript(metadata)), true);
+      return input.page.executeJavaScript(buildScript(metadata));
     }
     const target = this.resolveRefTarget(input);
     if ("ok" in target) {
       return target;
     }
     const inner = { ref: metadata.frame.innerRef, fingerprint: metadata.fingerprint };
-    return readActionResult(await runFrameScript(target.page, buildScript(inner)), true);
+    return runFrameScript(target.page, buildScript(inner));
   }
 
   private resolveRef(input: { browserId: string; ref: string }): BrowserRefResolveResult {
@@ -398,8 +441,54 @@ export class BrowserSnapshotEngine {
   }
 }
 
-function readActionResult(value: unknown, staleWhenFalse: boolean): BrowserRefActionResult {
-  if (value === false && staleWhenFalse) {
+/**
+ * Runs a page script until its document is no longer pending, for at most a second. The last
+ * answer stands: it covers what the document has so far.
+ */
+async function whenDocumentHasBody<T extends { pending: boolean }>(
+  run: () => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + PENDING_DOCUMENT_WAIT_MS;
+  for (;;) {
+    const result = await run();
+    if (!result.pending || Date.now() >= deadline) return result;
+    await new Promise((resolve) => setTimeout(resolve, PENDING_DOCUMENT_POLL_MS));
+  }
+}
+
+const SELECT_FAILURE_REASONS: ReadonlySet<unknown> = new Set<BrowserSelectFailure["reason"]>([
+  "not_a_select",
+  "select_disabled",
+  "no_match",
+  "ambiguous_label",
+  "option_disabled",
+]);
+
+function readSelectResult(value: unknown): BrowserSelectResult {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  if (SELECT_FAILURE_REASONS.has(record.reason)) {
+    const failure = record as unknown as BrowserSelectFailure;
+    return {
+      ok: false,
+      reason: failure.reason,
+      options: failure.options,
+      optionCount: failure.optionCount,
+    };
+  }
+  if (record.ok === true && typeof record.value === "string") {
+    return {
+      ok: true,
+      value: record.value,
+      ...(typeof record.label === "string" ? { label: record.label } : {}),
+    };
+  }
+  return isActionFailure(value)
+    ? { ok: false, reason: value.reason }
+    : { ok: false, reason: "stale_ref" };
+}
+
+function readActionResult(value: unknown): BrowserRefActionResult {
+  if (value === false) {
     return { ok: false, reason: "stale_ref" };
   }
   if (isActionFailure(value)) {
@@ -447,6 +536,7 @@ function parseAriaSnapshot(value: unknown): RawAriaSnapshot {
   const root = parseSnapshotNode(record.root);
   return {
     marker: ARIA_SNAPSHOT_SCRIPT_MARKER,
+    pending: record.pending === true,
     root: root ?? emptySnapshot().root,
     refs: parseRefs(record.refs),
     truncated: record.truncated === true,
@@ -481,17 +571,18 @@ interface RawFindMatch extends BrowserAutomationFindMatch {
 }
 
 function parseFindResult(value: unknown): {
+  pending: boolean;
   matches: RawFindMatch[];
   total: number;
   frames: number[][];
 } {
   const parsed = typeof value === "string" ? JSON.parse(value) : value;
   if (!parsed || typeof parsed !== "object") {
-    return { matches: [], total: 0, frames: [] };
+    return { pending: false, matches: [], total: 0, frames: [] };
   }
   const record = parsed as Record<string, unknown>;
   if (record.marker !== ARIA_FIND_SCRIPT_MARKER || !Array.isArray(record.matches)) {
-    return { matches: [], total: 0, frames: [] };
+    return { pending: false, matches: [], total: 0, frames: [] };
   }
   const frames = Array.isArray(record.frames)
     ? record.frames.flatMap((frame): number[][] => {
@@ -523,12 +614,18 @@ function parseFindResult(value: unknown): {
       },
     ];
   });
-  return { matches, total: readNumber(record.total) ?? matches.length, frames };
+  return {
+    pending: record.pending === true,
+    matches,
+    total: readNumber(record.total) ?? matches.length,
+    frames,
+  };
 }
 
 function emptySnapshot(): RawAriaSnapshot {
   return {
     marker: ARIA_SNAPSHOT_SCRIPT_MARKER,
+    pending: false,
     root: { kind: "role", role: "document", name: "", tagName: "document", children: [] },
     refs: [],
     truncated: false,
@@ -797,8 +894,13 @@ const NATIVE_VALUE_SETTER_SNIPPET = String.raw`let valueOwner = Object.getProtot
 // realm; its events come from that realm too, as the page's own would.
 const ELEMENT_VIEW_SNIPPET = "const view = element.ownerDocument.defaultView || window;";
 
-function buildFillScript(metadata: BrowserRefMetadata, value: string): string {
+function buildFillScript(
+  metadata: BrowserRefMetadata,
+  value: string,
+  valueVisible: boolean,
+): string {
   return String.raw`(() => {
+    ${FIELD_WRITES_SOURCE}
     const resolved = ${buildResolveExpression(metadata)};
     if (!resolved.ok) return resolved;
     const element = resolved.element;
@@ -806,6 +908,7 @@ function buildFillScript(metadata: BrowserRefMetadata, value: string): string {
     element.scrollIntoView({ block: 'center', inline: 'center' });
     element.focus();
     const nextValue = ${JSON.stringify(value)};
+    recordFieldWrite(element, nextValue, ${valueVisible});
     if ('value' in element) {
       ${NATIVE_VALUE_SETTER_SNIPPET}
       element.dispatchEvent(new view.Event('input', { bubbles: true }));
@@ -818,22 +921,60 @@ function buildFillScript(metadata: BrowserRefMetadata, value: string): string {
   })()`;
 }
 
-function buildSelectScript(metadata: BrowserRefMetadata, value: string): string {
+// Daseo delta 175. An exact value wins, then an exact label (trimmed, whitespace collapsed, any
+// case). Assigning an unknown value blanked the field and reported success. Everything is decided
+// before the element is touched, and the answer never repeats what was asked for: a credential tool
+// passes stored text through here.
+function buildSelectScript(
+  metadata: BrowserRefMetadata,
+  value: string,
+  valueVisible: boolean,
+): string {
   return String.raw`(() => {
+    ${FIELD_WRITES_SOURCE}
     const resolved = ${buildResolveExpression(metadata)};
     if (!resolved.ok) return resolved;
     const element = resolved.element;
+    const requested = ${JSON.stringify(value)};
+    const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+    const cut = (text) => text.length > 80 ? text.slice(0, 80) + '…' : text;
+    const isSelect = element.tagName.toLowerCase() === 'select';
+    const options = isSelect ? Array.from(element.options) : [];
+    const labelOf = (option) => clean(option.label || option.text);
+    const isOff = (option) => option.disabled ||
+      Boolean(option.parentElement && option.parentElement.tagName.toLowerCase() === 'optgroup' && option.parentElement.disabled);
+    const refuse = (reason, listed) => ({
+      ok: false,
+      reason,
+      options: listed.slice(0, ${MAX_LISTED_SELECT_OPTIONS}).map((option) => ({
+        value: cut(option.value),
+        label: cut(labelOf(option)),
+        disabled: isOff(option),
+      })),
+      optionCount: listed.length,
+    });
+    if (!isSelect) return refuse('not_a_select', []);
+    if (element.matches(':disabled')) return refuse('select_disabled', []);
+    let choice = options.find((option) => option.value === requested);
+    let byLabel = false;
+    if (!choice) {
+      const wanted = clean(requested).toLowerCase();
+      const named = wanted ? options.filter((option) => labelOf(option).toLowerCase() === wanted) : [];
+      if (named.length === 0) return refuse('no_match', options);
+      if (named.length > 1) return refuse('ambiguous_label', named);
+      choice = named[0];
+      byLabel = true;
+    }
+    if (isOff(choice)) return refuse('option_disabled', options);
     ${ELEMENT_VIEW_SNIPPET}
     element.scrollIntoView?.({ block: 'center', inline: 'center' });
     element.focus?.();
-    const nextValue = ${JSON.stringify(value)};
-    if ('value' in element) {
-      ${NATIVE_VALUE_SETTER_SNIPPET}
-      element.dispatchEvent(new view.Event('input', { bubbles: true }));
-      element.dispatchEvent(new view.Event('change', { bubbles: true }));
-      return { ok: true };
-    }
-    return false;
+    const answer = { ok: true, value: choice.value, ...(byLabel ? { label: labelOf(choice) } : {}) };
+    recordFieldWrite(element, choice.value, ${valueVisible});
+    element.selectedIndex = choice.index;
+    element.dispatchEvent(new view.Event('input', { bubbles: true }));
+    element.dispatchEvent(new view.Event('change', { bubbles: true }));
+    return answer;
   })()`;
 }
 

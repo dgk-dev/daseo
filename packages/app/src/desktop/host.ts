@@ -230,6 +230,7 @@ export interface DesktopBrowserPasskeyChoiceEvent {
 export interface DesktopBrowserAutoCloseCheck {
   mode: "off" | "rehearse" | "on";
   afterHours: number;
+  /** Per browser what keeps it, null for nothing; `edited-by-agent` keeps only some (delta 175). */
   blockers: Record<string, string | null>;
   /** E2E seam: how often to sweep, when main was started with a test override. */
   sweepIntervalMs?: number;

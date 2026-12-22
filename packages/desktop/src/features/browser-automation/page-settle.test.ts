@@ -227,4 +227,29 @@ describe("page settle (delta 104)", () => {
     expect(outcome.settled).toBe(false);
     expect(outcome.elapsedMs).toBeLessThan(400);
   });
+
+  test("attribute writes that change nothing let the page settle; a real change does not (delta 175)", async () => {
+    document.body.innerHTML = '<div id="t" class="a"></div>';
+    const target = document.getElementById("t") as HTMLElement;
+    const page = new JsdomSettlePage();
+    every(30, () => target.setAttribute("class", "a"));
+    expect((await settle(page, 1_500)).settled).toBe(true);
+
+    let on = false;
+    every(30, () => {
+      on = !on;
+      target.setAttribute("class", on ? "b" : "a");
+    });
+    expect((await settle(page, 600)).settled).toBe(false);
+  });
+
+  test("an attribute changed and changed back at once still counts as a change (delta 175)", async () => {
+    document.body.innerHTML = '<div id="t" class="a"></div>';
+    const target = document.getElementById("t") as HTMLElement;
+    every(30, () => {
+      target.setAttribute("class", "b");
+      target.setAttribute("class", "a");
+    });
+    expect((await settle(new JsdomSettlePage(), 600)).settled).toBe(false);
+  });
 });

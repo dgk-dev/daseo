@@ -79,6 +79,7 @@ import {
   listRegisteredPaseoBrowserIds,
   listRegisteredPaseoBrowserIdsForWorkspace,
   markPaseoBrowserEdited,
+  runPaseoBrowserCommandAs,
   reportPaseoBrowserTabs,
   getPaseoBrowserIdForWebContents,
 } from "../browser-webviews/index.js";
@@ -985,8 +986,10 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
     const browserId = typeof args?.browserId === "string" ? args.browserId : undefined;
     const respond = async () => {
       const target = resolveCommandTargetContents(parsed.data, hostWebContentsId);
+      // The phone's stream and input come without an agent id (delta 98).
+      const sender = parsed.data.agentId ? "agent" : "person";
       if (target !== null && BROWSER_AUTOMATION_EDITING_COMMANDS.has(parsed.data.command.command)) {
-        markPaseoBrowserEdited(target);
+        markPaseoBrowserEdited(target, sender);
       }
       if (target === null) return execute();
       // Delta 92: a busy or crashed page fails here, after the wake (a frozen page runs no script).
@@ -1016,7 +1019,9 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
       };
       // An idle tab may be throttled or frozen. Every command that touches one wakes it first and
       // holds it awake until the command answers.
-      return getPaseoBrowserTabLifecycle().runAwake(target, checkedExecute);
+      return getPaseoBrowserTabLifecycle().runAwake(target, () =>
+        runPaseoBrowserCommandAs(target, sender, checkedExecute),
+      );
     };
     const tabEvents = getPaseoBrowserTabEvents();
     if (browserId && parsed.data.agentId) tabEvents.linkAgent(browserId, parsed.data.agentId);

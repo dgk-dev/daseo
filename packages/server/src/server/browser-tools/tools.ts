@@ -32,6 +32,7 @@ import {
   type BrowserAutomationTabReportResult,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserToolsBroker } from "./broker.js";
+import { AgentTabCallQueue, type AgentTabCallBlock, type AgentTabCallKind } from "./call-queue.js";
 import type { BrowserToolsResponsePayload } from "./errors.js";
 import type {
   PaseoToolConfig,
@@ -55,8 +56,17 @@ export interface RegisterBrowserToolsOptions {
       context: PaseoToolExecutionContext,
     ) => Promise<PaseoToolResult>,
   ) => void;
-  broker: Pick<BrowserToolsBroker, "execute">;
+  broker: Pick<BrowserToolsBroker, "execute"> & {
+    /** Delta 175: shared by every catalog of the daemon; the MCP endpoint builds one per request. */
+    agentTabCalls?: AgentTabCallQueue;
+  };
   callerAgentId?: string;
+  /**
+   * Delta 175: true when the call came over the tool connection the daemon gave the agent itself,
+   * so what it writes is text the model already knows and a snapshot may show it back. Credential
+   * tools reach the same endpoint on their own connection and leave this unset.
+   */
+  callerIsAgentItself?: boolean;
   resolveCallerAgent: () => CallerAgentContext | null;
 }
 
@@ -446,6 +456,7 @@ function parseFindNamePattern(name: string): { pattern: RegExp } | { error: stri
   }
 }
 
+const BrowserKeepOpenInputSchema = z.string().trim().min(1).max(200);
 const BrowserScrollDeltaInputSchema = z.number().default(0);
 const BrowserUploadFilePathsInputSchema = z
   .union([z.string().min(1), z.array(z.string().min(1)).min(1)])
@@ -456,7 +467,89 @@ const BrowserLogsMaxEntriesInputSchema = z
   .positive()
   .transform((value) => Math.min(value, 200));
 
+// Delta 175: how each tool that works on a tab takes its turn there. Tools not listed never wait:
+// browser_handle_dialog and browser_close_tab must reach a tab a queued call may be stuck on,
+// browser_new_tab has no tab yet, and list_tabs, tab_report, and passkeys do not touch the page.
+const AGENT_TAB_CALL_KINDS: Record<string, AgentTabCallKind> = {
+  browser_snapshot: "read",
+  browser_find: "read",
+  browser_read: "read",
+  browser_logs: "read",
+  browser_screenshot: "read",
+  browser_styles: "read",
+  browser_wait: "wait",
+  browser_click: "action",
+  browser_fill: "action",
+  browser_type: "action",
+  browser_keypress: "action",
+  browser_navigate: "action",
+  browser_back: "action",
+  browser_forward: "action",
+  browser_reload: "action",
+  browser_upload: "action",
+  browser_select: "action",
+  browser_hover: "action",
+  browser_drag: "action",
+  browser_scroll: "action",
+  browser_resize: "action",
+  browser_evaluate: "action",
+  browser_keep_tab: "action",
+};
+
+function agentTabCallKind(toolName: string, input: { action?: unknown }): AgentTabCallKind | null {
+  if (toolName === "browser_network") {
+    // start and stop change what a later list or export finds.
+    return input.action === "list" || input.action === "export" ? "read" : "action";
+  }
+  return AGENT_TAB_CALL_KINDS[toolName] ?? null;
+}
+
+function blockOfToolResult(result: PaseoToolResult): AgentTabCallBlock {
+  const structured = result.structuredContent as { ok?: unknown; openDialog?: unknown } | undefined;
+  if (structured?.openDialog) return "opened-dialog";
+  return structured?.ok === false || result.isError ? "failed" : null;
+}
+
+type BrowserToolHandler = Parameters<RegisterBrowserToolsOptions["registerTool"]>[2];
+
+/** Delta 175: runs an agent's calls on one tab in the order it issued them (call-queue.ts). */
+function inTabOrder(
+  options: RegisterBrowserToolsOptions,
+  queue: AgentTabCallQueue,
+  name: string,
+  handler: BrowserToolHandler,
+): BrowserToolHandler {
+  return (input, context) => {
+    const agentId = options.callerAgentId;
+    const browserId: unknown = input?.browserId;
+    const kind = agentTabCallKind(name, input ?? {});
+    if (!agentId || !kind || typeof browserId !== "string") {
+      return handler(input, context);
+    }
+    return queue.run({
+      agentId,
+      browserId,
+      kind,
+      label: typeof input.ref === "string" ? `${name} ${input.ref}` : name,
+      ...(context?.signal ? { signal: context.signal } : {}),
+      ...(context?.keepAlive ? { onStillQueued: context.keepAlive } : {}),
+      execute: () => handler(input, context),
+      blockOf: blockOfToolResult,
+      notExecuted: (message) =>
+        browserToolResult({
+          payload: {
+            requestId: "browser-tools-not-executed",
+            ok: false,
+            error: { code: "browser_denied", message, retryable: true },
+          },
+          context: { ...resolveBrowserToolContext(options), browserId },
+        }),
+    });
+  };
+}
+
 export function registerBrowserTools(options: RegisterBrowserToolsOptions): void {
+  const queue = options.broker.agentTabCalls ?? new AgentTabCallQueue();
   const registerTool: RegisterBrowserToolsOptions["registerTool"] = (name, config, handler) =>
     options.registerTool(
       name,
@@ -470,7 +563,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
           ? { normalizeInput: (input: unknown) => normalizeBrowserToolInput(name, input) }
           : {}),
       },
-      handler,
+      inTabOrder(options, queue, name, handler),
     );
 
   registerTool(
@@ -525,13 +618,16 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Create a new Daseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. When your task is done, close the tabs you opened with browser_close_tab, unless the user should look at them. Each workspace holds at most 20 agent-opened tabs the user has not looked at by default; past that this call is refused with the tabs you may close, so close the ones you no longer need and retry.",
+        "Create a new Daseo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools. Close each tab you opened with browser_close_tab as soon as you no longer need it; pass keepOpen only for a page the user should look at (browser_keep_tab marks one later). Tabs left unmarked are closed once your session is archived. Each workspace holds at most 20 agent-opened tabs the user has not looked at by default; past that this call is refused with the tabs you may close, so close the ones you no longer need and retry.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
+        keepOpen: BrowserKeepOpenInputSchema.optional().describe(
+          "Short reason the user should look at this page; the tab then stays open after your session is archived.",
+        ),
         ...BrowserSnapshotAfterInputSchema,
       },
     },
-    async ({ url, snapshot }) => {
+    async ({ url, keepOpen, snapshot }) => {
       const context = resolveBrowserToolContext(options);
       const missingWorkspace = requireWorkspaceContext(context);
       if (missingWorkspace) {
@@ -546,7 +642,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         ...envelope,
         command: {
           command: "new_tab",
-          args: url ? { url } : {},
+          args: { ...(url ? { url } : {}), ...(keepOpen ? { keepOpen } : {}) },
         },
       });
       if (!snapshot || !payload.ok || payload.result.command !== "new_tab") {
@@ -576,13 +672,36 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
   );
 
   registerTool(
+    "browser_keep_tab",
+    {
+      title: "Keep browser tab open",
+      description:
+        "Mark a Daseo browser tab you opened to stay for the user to look at; close every other tab you opened with browser_close_tab as soon as you no longer need it. Unmarked tabs are closed once your session is archived. keepOpen is the short reason; leave it out to remove the mark. Use browserId from browser_new_tab or browser_list_tabs.",
+      inputSchema: {
+        browserId: BrowserAutomationBrowserIdSchema,
+        keepOpen: BrowserKeepOpenInputSchema.optional(),
+      },
+    },
+    async ({ browserId, keepOpen }) => {
+      const context = resolveBrowserToolContext(options);
+      const payload = await options.broker.execute({
+        agentId: context.agentId,
+        cwd: context.cwd,
+        ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
+        command: { command: "keep_tab", args: { browserId, ...(keepOpen ? { keepOpen } : {}) } },
+      });
+      return browserToolResult({ payload, context: { ...context, browserId } });
+    },
+  );
+
+  registerTool(
     "browser_snapshot",
     {
       title: "Snapshot browser page",
       description:
         "Return a model-readable snapshot of a Daseo browser tab. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_LIFETIME +
-        " Iframe content appears under its iframe node. Refs inside a cross-origin iframe look like @f1e3 and work with click, fill, type, select, hover, keypress, scroll, find, evaluate, and read, not drag, upload, styles, or screenshot; an iframe under 2px or placed off the page shows only its src. ref (from an earlier snapshot or browser_find) shows only that element's subtree; interactive true keeps only elements with refs and the named containers around them. Both still refresh every ref on the page.",
+        ' A text field shows value="…" only for what you wrote there and filled=true for any other content; a select shows its chosen option. Iframe content appears under its iframe node. Refs inside a cross-origin iframe look like @f1e3 and work with click, fill, type, select, hover, keypress, scroll, find, evaluate, and read, not drag, upload, styles, or screenshot; an iframe under 2px or placed off the page shows only its src. ref (from an earlier snapshot or browser_find) shows only that element\'s subtree; interactive true keeps only elements with refs and the named containers around them. Both still refresh every ref on the page.',
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         ref: BrowserRefInputSchema.optional(),
@@ -723,6 +842,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
             browserId,
             ref,
             value,
+            ...valueVisibleArgs(options),
             ...snapshotAfterArgs(snapshot),
           },
         },
@@ -859,6 +979,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
             browserId,
             ...(ref ? { ref } : {}),
             text,
+            ...valueVisibleArgs(options),
             ...snapshotAfterArgs(snapshot),
           },
         },
@@ -1152,7 +1273,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Select browser option",
       description:
-        "Set a select element in a Daseo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; " +
+        "Choose an option of a select element in a Daseo browser tab: value is the option's value, or its visible label (case-insensitive). An unknown, ambiguous, or disabled option fails, changes nothing, and lists the options. Use browserId from browser_new_tab or browser_list_tabs; " +
         REF_SOURCE,
       inputSchema: {
         ref: BrowserRefInputSchema,
@@ -1174,6 +1295,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
             browserId,
             ref,
             value,
+            ...valueVisibleArgs(options),
             ...snapshotAfterArgs(snapshot),
           },
         },
@@ -1655,6 +1777,11 @@ const BrowserSnapshotAfterInputSchema = {
 
 function snapshotAfterArgs(snapshot: boolean | undefined): { snapshot?: true } {
   return snapshot ? { snapshot: true } : {};
+}
+
+/** Delta 175: see callerIsAgentItself; the broker leaves it out for an older desktop app. */
+function valueVisibleArgs(options: RegisterBrowserToolsOptions): { valueVisible?: true } {
+  return options.callerIsAgentItself ? { valueVisible: true } : {};
 }
 
 const BrowserDialogPreArmInputSchema = {
@@ -2725,7 +2852,11 @@ function summarizeBrowserControlSuccess(
   }
 
   if (result.command === "select") {
-    return `Selected ${result.value} in browser element ${result.ref}.`;
+    const chosen =
+      result.label === undefined
+        ? result.value
+        : `${JSON.stringify(result.label)} (value ${JSON.stringify(result.value)})`;
+    return `Selected ${chosen} in browser element ${result.ref}.`;
   }
 
   if (result.command === "hover") {
@@ -2748,6 +2879,12 @@ function summarizeBrowserControlSuccess(
       return `Resized browser viewport to ${result.width}x${result.height}.`;
     }
     return `Resized browser viewport to ${result.width}x${result.height}, emulating ${emulation.mobile ? "a touch phone" : "a device"} at DPR ${emulation.deviceScaleFactor} with user agent ${JSON.stringify(emulation.userAgent)}. Reload so the server sees it.`;
+  }
+
+  if (result.command === "keep_tab") {
+    return result.keepOpen
+      ? `Browser tab ${result.browserId} is marked for the user to look at: ${result.keepOpen}`
+      : `Browser tab ${result.browserId} is no longer marked; close it with browser_close_tab when you no longer need it.`;
   }
 
   if (result.command === "close_tab") {

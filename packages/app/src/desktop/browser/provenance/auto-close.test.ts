@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   ARCHIVED_CREATOR_GRACE_MS,
   decideBrowserAutoClose,
+  isAutoCloseBlocked,
   type CreatorAgentStatus,
 } from "./auto-close";
 import {
@@ -14,6 +15,7 @@ import {
   recordAgentOpen,
   recordHumanOpen,
   recordHumanUse,
+  setBrowserKeepOpen,
   RECENTLY_CLOSED_RETENTION_MS,
   type BrowserProvenanceState,
 } from "./state";
@@ -44,18 +46,69 @@ function decide(
   });
 }
 
+/** A tab its agent marked for the user to look at. */
+function marked(): BrowserProvenanceState {
+  return setBrowserKeepOpen(opened(), { browserId: "tab-1", keepOpen: "Report" });
+}
+
 describe("agent tab auto-close rule (delta 98)", () => {
-  test("an archived creator's unseen tab waits six hours after the creator last used it", () => {
+  test("an unmarked tab of an archived agent or a finished scheduled run closes at once (delta 175)", () => {
+    for (const kind of ["archived", "finished"] as const) {
+      expect(decide(opened(), { kind }, T0 + 1)).toEqual({
+        close: true,
+        reason: "creator-archived",
+        idleHours: 0,
+      });
+      expect(decide(marked(), { kind }, T0 + 1)).toEqual({ close: false, keep: "creator-recent" });
+    }
+    const unmarkedAgain = setBrowserKeepOpen(marked(), { browserId: "tab-1" });
+    expect(decide(unmarkedAgain, { kind: "archived" }, T0 + 1)).toMatchObject({ close: true });
+  });
+
+  test("an unfinished lead idle for three hours keeps its tabs, marked or not (delta 175)", () => {
+    for (const state of [opened(), marked()]) {
+      expect(decide(state, IDLE, T0 + 3 * HOUR)).toEqual({ close: false, keep: "creator-recent" });
+    }
+  });
+
+  test("only an agent's own typing in the unmarked tab of a finished agent does not block (delta 175)", () => {
+    const due = { reason: "creator-archived", keepOpen: false } as const;
+    expect(isAutoCloseBlocked({ ...due, blocker: null })).toBe(false);
+    expect(isAutoCloseBlocked({ ...due, blocker: "edited-by-agent" })).toBe(false);
+    expect(isAutoCloseBlocked({ ...due, blocker: "edited-by-agent", keepOpen: true })).toBe(true);
+    expect(
+      isAutoCloseBlocked({ blocker: "edited-by-agent", reason: "creator-idle", keepOpen: false }),
+    ).toBe(true);
+    for (const blocker of [
+      "presented",
+      "held",
+      "edited",
+      "downloading",
+      "freeze-exempt",
+      "audible",
+      "popup-open",
+      undefined,
+    ]) {
+      expect(isAutoCloseBlocked({ ...due, blocker }), String(blocker)).toBe(true);
+    }
+  });
+
+  test("the mark survives a reload of the store, and a store without it still loads (delta 175)", () => {
+    expect(normalizeBrowserProvenanceState(JSON.parse(JSON.stringify(marked())))).toEqual(marked());
+    expect(normalizeBrowserProvenanceState(opened())).toEqual(opened());
+  });
+
+  test("an archived creator's marked tab waits six hours after the creator last used it", () => {
     expect(ARCHIVED_CREATOR_GRACE_MS).toBe(6 * HOUR);
-    expect(decide(opened(), { kind: "archived" }, T0 + 10 * 60_000)).toEqual({
+    expect(decide(marked(), { kind: "archived" }, T0 + 10 * 60_000)).toEqual({
       close: false,
       keep: "creator-recent",
     });
-    expect(decide(opened(), { kind: "archived" }, T0 + 6 * HOUR - 1)).toEqual({
+    expect(decide(marked(), { kind: "archived" }, T0 + 6 * HOUR - 1)).toEqual({
       close: false,
       keep: "creator-recent",
     });
-    expect(decide(opened(), { kind: "archived" }, T0 + 6 * HOUR)).toEqual({
+    expect(decide(marked(), { kind: "archived" }, T0 + 6 * HOUR)).toEqual({
       close: true,
       reason: "creator-archived",
       idleHours: 6,
@@ -63,7 +116,7 @@ describe("agent tab auto-close rule (delta 98)", () => {
   });
 
   test("the grace counts from the creator's last command, and a shorter idle setting caps it", () => {
-    const used = recordAgentCommand(opened(), {
+    const used = recordAgentCommand(marked(), {
       browserId: "tab-1",
       agentId: "agent-a",
       now: T0 + 5 * HOUR,
@@ -73,7 +126,7 @@ describe("agent tab auto-close rule (delta 98)", () => {
       keep: "creator-recent",
     });
     expect(decide(used, { kind: "archived" }, T0 + 11 * HOUR)).toMatchObject({ close: true });
-    expect(decide(opened(), { kind: "archived" }, T0 + 2 * HOUR, false, 2 * HOUR)).toMatchObject({
+    expect(decide(marked(), { kind: "archived" }, T0 + 2 * HOUR, false, 2 * HOUR)).toMatchObject({
       close: true,
       reason: "creator-archived",
     });

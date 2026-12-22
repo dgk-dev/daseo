@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createJSONStorage, type StateStorage } from "zustand/middleware";
 import type {
   DesktopBrowserAutoCloseCheck,
@@ -11,7 +11,14 @@ import { collectAllTabs } from "@/stores/workspace-layout-actions";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useBrowserProvenanceStore } from "./index";
 import { reopenRecentlyClosedBrowser } from "./reopen";
-import { BrowserAutoCloseSweeper, type BrowserAutoCloseCreatorSnapshot } from "./sweeper";
+import {
+  BROWSER_AUTO_CLOSE_AGENT_DONE_SWEEP_MS,
+  BrowserAutoCloseSweeper,
+  creatorStatusFromSnapshot,
+  mountBrowserAutoCloseSweeper,
+  type BrowserAutoCloseCreatorSnapshot,
+  type BrowserAutoCloseSweepPorts,
+} from "./sweeper";
 
 class MemoryStorage implements StateStorage {
   private readonly values = new Map<string, string>();
@@ -71,8 +78,18 @@ function sweeperFor(
   main: FakeMain,
   agents: Record<string, BrowserAutoCloseCreatorSnapshot | null | "throws">,
   now = () => Date.now(),
+  extra: Partial<BrowserAutoCloseSweepPorts> = {},
 ) {
-  return new BrowserAutoCloseSweeper({
+  return new BrowserAutoCloseSweeper(portsFor(main, agents, now, extra));
+}
+
+function portsFor(
+  main: FakeMain,
+  agents: Record<string, BrowserAutoCloseCreatorSnapshot | null | "throws">,
+  now = () => Date.now(),
+  extra: Partial<BrowserAutoCloseSweepPorts> = {},
+): BrowserAutoCloseSweepPorts {
+  return {
     serverId: SERVER,
     fetchAgent: async (agentId) => {
       const agent = agents[agentId];
@@ -87,7 +104,8 @@ function sweeperFor(
       await main.bridge.unregisterWorkspaceBrowser?.(browserId);
     },
     now,
-  });
+    ...extra,
+  };
 }
 
 function layoutBrowserIds(): string[] {
@@ -128,8 +146,11 @@ describe("BrowserAutoCloseSweeper (delta 98)", () => {
     const unseen = agentOpensTab("agent-a", "https://unseen.test/page");
     const seen = agentOpensTab("agent-a", "https://seen.test/");
     useBrowserProvenanceStore.getState().humanUsed({ browserId: seen.browserId });
+    useBrowserProvenanceStore
+      .getState()
+      .setKeepOpen({ browserId: unseen.browserId, keepOpen: "Report" });
 
-    // Minutes after the archive nothing is due yet: the grace keeps the page for the owner.
+    // Minutes after the archive nothing is due yet: the grace keeps the marked page for the owner.
     expect(await sweeperFor(main, { "agent-a": ARCHIVED }).sweep()).toEqual({
       mode: "rehearse",
       wouldClose: [],
@@ -264,5 +285,109 @@ describe("BrowserAutoCloseSweeper (delta 98)", () => {
       closed: [],
     });
     expect(main.logs).toEqual([]);
+  });
+
+  test("closes an archived agent's unmarked tabs, typed into by itself or not, and keeps marked ones (delta 175)", async () => {
+    const main = new FakeMain();
+    main.mode = "on";
+    const plain = agentOpensTab("agent-a", "https://plain.test/");
+    const filled = agentOpensTab("agent-a", "https://filled.test/");
+    main.blockers[filled.browserId] = "edited-by-agent";
+    const typed = agentOpensTab("agent-a", "https://typed.test/");
+    main.blockers[typed.browserId] = "edited";
+    const kept = agentOpensTab("agent-a", "https://kept.test/");
+    useBrowserProvenanceStore.getState().setKeepOpen({
+      browserId: kept.browserId,
+      keepOpen: "Report",
+    });
+
+    const result = await sweeperFor(main, { "agent-a": ARCHIVED }).sweep();
+
+    expect(result.closed.sort()).toEqual([plain.browserId, filled.browserId].sort());
+    expect(layoutBrowserIds().sort()).toEqual([typed.browserId, kept.browserId].sort());
+    expect(
+      useBrowserProvenanceStore
+        .getState()
+        .recentlyClosedByWorkspace[KEY]?.map((entry) => entry.browserId)
+        .sort(),
+    ).toEqual([plain.browserId, filled.browserId].sort());
+  });
+
+  describe("a scheduled run's agent (delta 175)", () => {
+    const run: BrowserAutoCloseCreatorSnapshot = {
+      status: "idle",
+      labels: { "paseo.schedule-run": "run-1" },
+      createdAt: "2026-12-22T00:00:00.000Z",
+      lastUserMessageAt: "2026-12-22T00:00:02.000Z",
+    };
+
+    test("is finished once it stopped with no wait pending and nobody wrote to it since", () => {
+      expect(creatorStatusFromSnapshot(run)).toEqual({ kind: "finished" });
+      expect(creatorStatusFromSnapshot({ ...run, status: "error" })).toEqual({ kind: "finished" });
+      const active = { kind: "active" };
+      expect(creatorStatusFromSnapshot({ ...run, status: "running" })).toMatchObject(active);
+      expect(creatorStatusFromSnapshot({ ...run, backgroundWaits: { pending: 1 } })).toMatchObject(
+        active,
+      );
+      expect(
+        creatorStatusFromSnapshot({ ...run, lastUserMessageAt: "2026-12-22T03:00:00.000Z" }),
+      ).toMatchObject(active);
+      expect(creatorStatusFromSnapshot({ ...run, labels: {} })).toMatchObject(active);
+      expect(creatorStatusFromSnapshot({ ...run, createdAt: undefined })).toMatchObject(active);
+    });
+
+    test.each([
+      { working: false, closes: 1 },
+      { working: true, closes: 0 },
+    ])("with sub-agents working: $working, $closes tab closes", async ({ working, closes }) => {
+      const main = new FakeMain();
+      main.mode = "on";
+      agentOpensTab("agent-run", "https://run.test/");
+      const sweeper = sweeperFor(main, { "agent-run": run }, undefined, {
+        hasWorkingSubagents: async () => working,
+      });
+      expect((await sweeper.sweep()).closed).toHaveLength(closes);
+    });
+  });
+
+  describe("after an agent is done (delta 175)", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    test("its tabs close within seconds, without waiting for the next sweep", async () => {
+      const main = new FakeMain();
+      main.mode = "on";
+      const tab = agentOpensTab("agent-a", "https://a.test/");
+      const agents: Record<string, BrowserAutoCloseCreatorSnapshot> = {
+        "agent-a": { status: "idle" },
+      };
+      let done: (agentId: string) => void = () => {};
+      const stopWatching = vi.fn();
+      const unmount = mountBrowserAutoCloseSweeper(
+        portsFor(main, agents, undefined, {
+          onAgentDone: (listener) => {
+            done = listener;
+            return stopWatching;
+          },
+        }),
+      );
+      done("agent-without-tabs");
+      await vi.advanceTimersByTimeAsync(BROWSER_AUTO_CLOSE_AGENT_DONE_SWEEP_MS);
+      expect(layoutBrowserIds()).toEqual([tab.browserId]);
+
+      agents["agent-a"] = ARCHIVED;
+      done("agent-a");
+      done("agent-a");
+      await vi.advanceTimersByTimeAsync(BROWSER_AUTO_CLOSE_AGENT_DONE_SWEEP_MS);
+      expect(layoutBrowserIds()).toEqual([]);
+      expect(BROWSER_AUTO_CLOSE_AGENT_DONE_SWEEP_MS).toBeLessThanOrEqual(60_000);
+
+      unmount();
+      expect(stopWatching).toHaveBeenCalledOnce();
+    });
   });
 });

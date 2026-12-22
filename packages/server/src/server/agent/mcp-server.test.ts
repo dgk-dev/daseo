@@ -1013,7 +1013,7 @@ describe("browser MCP tools", () => {
       );
       expect(conflict.isError).toBe(true);
       expect(expectSingleTextContent(conflict)).toContain(
-        'browser_find does not take \\"text\\". Use text → name.',
+        'browser_find does not take "text". Use text → name.',
       );
 
       const listed = await client.listTools();

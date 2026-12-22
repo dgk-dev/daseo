@@ -15,6 +15,7 @@ Shared concepts:
 - **`browserId`** identifies a tab. It comes from `browser_new_tab` or `browser_list_tabs` and is required by every tab-scoped tool.
 - **`ref`** identifies an element, e.g. `@e3`. Refs come from the latest `browser_snapshot` of the same tab and expire when the page changes — stale refs return an error instead of acting on the wrong element. Elements inside same-origin iframes get refs like any other; a cross-origin iframe shows only its `src`.
 - Every result reports **dialogs** the page opened during the command (alerts accepted; confirm/prompt/beforeunload dismissed).
+- Calls an agent sends to one tab in the same turn run in the order it issued them. When an action fails, the actions behind it are not run and say so; reads still run.
 
 Arguments marked `?` are optional.
 
@@ -23,7 +24,8 @@ Arguments marked `?` are optional.
 | Tool                | Arguments                                                           | Purpose                                                                                                                                                                                                                                                                       |
 | ------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `browser_list_tabs` | —                                                                   | List open tabs in the agent's workspace across connected hosts.                                                                                                                                                                                                               |
-| `browser_new_tab`   | `url?`                                                              | Open a tab in the background and return its `browserId`.                                                                                                                                                                                                                      |
+| `browser_new_tab`   | `url?, keepOpen?`                                                   | Open a tab in the background and return its `browserId`. The agent closes each tab it no longer needs; `keepOpen` is a short reason to leave one for you to look at. Unmarked tabs are closed once the agent is archived.                                                     |
+| `browser_keep_tab`  | `browserId, keepOpen?`                                              | Mark an open tab to stay, or remove the mark when `keepOpen` is left out.                                                                                                                                                                                                     |
 | `browser_close_tab` | `browserId`                                                         | Close a tab and clean up its webview.                                                                                                                                                                                                                                         |
 | `browser_resize`    | `browserId, width, height, mobile?, userAgent?, deviceScaleFactor?` | Resize the tab's viewport — check a layout at phone or tablet dimensions. `mobile` also emulates a phone (touch, DPR 3, Android Chrome user agent and client hints); `userAgent` sets any user agent, such as an in-app browser's. A resize without them turns emulation off. |
 
@@ -53,17 +55,17 @@ The file opens in Chrome DevTools and converts with `har-to-openapi`. With `--va
 
 ## Interacting
 
-| Tool               | Arguments                                           | Purpose                                                                              |
-| ------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `browser_click`    | `browserId, ref, button?, doubleClick?, modifiers?` | Click an element — left/right/middle, double-click, keyboard modifiers.              |
-| `browser_fill`     | `browserId, ref, value`                             | Set the value of an input-like element.                                              |
-| `browser_type`     | `browserId, text, ref?`                             | Type text into an element, or into the focused element when `ref` is omitted.        |
-| `browser_keypress` | `browserId, key, ref?`                              | Press a key (`Enter`, `Escape`, `Tab`, `Space`, …) on an element or the focused one. |
-| `browser_hover`    | `browserId, ref`                                    | Hover an element — triggers real CSS `:hover`.                                       |
-| `browser_select`   | `browserId, ref, value`                             | Choose an option in a `<select>`.                                                    |
-| `browser_drag`     | `browserId, sourceRef, targetRef`                   | Drag one element onto another.                                                       |
-| `browser_upload`   | `browserId, ref, filePaths`                         | Set files on a file input. Paths must be inside the agent's workspace.               |
-| `browser_scroll`   | `browserId, deltaX, deltaY, ref?`                   | Scroll the page, or center the wheel input over an element with `ref`.               |
+| Tool               | Arguments                                           | Purpose                                                                                                                              |
+| ------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `browser_click`    | `browserId, ref, button?, doubleClick?, modifiers?` | Click an element — left/right/middle, double-click, keyboard modifiers.                                                              |
+| `browser_fill`     | `browserId, ref, value`                             | Set the value of an input-like element.                                                                                              |
+| `browser_type`     | `browserId, text, ref?`                             | Type text into an element, or into the focused element when `ref` is omitted.                                                        |
+| `browser_keypress` | `browserId, key, ref?`                              | Press a key (`Enter`, `Escape`, `Tab`, `Space`, …) on an element or the focused one.                                                 |
+| `browser_hover`    | `browserId, ref`                                    | Hover an element — triggers real CSS `:hover`.                                                                                       |
+| `browser_select`   | `browserId, ref, value`                             | Choose an option in a `<select>` by its value or visible label. An unknown, ambiguous, or disabled option fails and changes nothing. |
+| `browser_drag`     | `browserId, sourceRef, targetRef`                   | Drag one element onto another.                                                                                                       |
+| `browser_upload`   | `browserId, ref, filePaths`                         | Set files on a file input. Paths must be inside the agent's workspace.                                                               |
+| `browser_scroll`   | `browserId, deltaX, deltaY, ref?`                   | Scroll the page, or center the wheel input over an element with `ref`.                                                               |
 
 ## Navigation
 

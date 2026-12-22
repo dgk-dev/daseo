@@ -2370,17 +2370,20 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       the phone's remote open, stream, and stream input reach the desktop without one and count as
       a person. A pane presenting a tab marks it seen. Tabs with no record (opened before this
       build, by a person in the app, or adopted) have unknown origin and are never closed.
-    - **Rule.** Every 10 minutes (first sweep 2 minutes after connecting) the desktop app looks at
+    - **Rule.** Every 10 minutes (first sweep 2 minutes after connecting), and 10 seconds after an
+      agent with unseen tabs is done (delta 175), the desktop app looks at
       this daemon's workspaces and closes a tab only when an agent opened it, no person ever saw
       or used it, it is not the selected tab of any pane, no other agent used it within the idle
-      time, and either its creator is archived and last used the tab at least 6 hours ago
-      (`ARCHIVED_CREATOR_GRACE_MS`; the idle setting caps it when shorter), or its creator has
+      time, and either its creator is archived (since delta 175 at once, also for a finished
+      scheduled run; a tab marked `keepOpen` waits until 6 hours after the creator last used it,
+      `ARCHIVED_CREATOR_GRACE_MS`, capped by a shorter idle setting), or its creator has
       sent no browser command for `browser.autoCloseAgentTabsAfterHours` (24) and is not running
       or holding background waits. The grace exists because an implementer often leaves a page
       open for the owner and is archived by its lead minutes later, before he has looked. The
       creator's state comes from the daemon (`fetch_agent` reads archived records too); a creator
       the daemon cannot be asked about keeps the tab. Main then vetoes any tab a pane shows, a
-      command, capture, or phone stream holds, that was typed into, is downloading, capturing
+      command, capture, or phone stream holds, that was typed into (by a person; the agent's own
+      typing keeps only a marked or idle agent's tab, delta 175), is downloading, capturing
       network, holding a dialog, playing sound, or has a popup open. Each close is re-checked
       against the stores and main right before it happens.
     - **Modes.** `browser.autoCloseAgentTabs` is `on` by default since delta 160 (it shipped as
@@ -2391,8 +2394,8 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       14 days, at most 50. The tab row's ∨ menu shows the newest ten under "Recently closed tabs"
       only when the list is not empty; choosing one reopens it focused at its URL as a person's
       tab. In rehearsal the list stays empty, so nothing in the UI changes.
-    - **Agents.** `browser_new_tab` asks the agent to close the tabs it opened when its task is
-      done, unless the user should see them. `browser_list_tabs` ends with one line when more than
+    - **Agents.** `browser_new_tab` asks the agent to close each tab as soon as it no longer needs it
+      and to pass `keepOpen` only for a page the user should look at (delta 175). `browser_list_tabs` ends with one line when more than
       three listed tabs are the calling agent's and unseen (optional `unseenOpenedByAgent` on the
       result; an older daemon strips it). The plan's "when the agent ends its turn" is approximated
       by every list call: the app has no turn-end signal.
@@ -2400,9 +2403,9 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       `desktop-settings.test.ts`, `browser-webviews/auto-close.test.ts`; the desktop browser E2E's
       auto-close regression (an agent opens two tabs, a person shows one, the agent is archived:
       only the other closes, appears under recently closed, and reopens at its URL), run with
-      `autoCloseAgentTabs: "on"` and `PASEO_BROWSER_AUTO_CLOSE_SWEEP_MS="3000,10000"` (a test
-      seam main passes to the app: a 3 s sweep and a 10 s archived-creator grace; the run checks
-      the tab is still open one sweep after the archive).
+      `autoCloseAgentTabs: "on"` and `PASEO_BROWSER_AUTO_CLOSE_SWEEP_MS="40000,20000"` (a test
+      seam main passes to the app: a 40 s sweep and a 20 s grace for a marked tab; the run checks
+      the unmarked tab closes first and the marked one only after its grace).
     - **Key files:** `packages/app/src/desktop/browser/provenance/{state,index,auto-close,sweeper,reopen}.ts`,
       `packages/app/src/desktop/browser/automation/handler.ts`, `resident-webviews.ts`,
       `packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx`,
@@ -2790,7 +2793,7 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
      - **Settled** (`page-settle.ts`): not loading, no request sent since arming in flight for
        200 ms, and the DOM unchanged for 200 ms with `readyState` complete, both windows running at
        once, so a quiet page settles in about 200 ms. The DOM side is one MutationObserver per
-       document (child list, attributes, text) over the document, same-origin frames, and open
+       document (child list, attributes whose value really changes since delta 175, text) over the document, same-origin frames, and open
        shadow roots, installed by the first probe and read by one probe at a time from the main
        frame. Network quiet is 200 ms rather than networkidle's 500 ms because every request after
        arming is counted while in flight, and content that arrives late re-arms the DOM window. A
@@ -4151,8 +4154,9 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        lists the workspace's unseen agent-opened tabs with id, host, and age ("opened 42 min
        ago"), the caller's own first (oldest first), naming the agent of each other tab. It says
        another agent's tab may be closed when that agent has finished or the tab is older than
-       30 minutes: an archived implementer's unseen tabs stay for the 6-hour auto-close grace,
-       and the caller cannot see the other agent's state. An existing error
+       30 minutes: an idle agent's unseen tabs stay for 24 hours, an archived one's marked tabs
+       for the 6-hour grace (delta 175; unmarked ones close within about a minute), and the
+       caller cannot see the other agent's state. An existing error
        code on an existing call, so no protocol change. `browser_new_tab`'s description states
        the limit.
      - **Concurrency.** The app's handler reads the limit from main
@@ -4910,6 +4914,70 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      both interface and code, including chat, settings, and the composer. Desktop appearance
      overrides still work; the Fold has no font-family picker. Keep the 80-column prose target by
      sizing it in D2Coding cells, and keep the existing word wrapping and missing-glyph fallbacks.
+174. **Browser calls of one turn run in order, a failed choice says so, and a finished agent's tabs
+     close at once** (delta 175) — the 2026-12-22 browser study: a click and a read sent in one turn
+     read the old page 10 of 10 times (navigate and read 5 of 10), an unknown option blanked a
+     dropdown and answered success, a snapshot threw on a tab that had just opened, and 606 of
+     2,147 agent-opened tabs were never closed by their session.
+     - **Order.** `browser-tools/call-queue.ts`, one lane per calling agent and tab, held by the
+       broker because the MCP endpoint builds a new catalog per request. Snapshot, find, read,
+       logs, screenshot, styles, and network list or export overlap each other; every other call,
+       wait and evaluate included, waits for the earlier ones and holds back the later ones. Never
+       queued: `browser_handle_dialog`, `browser_close_tab`, list_tabs, tab_report, passkeys,
+       new_tab, and everything without an agent id (the phone). A lane over the whole broker was
+       rejected: it would block the phone's input, dialogs, and closing. A Pi `tool_call` hook was
+       rejected: it deadlocks when Pi runs a turn's calls in parallel.
+     - **Failure.** A failed action, a failed wait, or a dialog left open drops the actions behind
+       it ("Not executed: an earlier action in this turn failed (browser_select @e3)"); reads and
+       waits still run. A call that fails sooner answers 50 ms after it arrived, so siblings still
+       on their way are dropped too, and the dropped calls answer at the same moment, so a script
+       that retries on a failure is never dropped. The spread of same-turn calls from Pi's MCP
+       client was at most 14 ms (p99 0.4 ms) with no reordering in 2,500 batches.
+     - **Time limits.** The broker's timeout starts when a call is sent, not queued. A waiting call
+       sends an MCP progress notification every 10 s, which restarts the 60 s limit of Pi's
+       adapter. A call given up while it waited (stop, timeout, closed connection) never runs: the
+       client cancels by POSTing `notifications/cancelled`, which on the stateless endpoint reached
+       another server instance, so `agent/mcp-calls-in-flight.ts` ends the response of the call it
+       names, and that aborts the call's signal.
+     - **Select.** Exact value first, then the exact label (trimmed, whitespace collapsed, any
+       case). An unknown, ambiguous, or disabled option, a disabled select, or an element that is
+       no select fails, changes nothing, and lists up to 40 options. The error never repeats the
+       requested text, which can be a stored secret.
+     - **Snapshot.** A document without a body is polled for up to 1 s, then answered with a note.
+       A text field shows `value="…"` (100 characters) only when `browser_fill` or `browser_type`
+       from the agent itself wrote exactly what it still holds; every other non-empty one, and any
+       password, one-time-code, or `cc-*` field, shows `filled=true`. An input's value and a
+       textarea's text no longer serve as a name or child text, which had shown prefilled values. A
+       select shows its chosen option. "The agent itself" is a request with the capability token
+       the daemon puts into its own agents' MCP config; pi-local's credential tools reach the
+       endpoint without it, and anything unidentified counts as them. Do not give that token to a
+       credential tool.
+     - **Click and navigation.** A click, or Enter or Space on a ref, that starts a navigation to
+       another document answers when it commits (at most 5 s, or when the tab stops loading), as
+       back, forward, and reload do. It used to answer when the navigation started, so an ordered
+       read behind it still read the old page 20 of 20 times on a server that takes 80 ms.
+     - **Settle.** An attribute written with the value it already has is no change.
+     - **Tabs.** `keepOpen: "<reason>"` on `browser_new_tab`, or `browser_keep_tab` later, marks a
+       page for the user. The descriptions still ask for `browser_close_tab`: an idle lead's tabs
+       stay 24 hours, so wording that tabs close by themselves would leave more open. An archived creator's unmarked tab closes in the sweep that runs 10 s
+       after the archive; a marked one keeps delta 98's 6 hours. The agent of a scheduled run
+       counts as archived once it stopped with no wait pending, no sub-agent working, and no
+       message later than a minute after its creation. Main tells an agent's own input
+       (`edited-by-agent`) from a person's or unknown input; only the former is ignored, and only
+       for an unmarked tab of a finished agent. The recently closed reason stays
+       `creator-archived`, since an older build drops its whole store on an unknown reason.
+     - **Older desktop.** The command name `keep_tab` is also the capability: without it the broker
+       leaves out `keepOpen` and `valueVisible`, which its strict arguments would reject.
+     - **Checks.** `call-queue.test.ts`, `tools.test.ts`, `broker.test.ts`, `auth.test.ts`, `mcp-calls.e2e.test.ts`,
+       `aria-snapshot-script.test.ts` (the page scripts in jsdom), `page-settle.test.ts`,
+       `close-blocks.test.ts`, `auto-close.test.ts`, `sweeper.test.ts`, `handler.test.ts`, and the
+       desktop browser E2E (`runBrowserCallOrderRegression` and the auto-close regression).
+     - **Key files:** `packages/server/src/server/browser-tools/{call-queue,tools,broker}.ts`,
+       `packages/server/src/server/{auth,bootstrap}.ts`,
+       `packages/desktop/src/features/browser-automation/{aria-snapshot-script,snapshot-engine,service,page-settle}.ts`,
+       `packages/desktop/src/features/browser-webviews/index.ts`,
+       `packages/app/src/desktop/browser/provenance/{state,auto-close,sweeper}.ts`,
+       `packages/app/src/desktop/browser/automation/handler.ts`.
 
 ## Build & ship (Mac mini)
 

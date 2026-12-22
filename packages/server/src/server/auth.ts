@@ -168,15 +168,28 @@ export async function isAgentMcpRequestAuthorized(input: {
   if (!input.password) {
     return true;
   }
-  const token = extractHttpBearerToken(input.authorizationHeader);
-  if (input.capabilityToken !== null && token !== null) {
-    // Constant-time compare; length-guard first because timingSafeEqual throws
-    // on differing buffer lengths.
-    const provided = Buffer.from(token);
-    const expected = Buffer.from(input.capabilityToken);
-    if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
-      return true;
-    }
+  if (hasAgentMcpCapabilityToken(input)) {
+    return true;
   }
+  const token = extractHttpBearerToken(input.authorizationHeader);
   return isBearerTokenValidAsync({ password: input.password, token });
+}
+
+/**
+ * Whether the request carries the capability token the daemon puts only into its own agents' tool
+ * connection. Other local callers, such as credential tools, connect without it.
+ */
+export function hasAgentMcpCapabilityToken(input: {
+  capabilityToken: string | null;
+  authorizationHeader: string | undefined;
+}): boolean {
+  const token = extractHttpBearerToken(input.authorizationHeader);
+  if (input.capabilityToken === null || token === null) {
+    return false;
+  }
+  // Constant-time compare; length-guard first because timingSafeEqual throws
+  // on differing buffer lengths.
+  const provided = Buffer.from(token);
+  const expected = Buffer.from(input.capabilityToken);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
 }

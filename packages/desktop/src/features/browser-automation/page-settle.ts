@@ -269,11 +269,17 @@ export const SETTLE_PAGE_SCRIPT = String.raw`(() => {
           childList: true,
           subtree: true,
           attributes: true,
+          attributeOldValue: true,
           characterData: true,
         });
       } catch {}
     };
+    // An attribute written with the value it already has changes nothing on the page.
+    const changesPage = (record) =>
+      record.type !== 'attributes' ||
+      record.target.getAttributeNS(record.attributeNamespace, record.attributeName) !== record.oldValue;
     watch.observer = new MutationObserver((records) => {
+      if (!records.some(changesPage)) return;
       watch.lastChange = performance.now();
       for (const record of records) {
         for (const node of record.addedNodes) {
