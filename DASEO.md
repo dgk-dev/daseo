@@ -1669,6 +1669,12 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       frame field, reported passkey status, read console levels, opened and cancelled the file
       dialog, and read a clipboard image. `webContents.canGoBack`/`canGoForward` still print a
       deprecation warning (deprecated since 32, not scheduled for removal).
+    - **45.8.2 (2026-12-22, 0.5.190).** Patch bump: Chromium 156.0.8078.149 → .159 only (45.8.1
+      and 45.8.2 notes list nothing else); electron-builder 26.18.0. Shipped with the same-major
+      update of every workspace. Needed no desktop source change. Verified: typecheck, desktop
+      unit tests, the release contract test, the signed packaged build; the capture-harness groups
+      and the GUI render smoke were not re-run for this Chromium-only step (the activation runs
+      the render smoke).
     - **Key files:** `packages/desktop/package.json`, `electron-builder.yml`, `src/main.ts`
       (copy-element, clipboard image), `src/features/clipboard-image.ts`,
       `src/features/dialog-directory-memory.ts`, `src/features/dialogs.ts`,
