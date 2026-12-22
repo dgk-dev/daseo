@@ -12,7 +12,32 @@ const resolvePackageEntry = (packageName: string) => {
     : path.resolve(rootNodeModules, packageName);
 };
 
+// Platform files resolve the way Metro resolves them for the web and Electron builds:
+// `.web.*` first.
+const webFirstExtensions = [
+  ".web.mjs",
+  ".web.js",
+  ".web.mts",
+  ".web.ts",
+  ".web.jsx",
+  ".web.tsx",
+  ".mjs",
+  ".js",
+  ".mts",
+  ".ts",
+  ".jsx",
+  ".tsx",
+  ".json",
+];
+
 export default defineConfig({
+  // `resolve.extensions` does not reach the esbuild step that pre-bundles node_modules for the
+  // browser project. Without this, a package's native file wins over its `.web.js` sibling
+  // (react-native-reanimated's findHostInstance requires a react-native path that
+  // react-native-web does not have).
+  optimizeDeps: {
+    esbuildOptions: { resolveExtensions: webFirstExtensions },
+  },
   test: {
     environment: "node",
     exclude: [...configDefaults.exclude, "e2e/**"],
@@ -29,6 +54,13 @@ export default defineConfig({
       },
       {
         extends: true,
+        // Globals every Metro web bundle has and Reanimated and worklets read at import; a Vite
+        // page has none of them. `__DEV__` matches vitest.setup.ts.
+        define: {
+          __DEV__: "false",
+          global: "globalThis",
+          "process.env.JEST_WORKER_ID": "undefined",
+        },
         test: {
           name: "browser",
           fileParallelism: false,
@@ -61,21 +93,7 @@ export default defineConfig({
     },
   },
   resolve: {
-    extensions: [
-      ".web.mjs",
-      ".web.js",
-      ".web.mts",
-      ".web.ts",
-      ".web.jsx",
-      ".web.tsx",
-      ".mjs",
-      ".js",
-      ".mts",
-      ".ts",
-      ".jsx",
-      ".tsx",
-      ".json",
-    ],
+    extensions: webFirstExtensions,
     alias: [
       {
         find: /^@getpaseo\/relay\/e2ee$/,
