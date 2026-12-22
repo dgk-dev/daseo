@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "0.5.191",
+  "version": "0.5.192",
   "description": "Paseo shared protocol schemas and wire types",
   "files": [
     "dist",
