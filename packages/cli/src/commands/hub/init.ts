@@ -523,12 +523,19 @@ async function withSpinner<T>(
   }
 }
 
-async function requiredText(options: Parameters<typeof text>[0]): Promise<string> {
+// requiredText composes the caller's check with its own non-empty check, so it takes only a
+// synchronous function; clack's own `validate` also accepts a Standard Schema.
+type RequiredTextOptions = Omit<Parameters<typeof text>[0], "validate"> & {
+  validate?: (value: string) => string | Error | undefined;
+};
+
+async function requiredText(options: RequiredTextOptions): Promise<string> {
+  const { validate: validateInput, ...textOptions } = options;
   const answer = await text({
-    ...options,
+    ...textOptions,
     validate(value) {
       const input = value ?? "";
-      const customError = options.validate?.(input);
+      const customError = validateInput?.(input);
       if (customError !== undefined) return customError;
       return input.trim().length === 0 ? "A value is required" : undefined;
     },

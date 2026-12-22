@@ -41,11 +41,11 @@
   "dependencies": {
     "@getpaseo/protocol": "0.5.189",
     "@getpaseo/relay": "0.5.189",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.9.0",
+    "@types/node": "^20.19.43",
     "typescript": "^5.2.2",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

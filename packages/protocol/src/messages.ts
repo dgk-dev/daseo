@@ -5917,7 +5917,8 @@ export const PullRequestTimelineResponseSchema = z.object({
       // Drop the boolean once the daemon floor >= v0.1.106.
       authState: ForgeAuthStateSchema,
     })
-    .optional()
+    // prefault already accepts a missing or undefined payload; an `.optional()` before it makes
+    // zod 4.6+ type the parsed payload as possibly undefined (colinhacks/zod#6587).
     .prefault({}),
 });
 

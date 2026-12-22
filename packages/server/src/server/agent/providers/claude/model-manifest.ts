@@ -35,9 +35,30 @@ export const CLAUDE_ULTRACODE_THINKING_OPTION_ID = "ultracode";
 
 export const CLAUDE_MODEL_MANIFEST = [
   {
+    // Claude Code 2.1.354 added Opus 5.6 and Sonnet 5.6 with a built-in 1M context. Neither model
+    // accepts thinking turned off. Fast mode on Opus 5.6 exists only on Google Cloud and the API
+    // refuses `speed: "fast"` elsewhere, so the manifest does not offer it. Anthropic documents the
+    // five effort levels for Opus 5.6 only; Sonnet 5.6 keeps the standard four until xhigh is listed.
+    id: "claude-opus-5-6",
+    label: "Opus 5.6",
+    description: "Opus 5.6 · Latest release",
+    defaultPriority: 3,
+    minimumClaudeCodeVersion: "2.1.354",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+  },
+  {
+    id: "claude-sonnet-5-6",
+    label: "Sonnet 5.6",
+    description: "Sonnet 5.6 · Best for everyday tasks",
+    minimumClaudeCodeVersion: "2.1.354",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.standard,
+  },
+  {
     id: "claude-opus-5",
     label: "Opus 5",
-    description: "Opus 5 · Latest release",
+    description: "Opus 5 · Previous release",
     defaultPriority: 2,
     minimumClaudeCodeVersion: "2.1.219",
     contextWindowMaxTokens: 1_000_000,
