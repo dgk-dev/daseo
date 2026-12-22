@@ -107,14 +107,11 @@ import {
   applyPaseoBrowserProfileUserAgent,
   chromiumBrandVersionList,
   clearPaseoBrowserProfile,
-  getLegacyPaseoBrowserProfileSession,
   PASEO_BROWSER_PROFILE_PARTITION,
   getPaseoBrowserProfileSession,
-  getPaseoBrowserProfileSessions,
   installPaseoBrowserClientHints,
   installPaseoBrowserPermissionPolicy,
   listPaseoBrowserProfileGuests,
-  readLegacyPaseoBrowserIds,
   rendererAcceptLanguages,
   userAgentDataPlatform,
 } from "./features/browser-profile.js";
@@ -847,36 +844,14 @@ ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => 
   }
 });
 
-ipcMain.handle("paseo:browser:unregister-workspace-browser", async (event, browserId: unknown) => {
+ipcMain.handle("paseo:browser:unregister-workspace-browser", (event, browserId: unknown) => {
   if (typeof browserId === "string" && browserId.trim().length > 0) {
     const normalizedBrowserId = browserId.trim();
-    const hasOtherHost = getPaseoBrowserWebviewRegistry().hasBrowserInOtherHostWindow(
-      event.sender.id,
-      normalizedBrowserId,
-    );
     browserPopupTargets.closeRoot({
       rootBrowserId: normalizedBrowserId,
       hostWebContentsId: event.sender.id,
     });
     unregisterPaseoBrowserFromHost(event.sender.id, normalizedBrowserId);
-    // COMPAT(browserProfile): added in v0.1.108; remove after 2027-01-15.
-    const legacyProfile = hasOtherHost
-      ? null
-      : getLegacyPaseoBrowserProfileSession(session, normalizedBrowserId);
-    if (legacyProfile) {
-      try {
-        await clearPaseoBrowserProfile({
-          profileSessions: [legacyProfile],
-          listGuests: () => [],
-          logReloadError: () => {},
-        });
-      } catch (error) {
-        log.warn("[browser-profile] failed to clear legacy tab profile", {
-          browserId: normalizedBrowserId,
-          error,
-        });
-      }
-    }
   }
 });
 
@@ -1206,14 +1181,10 @@ ipcMain.handle("paseo:browser:open-devtools", (event, browserId: unknown) => {
   return result;
 });
 
-ipcMain.handle("paseo:browser:clear-profile", async (_event, rawLegacyBrowserIds: unknown) => {
-  const profileSessions = getPaseoBrowserProfileSessions(
-    session,
-    readLegacyPaseoBrowserIds(rawLegacyBrowserIds),
-  );
-  const profileSession = profileSessions[0];
+ipcMain.handle("paseo:browser:clear-profile", async () => {
+  const profileSession = getPaseoBrowserProfileSession(session);
   await clearPaseoBrowserProfile({
-    profileSessions,
+    profileSession,
     listGuests: () =>
       listPaseoBrowserProfileGuests({
         profileSession,

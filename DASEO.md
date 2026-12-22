@@ -4271,6 +4271,22 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      - **Key files:** `packages/app/src/utils/sidebar-shortcuts.ts` (+ test "numbers only the
        first 9 but keeps every workspace for relative navigation").
 
+163. **Closing a browser tab no longer opens a browser profile** (delta 179) — on 2026-12-22 new
+     tabs crashed at once (renderer exit code 6, `spawn EBADF`) after the app had run for 3.9 days:
+     it held 11,810 open files, about 18 to 20 for each of some 640 closed tabs.
+     - **Cause.** Upstream #2089 moved every tab to the shared `persist:paseo-browser` profile and,
+       on tab close, cleared the tab's old per-tab profile (COMPAT browserProfile, due 2027-01-15).
+       `session.fromPartition("persist:paseo-browser-<id>")` creates a profile that does not exist,
+       and Electron keeps every profile open until the app quits. "Clear browser data" did the same
+       for each tab it knew.
+     - **Fix.** The shim is gone from the desktop main process. The app still passes tab ids to
+       `clearProfile` and the registry keeps `hasBrowserInOtherHostWindow`, both unused by us, so
+       upstream cherry-picks around them still apply.
+     - **Leftovers.** 10,517 per-tab profile folders (about 2.5 GB, created 2026-08 to 2026-12) held
+       no cookie, IndexedDB or local storage row; they are deleted by hand with this release. Do not
+       add a `fromPartition` call with a per-tab name.
+     - **Key files:** `packages/desktop/src/main.ts`, `packages/desktop/src/features/browser-profile.ts`.
+
 ## Local reliability contracts
 
 - The generated WS outbound validator must accept every `AgentAttachmentSchema` branch, including

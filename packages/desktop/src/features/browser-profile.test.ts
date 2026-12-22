@@ -8,12 +8,9 @@ import {
   clearPaseoBrowserClientHintOverride,
   clearPaseoBrowserProfile,
   clientHintHeaders,
-  getLegacyPaseoBrowserProfileSession,
-  getPaseoBrowserProfileSessions,
   installPaseoBrowserClientHints,
   listPaseoBrowserProfileGuests,
   PASEO_BROWSER_PROFILE_PARTITION,
-  readLegacyPaseoBrowserIds,
   rendererAcceptLanguages,
   requestHeadersWithClientHints,
   sendsClientHints,
@@ -416,49 +413,9 @@ describe("listPaseoBrowserProfileGuests", () => {
   });
 });
 
-describe("legacy browser profiles", () => {
-  test("accepts only unique saved browser ids and resolves their old partitions", () => {
-    const uuid = "123e4567-e89b-42d3-a456-426614174000";
-    const fallbackId = "1700000000000-abcd";
-    const browserIds = readLegacyPaseoBrowserIds([uuid, fallbackId, uuid, "not-a-browser-id", 123]);
-    const partitions: string[] = [];
-    const sessions = getPaseoBrowserProfileSessions(
-      {
-        fromPartition: (partition) => {
-          partitions.push(partition);
-          return new FakeProfileSession();
-        },
-      },
-      browserIds,
-    );
-
-    expect(partitions).toEqual([
-      "persist:paseo-browser",
-      `persist:paseo-browser-${uuid}`,
-      `persist:paseo-browser-${fallbackId}`,
-    ]);
-    expect(sessions).toHaveLength(3);
-  });
-
-  test("resolves one valid legacy profile for tab-close cleanup", () => {
-    const partitions: string[] = [];
-    const sessions = {
-      fromPartition: (partition: string) => {
-        partitions.push(partition);
-        return new FakeProfileSession();
-      },
-    };
-
-    expect(getLegacyPaseoBrowserProfileSession(sessions, "1700000000000-abcd")).not.toBeNull();
-    expect(getLegacyPaseoBrowserProfileSession(sessions, "invalid")).toBeNull();
-    expect(partitions).toEqual(["persist:paseo-browser-1700000000000-abcd"]);
-  });
-});
-
 describe("clearPaseoBrowserProfile", () => {
   test("clears site data, HTTP cache, and auth before reloading live guests", async () => {
     const profile = new FakeProfileSession();
-    const legacyProfile = new FakeProfileSession();
     let finishStorageClear: (() => void) | null = null;
     profile.storageClear = new Promise((resolve) => {
       finishStorageClear = resolve;
@@ -467,7 +424,7 @@ describe("clearPaseoBrowserProfile", () => {
     const secondGuest = new FakeLiveGuest(2);
 
     const clearing = clearPaseoBrowserProfile({
-      profileSessions: [profile, legacyProfile],
+      profileSession: profile,
       listGuests: () => [firstGuest, secondGuest],
       logReloadError: () => {},
     });
@@ -492,9 +449,6 @@ describe("clearPaseoBrowserProfile", () => {
     ]);
     expect(profile.cacheClears).toBe(1);
     expect(profile.authClears).toBe(1);
-    expect(legacyProfile.storageClears).toEqual(profile.storageClears);
-    expect(legacyProfile.cacheClears).toBe(1);
-    expect(legacyProfile.authClears).toBe(1);
     expect(firstGuest.reloads).toBe(1);
     expect(secondGuest.reloads).toBe(1);
   });
@@ -507,7 +461,7 @@ describe("clearPaseoBrowserProfile", () => {
     const reloadErrors: Array<{ guestId: number; error: unknown }> = [];
 
     await clearPaseoBrowserProfile({
-      profileSessions: [profile],
+      profileSession: profile,
       listGuests: () => [destroyedGuest, failedGuest],
       logReloadError: (guestId, error) => reloadErrors.push({ guestId, error }),
     });
@@ -525,7 +479,7 @@ describe("clearPaseoBrowserProfile", () => {
 
     await expect(
       clearPaseoBrowserProfile({
-        profileSessions: [profile],
+        profileSession: profile,
         listGuests: () => [guest],
         logReloadError: () => {},
       }),
