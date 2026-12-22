@@ -71,6 +71,29 @@ function findStackKeyWithMountedRouteName(state: unknown, routeName: string): st
   return null;
 }
 
+interface NavigationStateNode {
+  key?: string;
+  index?: number;
+  routes?: ReadonlyArray<{ name: string; params?: object; state?: NavigationStateNode }>;
+}
+
+/** The host stack's key, when the focused screen is a workspace of `serverId`. */
+function findFocusedWorkspaceStackKey(
+  rootState: NavigationStateNode | undefined,
+  serverId: string,
+): string | null {
+  let state = rootState;
+  while (state?.routes) {
+    const route = state.routes[state.index ?? state.routes.length - 1];
+    if (route?.name === HOST_WORKSPACE_ROUTE_NAME) {
+      const params = route.params as { serverId?: unknown } | undefined;
+      return params?.serverId === serverId ? (state.key ?? null) : null;
+    }
+    state = route?.state;
+  }
+  return null;
+}
+
 function dispatchHostWorkspacePopTo(route: string): boolean {
   const selection = parseHostWorkspaceRouteFromPathname(route);
   const navigation = rootNavigationRef?.current;
@@ -79,11 +102,31 @@ function dispatchHostWorkspacePopTo(route: string): boolean {
   }
 
   const rootState = navigation.getRootState();
+  const open = getHostWorkspaceOpenParamFromPathname(route);
+  const workspaceParams = {
+    serverId: selection.serverId,
+    workspaceId: encodeWorkspaceIdForPathSegment(selection.workspaceId),
+    ...(open ? { open } : {}),
+  };
+
+  // Nested params on the root stack reach the host stack one render pass late, so the previous
+  // workspace is drawn again in between. Between two workspaces of one host, skip the root stack.
+  const workspaceStackKey = open
+    ? null
+    : findFocusedWorkspaceStackKey(rootState, selection.serverId);
+  if (workspaceStackKey) {
+    navigation.dispatch({
+      type: "POP_TO",
+      target: workspaceStackKey,
+      payload: { name: HOST_WORKSPACE_ROUTE_NAME, params: workspaceParams },
+    });
+    return true;
+  }
+
   const target = findStackKeyWithMountedRouteName(rootState, ROOT_HOST_ROUTE_NAME);
   if (!target) {
     return false;
   }
-  const open = getHostWorkspaceOpenParamFromPathname(route);
 
   const action: NavigationAction = {
     type: "POP_TO",
@@ -93,11 +136,7 @@ function dispatchHostWorkspacePopTo(route: string): boolean {
       params: {
         serverId: selection.serverId,
         screen: HOST_WORKSPACE_ROUTE_NAME,
-        params: {
-          serverId: selection.serverId,
-          workspaceId: encodeWorkspaceIdForPathSegment(selection.workspaceId),
-          ...(open ? { open } : {}),
-        },
+        params: workspaceParams,
         // React Navigation consumes this nested hint when resolving the host child screen.
         // The browser-route canonicalizer strips the resulting ?pop=true URL artifact.
         // Removing it lets repeated /new -> workspace hops append hidden deck entries.

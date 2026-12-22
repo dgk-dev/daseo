@@ -1,3 +1,44 @@
+diff --git a/node_modules/react-native-markdown-display/src/index.js b/node_modules/react-native-markdown-display/src/index.js
+index 59afec7..2ec3c5e 100644
+--- a/node_modules/react-native-markdown-display/src/index.js
++++ b/node_modules/react-native-markdown-display/src/index.js
+@@ -77,6 +77,27 @@ const getStyle = (mergeStyle, style) => {
+   return StyleSheet.create(useStyles);
+ };
+ 
++// Every text block mounts its own renderer with one of a few style objects, equal in content but
++// not always in identity.
++const MAX_CACHED_STYLES = 24;
++const styleCache = new Map();
++
++const getCachedStyle = (mergeStyle, style) => {
++  const key = `${mergeStyle === true}:${JSON.stringify(style)}`;
++  let useStyles = styleCache.get(key);
++
++  if (!useStyles) {
++    if (styleCache.size >= MAX_CACHED_STYLES) {
++      styleCache.clear();
++    }
++
++    useStyles = getStyle(mergeStyle, style);
++    styleCache.set(key, useStyles);
++  }
++
++  return useStyles;
++};
++
+ const getRenderer = (
+   renderer,
+   rules,
+@@ -111,7 +132,7 @@ const getRenderer = (
+       );
+     }
+   } else {
+-    let useStyles = getStyle(mergeStyle, style);
++    let useStyles = getCachedStyle(mergeStyle, style);
+ 
+     return new AstRenderer(
+       {
 diff --git a/node_modules/react-native-markdown-display/src/lib/AstRenderer.js b/node_modules/react-native-markdown-display/src/lib/AstRenderer.js
 index 608e945..edafe12 100644
 --- a/node_modules/react-native-markdown-display/src/lib/AstRenderer.js

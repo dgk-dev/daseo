@@ -67,6 +67,12 @@ navigation.
 Those hidden entries are not harmless: composer floating panels can measure
 against the wrong deck and disappear offscreen.
 
+When the focused screen is already a workspace of the same host, the helper
+sends `POP_TO` to the host stack itself. Nested params on the root stack reach
+the host stack one render pass late, so the previous workspace is drawn again in
+between. A hop with an `open` intent, to another host, or from any other screen
+keeps the root path.
+
 Hidden host routes may keep their local params while an app-wide route is
 foregrounded. Active-workspace observers must prefer the current pathname and
 only use local param fallback during cold mount (`/` or empty pathname), or a

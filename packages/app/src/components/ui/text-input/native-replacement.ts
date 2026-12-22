@@ -88,7 +88,7 @@ export function resolveNativeTextChangeAfterReplacement(
 
 const LATE_COMMIT_MIN_SHARED_LENGTH = 16;
 
-function sharedPrefixLength(a: string, b: string): number {
+export function sharedPrefixLength(a: string, b: string): number {
   const limit = Math.min(a.length, b.length);
   let index = 0;
   while (index < limit && a.charCodeAt(index) === b.charCodeAt(index)) index += 1;

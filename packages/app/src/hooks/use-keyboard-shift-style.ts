@@ -55,7 +55,7 @@ export function KeyboardShiftProvider({ children }: { children: ReactNode }) {
   // floating one keyboard height above the bottom after the return, over the chat. Two known
   // causes: the keyboard library can miss the hide while the app is in the background, and
   // Reanimated 4.3 can restore stale animated props after a pause (software-mansion/
-  // react-native-reanimated#9574, fixed in 4.6). On every resume: zero an offset the system no
+  // react-native-reanimated#9574, fixed in 4.3.3). On every resume: zero an offset the system no
   // longer backs with a keyboard (React Native's own check reads the root window's IME insets),
   // then nudge the style twice so the live value is sent to the native views again.
   useEffect(() => {

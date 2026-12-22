@@ -3707,8 +3707,8 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
      offset left at the open-keyboard value with no keyboard on screen. Two known causes match:
      Reanimated 4.3 can restore stale animated props after an Android pause
      (software-mansion/react-native-reanimated#9574, a keyboard-sticky chat composer stranded about
-     1 in 3 cycles; fixed by #9527, first released in 4.6.0, we ship 4.3.1), and the keyboard
-     library can miss the hide while the app is in the background.
+     1 in 3 cycles; fixed by #9527, backported to 4.3.3, which we ship since delta 178), and the
+     keyboard library can miss the hide while the app is in the background.
      - **Change.** On every Android resume the provider checks twice (400 ms and 1200 ms after
        `active`): when React Native's own keyboard state (read from the root window's IME insets on
        each global layout) says closed but the offset still holds a height or progress, it writes
@@ -4124,7 +4124,10 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      holding text; 12 later runs of the same sequence were clean, so the cause (the per-edit
      render, or injected input racing) is open. `phone_logs` held one `[composer-clear]` line
      (`native text length 0, content height 21.3, reset ran, input remounted`) for 14 sends,
-     so later sends did not reach the logged native-clear branch. - **Key
+     so later sends did not reach the logged native-clear branch. (Delta 178: the text itself was
+     clearing, 19 of 19 emulator sends on 0.5.193; the log line was cancelled whenever the
+     focus callback changed identity, and the prompt that seemed to stay was the composer stranded
+     at the open-keyboard offset.) - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
 
@@ -5056,6 +5059,42 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `findMcpAdapter`, `runExtensionCommand`), `agent.test.ts` ("Pi starts per chat", "a Pi that
        stops answering extension commands"), `../provider-availability.posix.test.ts`,
        `packages/server/src/server/agent/mcp-shared.ts` (`formatScheduleListing`).
+177. **The composer no longer hangs mid-screen, and a pressed session appears sooner** (delta 178) —
+     the owner's report on 2026-12-22: a sent prompt staying on screen, the phone composer jumping
+     to the middle, and the previous session showing for long after another was pressed.
+     - **Composer (phone).** Reanimated 4.3.1 → 4.3.4. 4.3.1 dropped a settled animation's last
+       value after 2 s even when React had never received it, so a JS stall right after the keyboard
+       closed lost the closing offset and the next React commit applied the open one. The sent
+       prompt and the composer then hung over an empty lower half; the text itself had cleared.
+       4.3.3 drops by sync state (backport of #9527). Emulator, a 3.2 s stall injected after the
+       hide, fresh app start per trial, folded and unfolded, plain close and long send: 4.3.1 stuck
+       in 20 of 20, 4.3.4 in 0 of 20. The stall was injected; the stuck state was not reproduced
+       from natural load.
+     - **Session switch.** A press rendered the workspace deck four times (new, previous, new, new).
+       Between two workspaces of one host the helper now sends `POP_TO` to the host stack itself
+       (`docs/expo-router.md`), and the deck's mounted list is a ref committed with its render. One
+       render per press. Native chats mount 10 rows before the first frame instead of 40; the batch
+       size stays 40 because a jump to a message retries for three frames only.
+     - **Patches.** react-native-markdown-display shares one computed style sheet between text blocks
+       with equal styles. react-native-unistyles (web) reads the window size once per resize:
+       `window.innerWidth` forces a layout and stylesheets read it while rendering.
+     - **Subscriptions.** An answer to a timeline subscription sent on an earlier connection no
+       longer counts for the current one.
+     - **Log.** `[composer-clear]` was cancelled whenever the focus callback changed identity. It
+       now always runs and adds the composer height, the keyboard offset and the system keyboard
+       state; a text change within 2 s of a clear logs its length and how much it shares with the
+       cleared text, never the text.
+     - **Measured** (median ms, press to new session, 0.5.193 → this). Emulator, folded: first open
+       261 → 233, reopen 420 → 307, warm 336 → 242; with four sessions streaming 430 → 307,
+       410 → 308, 346 → 242. Web build at 1600x1000: reopen 109 → 87, warm 93 → 66.
+     - **Checks.** `workspace-route-navigation.test.ts`, `use-mounted-workspace-selections.test.tsx`,
+       `style-cache.browser.test.tsx`, `viewed-timeline-sync.test.ts`,
+       `reanimated-commit-path.test.ts`.
+     - **Key files:** `packages/app/src/navigation/workspace-route-navigation.ts`,
+       `packages/app/src/screens/workspace/use-mounted-workspace-selections.ts`,
+       `packages/app/src/agent-stream/strategy-native.tsx`,
+       `packages/app/src/composer/input/input.tsx`,
+       `packages/app/src/timeline/viewed-timeline-sync.ts`, `patches/`.
 
 ## Build & ship (Mac mini)
 

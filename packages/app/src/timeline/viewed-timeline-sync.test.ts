@@ -1076,3 +1076,24 @@ test("a gap reported during an overflow tail waits for it, then is recovered", a
   recovery.respond({ hasNewer: false });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
 });
+
+test.each(["succeed", "fail"] as const)(
+  "a subscription answer from the previous transport (%s) does not count for the new one",
+  async (answer) => {
+    const world = new TimelineWorld({ initialConnected: true, initialConnectionEpoch: 1 });
+    world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
+    const stale = world.takePendingMembership();
+
+    world.sync.setConnected(true, 2);
+    stale[answer]("socket closed");
+
+    const membership = await soon(world.nextMembership(), "a subscription on the new transport");
+    expect(membership.agentIds).toEqual(["agent-a"]);
+    world.expectNoPendingFetch();
+    expect(world.errors).toEqual([]);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+    membership.succeed();
+    (await soon(world.nextFetch("agent-a"), "a catch-up")).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  },
+);

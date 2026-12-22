@@ -1,7 +1,9 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { KeyboardShiftContext } from "@/hooks/keyboard-shift-context";
 import { useKeyboardHeight } from "@/hooks/use-keyboard-height";
 import { resolveMaxInputHeight } from "./input-height";
 import {
+  Keyboard,
   View,
   Text,
   useWindowDimensions,
@@ -15,6 +17,7 @@ import {
   useState,
   useRef,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useImperativeHandle,
@@ -86,6 +89,7 @@ import {
 import {
   createPendingNativeTextReplacement,
   resolveNativeTextChangeAfterReplacement,
+  sharedPrefixLength,
   type PendingNativeTextReplacement,
 } from "@/components/ui/text-input/native-replacement";
 
@@ -229,6 +233,18 @@ const MIN_INPUT_HEIGHT_DESKTOP = 46;
 const MIN_INPUT_HEIGHT = isWeb ? MIN_INPUT_HEIGHT_DESKTOP : MIN_INPUT_HEIGHT_MOBILE;
 /** How long after a native clear the `[composer-clear]` phone log reads the result. */
 const COMPOSER_CLEAR_LOG_DELAY_MS = 500;
+/** A text change this soon after a native clear is logged: it may be the sent text coming back. */
+const COMPOSER_CLEAR_LATE_TEXT_MS = 2000;
+
+/** Fabric calls `measure` back synchronously. */
+function describeHeight(view: View | null): string {
+  let described = "none";
+  view?.measure((_x, _y, _width, height) => {
+    described = height.toFixed(1);
+  });
+  return described;
+}
+
 type WebTextInputKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
     metaKey?: boolean;
@@ -1333,6 +1349,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const appliedTextReplacementKeyRef = useRef(textReplacementKey);
     const lastContentHeightRef = useRef<number | null>(null);
     const composerClearLogTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastNativeClearRef = useRef<{ text: string; at: number } | null>(null);
+    const keyboardShift = useContext(KeyboardShiftContext)?.shift ?? null;
     isPaneFocusedRef.current = isPaneFocused;
 
     const replaceNativeText = useCallback(
@@ -1365,6 +1383,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           input?.replaceText(nextText, selection);
           return;
         }
+        lastNativeClearRef.current = {
+          text: previousText || (input?.getText() ?? ""),
+          at: Date.now(),
+        };
         const nativeRefBefore = input?.getNativeRef();
         const didReset = Boolean(input?.reset);
         if (input?.reset) {
@@ -1382,13 +1404,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           const current = textInputRef.current;
           const height = lastContentHeightRef.current;
           const remounted = current ? current.getNativeRef() !== nativeRefBefore : false;
-          // Kept on purpose: `phone_logs` shows what each clear left in the native field.
+          // Kept on purpose: `phone_logs` shows what each clear left in the native field and
+          // whether the composer is still lifted without a keyboard.
           console.info(
-            `[composer-clear] after 500 ms: native text length ${current?.getText().length ?? "none"}, content height ${height === null ? "none" : height.toFixed(1)}, reset ${didReset ? "ran" : "not available"}, input ${remounted ? "remounted" : "not remounted"}`,
+            `[composer-clear] after 500 ms: native text length ${current?.getText().length ?? "none"}, content height ${height === null ? "none" : height.toFixed(1)}, reset ${didReset ? "ran" : "not available"}, input ${remounted ? "remounted" : "not remounted"}, composer height ${describeHeight(rootRef.current)}, keyboard offset ${keyboardShift ? keyboardShift.value.toFixed(1) : "none"}, system keyboard ${Keyboard.isVisible() ? "open" : "closed"}`,
           );
         }, COMPOSER_CLEAR_LOG_DELAY_MS);
       },
-      [],
+      [keyboardShift],
     );
 
     const replaceText = useCallback(
@@ -1475,6 +1498,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           clearTimeout(composerClearLogTimerRef.current);
           composerClearLogTimerRef.current = null;
         }
+      };
+    }, []);
+
+    useEffect(() => {
+      return () => {
         onFocusChange?.(false);
       };
     }, [onFocusChange]);
@@ -1933,6 +1961,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           nextValue,
         );
         pendingNativeReplacementRef.current = resolution.pending;
+        const lastClear = lastNativeClearRef.current;
+        lastNativeClearRef.current = null;
+        if (lastClear && Date.now() - lastClear.at < COMPOSER_CLEAR_LATE_TEXT_MS) {
+          // Lengths only, never the text.
+          console.info(
+            `[composer-clear] text change ${Date.now() - lastClear.at} ms after: length ${nextValue.length}, shares ${sharedPrefixLength(nextValue, lastClear.text)} of the ${lastClear.text.length} cleared, ${resolution.action}`,
+          );
+        }
         if (resolution.action === "ignore") {
           return;
         }

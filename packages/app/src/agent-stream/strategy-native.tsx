@@ -712,7 +712,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       onContentSizeChange={handleContentSizeChange}
       onScrollToIndexFailed={handleScrollToIndexFailed}
       maintainVisibleContentPosition={maintainVisibleContentPosition}
-      initialNumToRender={40}
+      initialNumToRender={10}
       maxToRenderPerBatch={40}
       updateCellsBatchingPeriod={0}
       windowSize={21}

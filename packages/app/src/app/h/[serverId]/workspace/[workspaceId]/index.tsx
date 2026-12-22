@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { StyleSheet, View } from "react-native";
 import { useGlobalSearchParams, useLocalSearchParams, useRootNavigationState } from "expo-router";
@@ -12,15 +12,12 @@ import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-s
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
+import { useMountedWorkspaceSelections } from "@/screens/workspace/use-mounted-workspace-selections";
 import {
-  areWorkspaceSelectionListsEqual,
-  areWorkspaceSelectionsEqual,
   getWorkspaceSelectionKey,
   orderWorkspaceSelectionsForStableRender,
-  pruneMountedWorkspaceSelections,
   resolveWorkspaceDeckEntries,
   shouldKeepWorkspaceDeckEntryMounted,
-  WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
 } from "@/screens/workspace/workspace-deck-retention";
 import {
   decodeWorkspaceIdFromPathSegment,
@@ -199,40 +196,15 @@ function WorkspaceDeck({
   recoveryAgentId: string | null;
 }) {
   const activeSelection = useActiveWorkspaceSelection();
-  const [mountedSelections, setMountedSelections] = useState<ActiveWorkspaceSelection[]>(() =>
-    activeSelection ? [activeSelection] : [],
-  );
-  const unmountWorkspaceSelection = useCallback((selection: ActiveWorkspaceSelection) => {
-    setMountedSelections((current) =>
-      current.filter(
-        (mountedSelection) => !areWorkspaceSelectionsEqual(mountedSelection, selection),
-      ),
-    );
-  }, []);
-
-  const nextMountedSelections = useMemo(
-    () =>
-      pruneMountedWorkspaceSelections({
-        currentSelections: mountedSelections,
-        activeSelection,
-        maxMountedWorkspaces: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
-      }),
-    [activeSelection, mountedSelections],
-  );
+  const { mountedSelections, unmountSelection } = useMountedWorkspaceSelections(activeSelection);
   const renderedSelections = useMemo(
-    () => orderWorkspaceSelectionsForStableRender(nextMountedSelections),
-    [nextMountedSelections],
+    () => orderWorkspaceSelectionsForStableRender(mountedSelections),
+    [mountedSelections],
   );
   const renderedEntries = useMemo(
     () => resolveWorkspaceDeckEntries({ selections: renderedSelections, activeSelection }),
     [activeSelection, renderedSelections],
   );
-
-  useLayoutEffect(() => {
-    if (!areWorkspaceSelectionListsEqual(mountedSelections, nextMountedSelections)) {
-      setMountedSelections(nextMountedSelections);
-    }
-  }, [mountedSelections, nextMountedSelections]);
 
   return (
     <View style={styles.deck}>
@@ -244,7 +216,7 @@ function WorkspaceDeck({
             active={active}
             recoveryRequested={recoveryRequested}
             recoveryAgentId={recoveryAgentId}
-            onUnmountInactive={unmountWorkspaceSelection}
+            onUnmountInactive={unmountSelection}
           />
         );
       })}

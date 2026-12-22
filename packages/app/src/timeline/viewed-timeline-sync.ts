@@ -153,6 +153,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   let desired: string[] = [];
   let acknowledged: string[] = [];
   let membershipGeneration = 0;
+  // Bumped when a transport ends. The daemon keeps subscriptions per socket, so an answer to a
+  // request from before says nothing about the current one.
+  let transportGeneration = 0;
   let reconciling = false;
   let reconcileRequested = false;
   let membershipNeedsRetry = false;
@@ -353,6 +356,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const reconcileLatestMembership = async (): Promise<void> => {
     if (disposed || !connected || deliveryMode !== "selective") return;
     const generation = membershipGeneration;
+    const transport = transportGeneration;
     const requested = desired;
     if (!membershipNeedsRetry && sameAgentIds(requested, acknowledged)) return;
     membershipNeedsRetry = false;
@@ -360,6 +364,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     try {
       await ports.setSubscription(requested);
     } catch (error) {
+      if (transport !== transportGeneration) return;
       ports.trace?.({ type: "subscription-failed", agentIds: requested });
       membershipNeedsRetry = true;
       setVisibilityCatchUpError(requested);
@@ -381,6 +386,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       ports.reportError(error);
       return;
     }
+    if (transport !== transportGeneration) return;
     cancelMembershipRetry?.();
     cancelMembershipRetry = null;
     membershipRetryDelayMs = undefined;
@@ -490,6 +496,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const markDisconnected = () => {
     connected = false;
+    transportGeneration += 1;
     const visible = active ? visibleAgentIds() : [];
     recentlyViewedAgentIds = visible;
     commitDesiredMembership(visible, { resetCatchUpStatus: true });

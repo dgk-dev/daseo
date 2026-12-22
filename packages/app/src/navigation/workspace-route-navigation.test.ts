@@ -105,4 +105,81 @@ describe("navigateToHostWorkspaceRoute", () => {
       },
     });
   });
+
+  describe("between two workspaces of one host", () => {
+    function focusedOn(leaf: { name: string; params?: object }) {
+      return {
+        key: "expo-root",
+        index: 0,
+        routes: [
+          {
+            key: "root-route",
+            name: "__root",
+            state: {
+              key: "root-stack",
+              index: 1,
+              routes: [
+                { key: "index", name: "index" },
+                {
+                  key: "host-server-1",
+                  name: "h/[serverId]",
+                  params: { serverId: "server-1" },
+                  state: { key: "host-stack", index: 0, routes: [{ key: "leaf", ...leaf }] },
+                },
+              ],
+            },
+          },
+        ],
+      };
+    }
+    const workspaceA = {
+      name: "workspace/[workspaceId]/index",
+      params: { serverId: "server-1", workspaceId: "workspace-a" },
+    };
+
+    it("dispatches to the host stack itself", () => {
+      const { navigationRef, dispatch } = createNavigationRef(focusedOn(workspaceA));
+      registerWorkspaceRouteNavigationRef(navigationRef);
+
+      navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
+
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch).toHaveBeenCalledWith({
+        type: "POP_TO",
+        target: "host-stack",
+        payload: {
+          name: "workspace/[workspaceId]/index",
+          params: { serverId: "server-1", workspaceId: "workspace-b" },
+        },
+      });
+    });
+
+    it.each([
+      ["another host", "/h/server-2/workspace/workspace-b", workspaceA],
+      ["an open intent", "/h/server-1/workspace/workspace-b?open=agent%3Aagent-1", workspaceA],
+      ["another host screen", "/h/server-1/workspace/workspace-b", { name: "sessions" }],
+    ])("keeps the root stack path for %s", (_case, route, leaf) => {
+      const { navigationRef, dispatch } = createNavigationRef(focusedOn(leaf));
+      registerWorkspaceRouteNavigationRef(navigationRef);
+
+      navigateToHostWorkspaceRoute(route);
+
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "POP_TO", target: "root-stack" }),
+      );
+    });
+
+    it("keeps the root stack path while a global screen covers the workspace", () => {
+      const state = focusedOn(workspaceA);
+      const rootStack = state.routes[0].state;
+      rootStack.routes.push({ key: "settings", name: "settings/[section]" });
+      rootStack.index = 2;
+      const { navigationRef, dispatch } = createNavigationRef(state);
+      registerWorkspaceRouteNavigationRef(navigationRef);
+
+      navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
+
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ target: "root-stack" }));
+    });
+  });
 });
