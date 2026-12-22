@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/highlight",
-  "version": "0.5.194",
+  "version": "0.5.195",
   "files": [
     "dist",
     "!dist/**/*.map"
