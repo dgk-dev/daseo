@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { setImmediate as waitForImmediate } from "node:timers/promises";
+import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 
@@ -35,7 +35,8 @@ import {
 import { AgentManager } from "../../agent-manager.js";
 import { startAgentRun } from "../../agent-prompt.js";
 import { AgentStorage } from "../../agent-storage.js";
-import { FakePi } from "./test-utils/fake-pi.js";
+import type { PiRpcSlashCommand } from "./rpc-types.js";
+import { FakePi, type FakePiSession } from "./test-utils/fake-pi.js";
 
 const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
@@ -3391,6 +3392,7 @@ describe("PiRpcAgentClient", () => {
           auth: false,
           oauth: false,
           lifecycle: "eager",
+          appendStructuredContent: false,
         },
         localSecret: {
           command: "node",
@@ -3487,6 +3489,227 @@ describe("PiRpcAgentClient", () => {
     ]);
     expect(actualLaunch.mcpConfigPath).toBeUndefined();
     expect(session.capabilities.supportsMcpServers).toBe(false);
+  });
+});
+
+describe("Pi starts per chat", () => {
+  const ADAPTER_COMMANDS: PiRpcSlashCommand[] = [
+    { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+  ];
+  const UNKNOWN_OPTION = "Pi RPC process exited with code 1\nError: Unknown option: --mcp-config";
+  const mcpConfig = () =>
+    createConfig({
+      mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" } },
+    });
+  const exitAtStart = (message: string) => (session: FakePiSession) => {
+    session.getState = async () => {
+      session.emit({ type: "process_exit", error: message });
+      throw new Error(message);
+    };
+  };
+  const keepSetup = () => undefined;
+
+  /** One chat opened with the adapter present: a detection, then the real start. */
+  async function clientThatKnowsTheAdapter() {
+    const pi = new FakePi();
+    pi.queueCommands(ADAPTER_COMMANDS);
+    const client = createClient(pi);
+    const session = await client.createSession(mcpConfig());
+    expect(pi.recordedLaunches).toHaveLength(2);
+    return { pi, client, session };
+  }
+
+  test("starts Pi once for a create and once for a resume after the first chat", async () => {
+    const { pi, client } = await clientThatKnowsTheAdapter();
+
+    const created = await client.createSession(mcpConfig());
+    const resumed = await client.resumeSession(
+      { provider: "pi", sessionId: "s1", nativeHandle: "/tmp/pi-session" },
+      mcpConfig(),
+    );
+
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(pi.recordedLaunches[2]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(pi.recordedLaunches[3]).toMatchObject({
+      session: "/tmp/pi-session",
+      mcpConfigPath: expect.any(String),
+    });
+    expect(created.capabilities.supportsMcpServers).toBe(true);
+    expect(resumed.capabilities.supportsMcpServers).toBe(true);
+  });
+
+  test("looks for a missing adapter on every start", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+
+    await client.createSession(mcpConfig());
+    await client.createSession(mcpConfig());
+    expect(pi.recordedLaunches).toHaveLength(4);
+
+    pi.queueCommands(ADAPTER_COMMANDS);
+    const session = await client.createSession(mcpConfig());
+    expect(session.capabilities.supportsMcpServers).toBe(true);
+  });
+
+  test("opens the chat without the config when the adapter was removed", async () => {
+    const { pi, client } = await clientThatKnowsTheAdapter();
+    pi.queueSessionSetup(exitAtStart(UNKNOWN_OPTION));
+
+    const session = await client.resumeSession(
+      { provider: "pi", sessionId: "s1", nativeHandle: "/tmp/pi-session" },
+      mcpConfig(),
+    );
+
+    const [refused, detection, real] = pi.recordedLaunches.slice(2);
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(existsSync(refused!.mcpConfigPath!)).toBe(false);
+    expect(detection!.session).toBeUndefined();
+    expect(real).toMatchObject({ session: "/tmp/pi-session", mcpConfigPath: undefined });
+    expect(session.capabilities.supportsMcpServers).toBe(false);
+
+    await client.createSession(mcpConfig());
+    expect(pi.recordedLaunches.slice(5).map((launch) => launch.mcpConfigPath)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test("reports an exit that has nothing to do with the adapter without a second real start", async () => {
+    const { pi, client } = await clientThatKnowsTheAdapter();
+    pi.queueSessionSetup(exitAtStart("Pi RPC process exited with code 1\nbroken extension"));
+    pi.queueCommands([]);
+    pi.queueCommands(ADAPTER_COMMANDS);
+
+    await expect(client.createSession(mcpConfig())).rejects.toThrow("broken extension");
+
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(existsSync(pi.recordedLaunches[2]!.mcpConfigPath!)).toBe(false);
+    expect(existsSync(pi.recordedLaunches[2]!.extensionPaths![0]!)).toBe(false);
+    await client.createSession(mcpConfig());
+    expect(pi.recordedLaunches).toHaveLength(5);
+  });
+
+  test("does not look for the adapter again after a start that failed without an exit", async () => {
+    const { pi, client } = await clientThatKnowsTheAdapter();
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error("Pi RPC request timed out phase=get_state");
+    });
+
+    await expect(client.createSession(mcpConfig())).rejects.toThrow("timed out");
+
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(existsSync(pi.recordedLaunches[2]!.mcpConfigPath!)).toBe(false);
+  });
+
+  test("does not repeat a detection the failed start had just made", async () => {
+    const pi = new FakePi();
+    pi.queueCommands(ADAPTER_COMMANDS);
+    pi.queueSessionSetup(keepSetup);
+    pi.queueSessionSetup(exitAtStart("Pi RPC process exited with code 1"));
+
+    await expect(createClient(pi).createSession(mcpConfig())).rejects.toThrow("exited");
+
+    expect(pi.recordedLaunches).toHaveLength(2);
+  });
+
+  test("chats opened together share one detection", async () => {
+    const pi = new FakePi();
+    pi.queueCommands(ADAPTER_COMMANDS);
+    const client = createClient(pi);
+
+    const sessions = await Promise.all([
+      client.createSession(mcpConfig()),
+      client.createSession(mcpConfig()),
+      client.createSession(mcpConfig()),
+    ]);
+
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(sessions.map((session) => session.capabilities.supportsMcpServers)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  test("a chat that waited on another chat's miss looks for the adapter itself", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+    pi.queueSessionSetup((detection) => {
+      detection.getCommands = async () => {
+        // Whatever Pi starts from here on, the second chat's own detection included, has it.
+        for (let start = 0; start < 3; start += 1) pi.queueCommands(ADAPTER_COMMANDS);
+        return [];
+      };
+    });
+
+    const first = client.createSession(mcpConfig());
+    const second = client.createSession(mcpConfig());
+
+    expect((await first).capabilities.supportsMcpServers).toBe(false);
+    expect((await second).capabilities.supportsMcpServers).toBe(true);
+  });
+
+  test("starts Pi once and without a config when no MCP server is configured", async () => {
+    const pi = new FakePi();
+
+    await createClient(pi).createSession(createConfig({ mcpServers: {} }));
+
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.recordedLaunches[0]!.mcpConfigPath).toBeUndefined();
+  });
+});
+
+describe("a Pi that stops answering extension commands", () => {
+  const EXTENSION_TIMEOUT_MS = 20;
+
+  async function openSession() {
+    const pi = new FakePi();
+    const client = new PiRpcAgentClient({
+      logger: pino({ level: "silent" }),
+      runtime: pi,
+      providerParams: { extensionTimeoutMs: EXTENSION_TIMEOUT_MS },
+      catalogScopeProjectionFactory: () => null,
+    });
+    const session = await client.createSession(createConfig({ model: "pi-codex/gpt-5.6-sol" }));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    onTestFinished(() => void process.off("unhandledRejection", onUnhandled));
+    return { session, fakeSession: pi.latestSession(), unhandled };
+  }
+
+  const calls: Array<[string, (session: AgentSession) => Promise<unknown>]> = [
+    ["history", (session) => session.streamHistory().next()],
+    ["rewind", (session) => session.revertConversation!({ messageId: "entry-1" })],
+    ["features", (session) => session.setFeature!("fast_mode", true)],
+  ];
+
+  test.each(calls)("%s: Pi dies while the command is pending", async (_name, call) => {
+    const { session, fakeSession, unhandled } = await openSession();
+    fakeSession.holdNextPrompt();
+    const pending = call(session);
+    const outcome = expect(pending).rejects.toThrow("Pi died");
+    await waitForImmediate();
+
+    // The result times out first, while the prompt still waits, then Pi goes.
+    await delay(EXTENSION_TIMEOUT_MS * 2);
+    await fakeSession.failHeldPrompt(new Error("Pi died"));
+
+    await outcome;
+    expect(unhandled).toEqual([]);
+  });
+
+  test("a rejected command leaves nothing behind that fires at the timeout", async () => {
+    const { session, fakeSession, unhandled } = await openSession();
+    fakeSession.holdNextPrompt();
+    const outcome = expect(session.streamHistory().next()).rejects.toThrow("Pi died");
+    await fakeSession.failHeldPrompt(new Error("Pi died"));
+    await outcome;
+
+    await session.close();
+    await delay(EXTENSION_TIMEOUT_MS * 2);
+
+    expect(unhandled).toEqual([]);
   });
 });
 

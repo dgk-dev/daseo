@@ -3,7 +3,6 @@ import {
   formatScheduleListing,
   parseDurationString,
   selectSchedulesForListing,
-  toScheduleSummary,
 } from "./mcp-shared.js";
 
 describe("parseDurationString", () => {
@@ -85,16 +84,68 @@ describe("schedule listing (delta 167)", () => {
     expect(selectSchedulesForListing(all, { status: "all", includePrompt: false })).toHaveLength(4);
   });
 
-  it("prints one line per schedule", () => {
+  it("prints one line per schedule, with its folder and without its prompt", () => {
     const listed = selectSchedulesForListing(all, { status: "open", includePrompt: false });
-    expect(
-      formatScheduleListing(listed.map((item) => toScheduleSummary(item))).split("\n"),
-    ).toEqual([
+    expect(formatScheduleListing(listed, { includePrompt: false }).split("\n")).toEqual([
       "3 schedule(s)",
-      "soon | active | 0 9 * * * Asia/Seoul | next 2026-02-01T00:00:00.000Z | pi-claude/claude-opus-5-5 | name soon",
-      "later | active | 0 9 * * * Asia/Seoul | next 2026-02-02T00:00:00.000Z | pi-claude/claude-opus-5-5 | name later",
-      "held | paused | 0 9 * * * Asia/Seoul | next - | pi-claude/claude-opus-5-5 | name held",
+      "soon | active | 0 9 * * * Asia/Seoul | next 2026-02-01T00:00:00.000Z | pi-claude/claude-opus-5-5 | /tmp | name soon",
+      "later | active | 0 9 * * * Asia/Seoul | next 2026-02-02T00:00:00.000Z | pi-claude/claude-opus-5-5 | /tmp | name later",
+      "held | paused | 0 9 * * * Asia/Seoul | next - | pi-claude/claude-opus-5-5 | /tmp | name held",
     ]);
-    expect(formatScheduleListing([])).toBe("No schedules.");
+    expect(formatScheduleListing([], { includePrompt: false })).toBe("No schedules.");
+  });
+
+  it("adds effort, finished runs, the last run, and the expiry when they are set", () => {
+    const run = {
+      id: "run",
+      scheduledFor: "2026-01-31T00:00:00.000Z",
+      startedAt: "2026-01-31T00:00:00.000Z",
+      endedAt: null,
+      agentId: null,
+      output: null,
+      error: null,
+    };
+    const base = schedule("bounded", "active", "2026-02-01T00:00:00.000Z");
+    const bounded = {
+      ...base,
+      target: {
+        type: "new-agent" as const,
+        config: { ...base.target.config, thinkingOptionId: "high" },
+      },
+      lastRunAt: "2026-01-31T00:00:00.000Z",
+      expiresAt: "2026-03-01T00:00:00.000Z",
+      maxRuns: 3,
+      runs: [
+        { ...run, status: "succeeded" as const },
+        { ...run, status: "running" as const },
+      ],
+    };
+
+    expect(formatScheduleListing([bounded], { includePrompt: false }).split("\n")[1]).toBe(
+      "bounded | active | 0 9 * * * Asia/Seoul | next 2026-02-01T00:00:00.000Z | pi-claude/claude-opus-5-5 high | /tmp | name bounded | runs 1/3 | last 2026-01-31T00:00:00.000Z | expires 2026-03-01T00:00:00.000Z",
+    );
+  });
+
+  it("prints whole prompts indented under their lines, and a dash for a missing folder", () => {
+    const first = {
+      ...schedule("first", "active", "2026-02-01T00:00:00.000Z"),
+      prompt: "Check the build.\n\n- read the log\n  then report",
+    };
+    const heartbeat = {
+      ...schedule("beat", "active", "2026-02-02T00:00:00.000Z"),
+      prompt: "q".repeat(400),
+      target: { type: "agent" as const, agentId: "2935ce32-e9e3-4b66-92f1-84c4bae99f1d" },
+    };
+
+    expect(formatScheduleListing([first, heartbeat], { includePrompt: true }).split("\n")).toEqual([
+      "2 schedule(s)",
+      "first | active | 0 9 * * * Asia/Seoul | next 2026-02-01T00:00:00.000Z | pi-claude/claude-opus-5-5 | /tmp | name first",
+      "    Check the build.",
+      "",
+      "    - read the log",
+      "      then report",
+      "beat | active | 0 9 * * * Asia/Seoul | next 2026-02-02T00:00:00.000Z | - | - | name beat",
+      `    ${"q".repeat(400)}`,
+    ]);
   });
 });

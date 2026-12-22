@@ -2897,7 +2897,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     {
       title: "List schedules",
       description:
-        'List schedules managed by the daemon, soonest next run first: one line each (id, status, cron, next run, model, name) plus the structured list. By default only schedules that can still run (active and paused) and prompts cut to 160 characters; status "completed" or "all" adds finished ones (a schedule that finished more than 14 days ago is archived and only inspect_schedule reads it), includePrompt true returns whole prompts.',
+        'List schedules managed by the daemon, soonest next run first: one line each (id, status, cron, next run, model and effort, folder, name, then runs done/allowed, last run, and expiry when set). By default only schedules that can still run (active and paused); status "completed" or "all" adds finished ones (a schedule that finished more than 14 days ago is archived and only inspect_schedule reads it). The text leaves prompts out: includePrompt true prints each whole prompt under its line, and inspect_schedule shows everything about one schedule.',
       inputSchema: {
         status: z
           .enum(["open", "completed", "all"])
@@ -2906,7 +2906,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         includePrompt: z
           .boolean()
           .optional()
-          .describe("Return whole prompts instead of the first 160 characters"),
+          .describe("Print each schedule's whole prompt under its line"),
       },
       outputSchema: {
         schedules: z.array(ScheduleSummarySchema),
@@ -2920,10 +2920,13 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       const schedules = selectSchedulesForListing(
         (await scheduleService.list()).filter((schedule) => schedule.target.type === "new-agent"),
         { status: status ?? "open", includePrompt: includePrompt === true },
-      ).map((schedule) => toScheduleSummary(schedule));
+      );
+      const text = formatScheduleListing(schedules, { includePrompt: includePrompt === true });
       return {
-        content: [{ type: "text" as const, text: formatScheduleListing(schedules) }],
-        structuredContent: ensureValidJson({ schedules }),
+        content: [{ type: "text" as const, text }],
+        structuredContent: ensureValidJson({
+          schedules: schedules.map((schedule) => toScheduleSummary(schedule)),
+        }),
       };
     },
   );

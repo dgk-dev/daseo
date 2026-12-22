@@ -126,6 +126,8 @@ const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 // Extension and MCP initialization can keep control-plane RPCs such as
 // get_state pending beyond 30 seconds even though the answer still arrives.
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
+// Checking availability runs `pi --version`, a full Pi start, before every create and resume.
+const PI_AVAILABILITY_MEMORY_MS = 60_000;
 const QUESTION_RESPONSE_HEADER = "Response";
 const QUESTION_COMMENT_HEADER = "Comment";
 const PI_ASK_USER_FREEFORM_SENTINEL = "✏️ Type custom response...";
@@ -401,11 +403,28 @@ interface PiMcpServerConfig {
   auth?: false;
   oauth?: false;
   lifecycle?: "eager";
+  appendStructuredContent?: false;
 }
 
 interface PiMcpConfigFile {
   path: string;
   cleanup: () => void;
+}
+
+interface PiStartedRuntime {
+  runtimeSession: PiRuntimeSession;
+  initialState: PiSessionState;
+  /** What Pi was really started with, which a later relaunch repeats. */
+  startInput: PiStartSessionInput;
+  mcpConfig: PiMcpConfigFile | null;
+}
+
+/** Pi's process ended by itself before it answered its first request. */
+class PiExitedBeforeReadyError extends Error {
+  constructor(cause: unknown) {
+    super(toDiagnosticErrorMessage(cause), { cause });
+    this.name = "PiExitedBeforeReadyError";
+  }
 }
 
 interface PiTempFile {
@@ -755,8 +774,7 @@ function buildResumeStartInput(input: {
   resumeConfig: PiResumeConfig;
   sessionFile: string;
   launchContext: AgentLaunchContext | undefined;
-  mcpConfig: PiMcpConfigFile | null;
-  paseoExtension: PiTempFile | null;
+  paseoExtension: PiTempFile;
 }): PiStartSessionInput {
   return {
     cwd: input.resumeConfig.cwd,
@@ -764,8 +782,7 @@ function buildResumeStartInput(input: {
     session: input.sessionFile,
     model: input.resumeConfig.model,
     thinkingOptionId: normalizePiThinkingOption(input.resumeConfig.thinkingOptionId) ?? undefined,
-    mcpConfigPath: input.mcpConfig?.path,
-    extensionPaths: input.paseoExtension ? [input.paseoExtension.path] : undefined,
+    extensionPaths: [input.paseoExtension.path],
   };
 }
 
@@ -851,8 +868,12 @@ function createPiMcpConfigFile(
     // wasted turn in most browser sessions) and the 10-minute idle disconnect
     // flips the gateway tool description mid-session. Connecting at startup
     // costs one local round trip and keeps the tool list stable.
+    // Its tools print what an agent needs as text, so the model does not also get
+    // the structured copy; scripts still read structuredContent from the raw result.
     mcpServers[name] =
-      name === PASEO_MCP_SERVER_NAME ? { ...piConfig, lifecycle: "eager" } : piConfig;
+      name === PASEO_MCP_SERVER_NAME
+        ? { ...piConfig, lifecycle: "eager", appendStructuredContent: false }
+        : piConfig;
   }
 
   const dir = mkdtempSync(join(tmpdir(), "paseo-pi-mcp-"));
@@ -2266,11 +2287,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private async runPiTreeExtensionCommand(targetId: string): Promise<unknown> {
-    const requestId = randomUUID();
-    const resultPromise = this.waitForExtensionResult(requestId);
-    const payload = Buffer.from(JSON.stringify({ targetId, requestId })).toString("base64url");
-    await this.runtimeSession.prompt(`/${PASEO_PI_TREE_EXTENSION_COMMAND} ${payload}`);
-    return await resultPromise;
+    return await this.runExtensionCommand(PASEO_PI_TREE_EXTENSION_COMMAND, { targetId });
   }
 
   async close(): Promise<void> {
@@ -2462,43 +2479,23 @@ export class PiRpcAgentSession implements AgentSession {
   private async runSideQuestionCommand(
     input: { action: "ask"; question: string } | { action: "clear" },
   ): Promise<unknown> {
-    const requestId = randomUUID();
-    const resultPromise = this.waitForExtensionResult(requestId, PI_SIDE_QUESTION_TIMEOUT_MS);
-    const payload = Buffer.from(JSON.stringify({ requestId, ...input })).toString("base64url");
-    try {
-      // Pi runs extension commands immediately, even while a turn is streaming.
-      await this.runtimeSession.prompt(`/${PASEO_PI_SIDE_QUESTION_EXTENSION_COMMAND} ${payload}`);
-      return await resultPromise;
-    } catch (error) {
-      const sideQuestionError = error instanceof Error ? error : new Error(String(error));
-      this.rejectExtensionResult(requestId, sideQuestionError);
-      await resultPromise.catch(() => undefined);
-      throw sideQuestionError;
-    }
+    // Pi runs extension commands immediately, even while a turn is streaming.
+    return await this.runExtensionCommand(
+      PASEO_PI_SIDE_QUESTION_EXTENSION_COMMAND,
+      input,
+      PI_SIDE_QUESTION_TIMEOUT_MS,
+    );
   }
 
   private async requestFeatures(update?: {
     featureId: string;
     value: unknown;
   }): Promise<AgentFeature[]> {
-    const requestId = randomUUID();
-    const resultPromise = this.waitForExtensionResult(requestId);
-    const payload = Buffer.from(
-      JSON.stringify({
-        requestId,
-        action: update ? "set" : "get",
-        ...update,
-      }),
-    ).toString("base64url");
-    try {
-      await this.runtimeSession.prompt(`/${PASEO_PI_FEATURE_EXTENSION_COMMAND} ${payload}`);
-      return PiAgentFeaturesResultSchema.parse(await resultPromise).features;
-    } catch (error) {
-      const featureError = error instanceof Error ? error : new Error(String(error));
-      this.rejectExtensionResult(requestId, featureError);
-      await resultPromise.catch(() => undefined);
-      throw featureError;
-    }
+    const result = await this.runExtensionCommand(PASEO_PI_FEATURE_EXTENSION_COMMAND, {
+      action: update ? "set" : "get",
+      ...update,
+    });
+    return PiAgentFeaturesResultSchema.parse(result).features;
   }
 
   private emit(event: AgentStreamEvent): void {
@@ -2873,11 +2870,29 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private async requestEntryCapture(reason: string): Promise<void> {
+    await this.runExtensionCommand(PASEO_PI_CAPTURE_EXTENSION_COMMAND, { reason });
+  }
+
+  private async runExtensionCommand(
+    command: string,
+    input: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<unknown> {
     const requestId = randomUUID();
-    const resultPromise = this.waitForExtensionResult(requestId);
-    const payload = Buffer.from(JSON.stringify({ requestId, reason })).toString("base64url");
-    await this.runtimeSession.prompt(`/${PASEO_PI_CAPTURE_EXTENSION_COMMAND} ${payload}`);
-    await resultPromise;
+    const resultPromise = this.waitForExtensionResult(requestId, timeoutMs);
+    // Nothing awaits the result until Pi accepts the command. A dying Pi, a session
+    // close, or the timeout can reject it before that, and an unhandled rejection
+    // ends the whole daemon worker.
+    resultPromise.catch(() => undefined);
+    const payload = Buffer.from(JSON.stringify({ requestId, ...input })).toString("base64url");
+    try {
+      await this.runtimeSession.prompt(`/${command} ${payload}`);
+      return await resultPromise;
+    } catch (error) {
+      const commandError = error instanceof Error ? error : new Error(String(error));
+      this.rejectExtensionResult(requestId, commandError);
+      throw commandError;
+    }
   }
 
   private waitForExtensionResult(
@@ -3714,6 +3729,8 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly selectionPolicy?: AgentProviderSelectionPolicy;
   private readonly runtime: PiRuntime;
   private readonly catalogScopeProjectionFactory: () => PiCatalogScopeProjection | null;
+  private mcpAdapterDetection: Promise<boolean> | null = null;
+  private knownAvailableUntil = 0;
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -3751,11 +3768,10 @@ export class PiRpcAgentClient implements AgentClient {
       ...this.runtimeSettings?.env,
       ...launchContext?.env,
     };
-    const mcpConfig = await this.prepareMcpConfig(config.cwd, config.mcpServers, mcpEnv);
     const paseoExtension = createPiPaseoExtensionFile(
       composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt),
     );
-    const startInput: PiStartSessionInput = {
+    const requestedStart: PiStartSessionInput = {
       cwd: config.cwd,
       model: config.model,
       thinkingOptionId:
@@ -3763,24 +3779,22 @@ export class PiRpcAgentClient implements AgentClient {
         resolvePiDefaultThinkingLevel(config.model, this.selectionPolicy),
       noSession: config.internal === true,
       env: launchContext?.env,
-      mcpConfigPath: mcpConfig?.path,
-      extensionPaths: paseoExtension ? [paseoExtension.path] : undefined,
+      extensionPaths: [paseoExtension.path],
     };
-    let runtimeSession: PiRuntimeSession;
-    try {
-      runtimeSession = await this.runtime.startSession(startInput);
-    } catch (error) {
-      mcpConfig?.cleanup();
-      paseoExtension?.cleanup();
-      throw error;
-    }
+    const started = await this.startWithMcp(requestedStart, config.mcpServers, mcpEnv).catch(
+      (error) => {
+        paseoExtension.cleanup();
+        throw error;
+      },
+    );
+    const { runtimeSession, startInput, mcpConfig } = started;
     try {
       const session = new PiRpcAgentSession({
         runtimeSession,
         config,
-        initialState: await runtimeSession.getState(),
+        initialState: started.initialState,
         capabilities: capabilitiesForSession(mcpConfig !== null),
-        cleanup: combineCleanup([mcpConfig?.cleanup, paseoExtension?.cleanup]),
+        cleanup: combineCleanup([mcpConfig?.cleanup, paseoExtension.cleanup]),
         extensionTimeoutMs: this.providerParams.extensionTimeoutMs,
         selectionPolicy: this.selectionPolicy,
         logger: this.logger,
@@ -3794,7 +3808,7 @@ export class PiRpcAgentClient implements AgentClient {
     } catch (error) {
       await runtimeSession.close().catch(() => undefined);
       mcpConfig?.cleanup();
-      paseoExtension?.cleanup();
+      paseoExtension.cleanup();
       throw error;
     }
   }
@@ -3816,39 +3830,34 @@ export class PiRpcAgentClient implements AgentClient {
       ...this.runtimeSettings?.env,
       ...launchContext?.env,
     };
-    const mcpConfig = await this.prepareMcpConfig(
-      resumeConfig.cwd,
-      resumeConfig.config.mcpServers,
-      mcpEnv,
-    );
     const paseoExtension = createPiPaseoExtensionFile(
       composeSystemPromptParts(
         resumeConfig.config.systemPrompt,
         resumeConfig.config.daemonAppendSystemPrompt,
       ),
     );
-    const startInput = buildResumeStartInput({
+    const requestedStart = buildResumeStartInput({
       resumeConfig,
       sessionFile,
       launchContext,
-      mcpConfig,
       paseoExtension,
     });
-    let runtimeSession: PiRuntimeSession;
-    try {
-      runtimeSession = await this.runtime.startSession(startInput);
-    } catch (error) {
-      mcpConfig?.cleanup();
-      paseoExtension?.cleanup();
+    const started = await this.startWithMcp(
+      requestedStart,
+      resumeConfig.config.mcpServers,
+      mcpEnv,
+    ).catch((error) => {
+      paseoExtension.cleanup();
       throw error;
-    }
+    });
+    const { runtimeSession, startInput, mcpConfig } = started;
     try {
       const session = new PiRpcAgentSession({
         runtimeSession,
         config: resumeConfig.config,
-        initialState: await runtimeSession.getState(),
+        initialState: started.initialState,
         capabilities: capabilitiesForSession(mcpConfig !== null),
-        cleanup: combineCleanup([mcpConfig?.cleanup, paseoExtension?.cleanup]),
+        cleanup: combineCleanup([mcpConfig?.cleanup, paseoExtension.cleanup]),
         extensionTimeoutMs: this.providerParams.extensionTimeoutMs,
         selectionPolicy: this.selectionPolicy,
         logger: this.logger,
@@ -3860,7 +3869,7 @@ export class PiRpcAgentClient implements AgentClient {
     } catch (error) {
       await runtimeSession.close().catch(() => undefined);
       mcpConfig?.cleanup();
-      paseoExtension?.cleanup();
+      paseoExtension.cleanup();
       throw error;
     }
   }
@@ -3977,9 +3986,15 @@ export class PiRpcAgentClient implements AgentClient {
   }
 
   async isAvailable(): Promise<boolean> {
+    if (Date.now() < this.knownAvailableUntil) {
+      return true;
+    }
     try {
       const launch = await this.resolvePiLaunch();
       const availability = await checkProviderLaunchAvailable(launch);
+      if (availability.available) {
+        this.knownAvailableUntil = Date.now() + PI_AVAILABILITY_MEMORY_MS;
+      }
       return availability.available;
     } catch {
       return false;
@@ -4012,18 +4027,82 @@ export class PiRpcAgentClient implements AgentClient {
     }
   }
 
-  private async prepareMcpConfig(
-    cwd: string,
+  /**
+   * Starts Pi and waits for its first answer. Pi without pi-mcp-adapter refuses
+   * `--mcp-config` and exits, so a remembered adapter that has since been removed
+   * shows up as an exit before that answer. Only then is the adapter looked up again,
+   * and Pi started without the config if it is gone. Every other failure (a timeout,
+   * a refused request, an exit with the adapter still there) is reported as it is.
+   */
+  private async startWithMcp(
+    requested: PiStartSessionInput,
     servers: Record<string, McpServerConfig> | undefined,
-    env: Record<string, string> | undefined,
-  ): Promise<PiMcpConfigFile | null> {
+    mcpEnv: Record<string, string>,
+  ): Promise<PiStartedRuntime> {
     if (!servers || Object.keys(servers).length === 0) {
-      return null;
+      return await this.startRuntime(requested, null);
     }
-    if (!(await this.detectMcpAdapter(cwd, env))) {
-      return null;
+    const adapter = await this.findMcpAdapter(requested.cwd, mcpEnv);
+    if (adapter === "absent") {
+      return await this.startRuntime(requested, null);
     }
-    return createPiMcpConfigFile(servers, { piGlobalConfigEnv: env });
+
+    const mcpConfig = createPiMcpConfigFile(servers, { piGlobalConfigEnv: mcpEnv });
+    try {
+      return await this.startRuntime({ ...requested, mcpConfigPath: mcpConfig.path }, mcpConfig);
+    } catch (error) {
+      mcpConfig.cleanup();
+      if (adapter !== "remembered" || !(error instanceof PiExitedBeforeReadyError)) {
+        throw error;
+      }
+      this.logger.info(
+        { err: error, cwd: requested.cwd },
+        "Pi exited at start with the remembered MCP adapter; looking for it again",
+      );
+      this.mcpAdapterDetection = null;
+      if ((await this.findMcpAdapter(requested.cwd, mcpEnv)) !== "absent") {
+        throw error;
+      }
+      return await this.startRuntime(requested, null);
+    }
+  }
+
+  private async startRuntime(
+    startInput: PiStartSessionInput,
+    mcpConfig: PiMcpConfigFile | null,
+  ): Promise<PiStartedRuntime> {
+    const runtimeSession = await this.runtime.startSession(startInput);
+    let exited = false;
+    const unsubscribe = runtimeSession.onEvent((event) => {
+      exited ||= event.type === "process_exit";
+    });
+    try {
+      const initialState = await runtimeSession.getState();
+      return { runtimeSession, initialState, startInput, mcpConfig };
+    } catch (error) {
+      const startError = exited ? new PiExitedBeforeReadyError(error) : error;
+      await runtimeSession.close().catch(() => undefined);
+      throw startError;
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  /**
+   * Detection costs a whole throwaway Pi, so a found adapter is remembered. The launch
+   * command is fixed per client (a config reload builds new clients), which makes this
+   * per launch command. A miss is never remembered, and a caller that waited on
+   * another's miss looks for itself: that one may have failed for its own folder.
+   */
+  private async findMcpAdapter(
+    cwd: string,
+    env: Record<string, string>,
+  ): Promise<"remembered" | "detected" | "absent"> {
+    if (this.mcpAdapterDetection && (await this.mcpAdapterDetection)) {
+      return "remembered";
+    }
+    this.mcpAdapterDetection = this.detectMcpAdapter(cwd, env);
+    return (await this.mcpAdapterDetection) ? "detected" : "absent";
   }
 
   private async detectMcpAdapter(cwd: string, env?: Record<string, string>): Promise<boolean> {

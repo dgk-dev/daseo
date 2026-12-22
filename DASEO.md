@@ -875,9 +875,11 @@ Attempting to launch an unregistered ActivityResultLauncher`, which is expo/expo
     but one prints what an agent needs; `browser_logs` printed only counts, with the entries in the
     structured copy alone (1.6M characters). Its text now lists each console entry (ISO time, level,
     `previousPage`, message, source:line) and each resource request (status, method, URL, type,
-    duration, size, start). With that, pi-local's launcher sets `appendStructuredContent: false` on
-    the Paseo server (adapter 5.4.0), so Pi sees the text only; scripts still read
-    `structuredContent`. The MCP spec asks servers to serialize structured results into the text,
+    duration, size, start). With that, `appendStructuredContent: false` on the Paseo server
+    (adapter 5.4.0) lets Pi see the text only; scripts still read `structuredContent`. pi-local's
+    launcher sets it, but only in the config it writes when Daseo passes none, and Daseo passes its
+    own for every agent with the Paseo server, so daemon agents kept paying for the copy until
+    delta 177 set it in the daemon's config. The MCP spec asks servers to serialize structured results into the text,
     and the official Python SDK names the text the model's copy. Key file:
     `packages/server/src/server/browser-tools/tools.ts` (`summarizeBrowserDiagnosticsSuccess`).
 49. **Interface details from Ovis (herdr web UI)** — from the 2026-10-22 read of devswha/herdr-web-ui
@@ -4700,7 +4702,7 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Listing.** MCP `list_schedules` takes `status` (`open` default = active and paused,
        `completed`, `all`) and `includePrompt` (default false: prompts cut to 160 characters),
        orders by next run (no next run last), and returns one text line per schedule
-       (`id | status | cron | next | model | name`) next to the structured list
+       (its fields: delta 177) next to the structured list
        (`selectSchedulesForListing`, `formatScheduleListing` in `agent/mcp-shared.ts`).
      - **One-time move** on 2026-12-13, before the release, by hand with the same rule: 321 files
        (1.9 MB) moved, 304 left (82 active, 14 paused, 208 completed within 14 days). Until the
@@ -5022,6 +5024,38 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/server/src/server/browser-tools/{call-queue,tools}.ts`,
        `packages/desktop/src/features/browser-automation/{input-effect,service,load-tracker,closed-tab,snapshot-engine,aria-snapshot-script}.ts`,
        `packages/app/src/desktop/browser/provenance/sweeper.ts`.
+176. **One Pi start per chat, and a dying Pi no longer ends the daemon** (delta 177) — the
+     2026-12-22 speed audit of Daseo against Pi in a terminal: same answers, but a new chat took
+     2 s because Pi started three times.
+     - **Starts.** Every create and resume ran `pi --version` (availability) and a throwaway Pi that
+       lists its commands (is pi-mcp-adapter loaded?) before the real start. A found adapter is now
+       remembered for as long as the Pi client lives, which is one launch command: a config reload
+       builds a new client for a changed provider. A positive availability holds for 60 s. A miss
+       is never remembered. Measured on an isolated daemon, medians of 5 warm rounds: create 2.08 s
+       → 0.98 s, reload 1.85 s → 1.00 s, one start each. The first chat after a daemon start still
+       pays one detection, and the first after 60 idle seconds one `--version`.
+     - **Adapter removed while the daemon runs.** Pi without the adapter refuses `--mcp-config` and
+       exits before it answers anything, so only such an exit makes the daemon look again, and it
+       starts Pi a second time only when the adapter is really gone. A timeout or a refused request
+       is reported at once, an unrelated exit after one detection; neither starts the session again.
+     - **Tool results.** The Paseo server's entry in the daemon's Pi config carries
+       `appendStructuredContent: false` (delta 48). Only the copy had: click coordinates, formats,
+       HTTP status text, `error.code`, raw timestamps and durations, workspace ids, and most
+       of `list_schedules`. Its line now also names the effort, the folder, and, when set, the runs
+       done of `maxRuns`, the last run, and the expiry; `includePrompt` prints each whole prompt
+       indented under its line, and without it the text has no prompts. The structured list is
+       unchanged. Every other non-browser tool returns the whole result as JSON text, or text only
+       (`phone_logs`).
+     - **Daemon crash.** An extension command (history capture, rewind, features, side question)
+       waited for its result beside the prompt that asks for it. When Pi died in between, the result
+       was rejected with nobody awaiting it, and the unhandled rejection ended the daemon worker
+       with every other chat. All four go through `runExtensionCommand`, which handles the
+       rejection from the start and clears the pending result when the prompt fails.
+     - **Unchanged:** the first model request of a chat is byte-identical before and after.
+     - **Key files:** `packages/server/src/server/agent/providers/pi/agent.ts` (`startWithMcp`,
+       `findMcpAdapter`, `runExtensionCommand`), `agent.test.ts` ("Pi starts per chat", "a Pi that
+       stops answering extension commands"), `../provider-availability.posix.test.ts`,
+       `packages/server/src/server/agent/mcp-shared.ts` (`formatScheduleListing`).
 
 ## Build & ship (Mac mini)
 

@@ -307,25 +307,46 @@ function shortenSchedulePrompt<T extends z.infer<typeof StoredScheduleSchema>>(s
   return copy;
 }
 
+// The model sees only this text (Daseo delta 177), so it says what is needed to recognize a
+// schedule and whether it can still run; inspect_schedule has the rest.
 export function formatScheduleListing(
-  schedules: Array<ReturnType<typeof toScheduleSummary>>,
+  schedules: Array<z.infer<typeof StoredScheduleSchema>>,
+  options: Pick<ScheduleListingOptions, "includePrompt">,
 ): string {
   if (schedules.length === 0) return "No schedules.";
-  const lines = schedules.map((schedule) => {
-    const cadence =
-      schedule.cadence.type === "cron"
-        ? `${schedule.cadence.expression}${schedule.cadence.timezone ? ` ${schedule.cadence.timezone}` : ""}`
-        : `every ${schedule.cadence.everyMs}ms`;
-    const model =
-      schedule.target.type === "new-agent" ? (schedule.target.config.model ?? "-") : "-";
-    return [
-      schedule.id,
-      schedule.status,
-      cadence,
-      `next ${schedule.nextRunAt ?? "-"}`,
-      model,
-      schedule.name ?? "",
-    ].join(" | ");
+  const rows = schedules.map((schedule) => {
+    const line = formatScheduleLine(schedule);
+    return options.includePrompt ? `${line}\n${indentPrompt(schedule.prompt)}` : line;
   });
-  return [`${schedules.length} schedule(s)`, ...lines].join("\n");
+  return [`${schedules.length} schedule(s)`, ...rows].join("\n");
+}
+
+function formatScheduleLine(schedule: z.infer<typeof StoredScheduleSchema>): string {
+  const cadence =
+    schedule.cadence.type === "cron"
+      ? `${schedule.cadence.expression}${schedule.cadence.timezone ? ` ${schedule.cadence.timezone}` : ""}`
+      : `every ${schedule.cadence.everyMs}ms`;
+  const config = schedule.target.type === "new-agent" ? schedule.target.config : null;
+  const model = [config?.model ?? "-", config?.thinkingOptionId].filter(Boolean).join(" ");
+  // The same count that completes a schedule at maxRuns: a run still going is not in it.
+  const finishedRuns = schedule.runs.filter((run) => run.status !== "running").length;
+  return [
+    schedule.id,
+    schedule.status,
+    cadence,
+    `next ${schedule.nextRunAt ?? "-"}`,
+    model,
+    config?.cwd ?? "-",
+    schedule.name ?? "",
+    ...(schedule.maxRuns === null ? [] : [`runs ${finishedRuns}/${schedule.maxRuns}`]),
+    ...(schedule.lastRunAt ? [`last ${schedule.lastRunAt}`] : []),
+    ...(schedule.expiresAt ? [`expires ${schedule.expiresAt}`] : []),
+  ].join(" | ");
+}
+
+function indentPrompt(prompt: string): string {
+  return prompt
+    .split(/\r?\n/)
+    .map((line) => (line ? `    ${line}` : ""))
+    .join("\n");
 }
