@@ -2802,6 +2802,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.outOfBandCompactionStarted = false;
     this.outOfBandCompactionCompleted = false;
     try {
+      // A Pi that died between turns is replaced first, as the next prompt would (delta 38).
+      await this.relaunchExitedRuntime();
       await this.runtimeSession.compact(customInstructions);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2856,6 +2858,13 @@ export class PiRpcAgentSession implements AgentSession {
           text: "[Error] Usage: /autocompact [on|off|toggle]",
         },
       });
+      return;
+    }
+    try {
+      await this.relaunchExitedRuntime();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.emitCommandReply(emit, `[Error] Failed to set auto-compaction: ${message}`);
       return;
     }
     if (enabled === "toggle") {

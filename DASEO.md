@@ -709,8 +709,10 @@ exception: it uses `sh.paseo.dgk` for parallel install.
     33, daemon shutdown) reports nothing. Upstream also never replaced a dead Pi process, idle or
     mid-turn, so every later prompt failed with "Pi RPC process is closed" until a reload; the
     session now starts a new Pi process on the same session file before the next turn, with the
-    current model, thinking level, and feature values. Internal `--no-session` agents have nothing
-    to resume and keep the old behavior. Key file:
+    current model, thinking level, and feature values. `/compact` and `/autocompact` replace a dead
+    process first too (0.5.197): on 2026-12-23 another session's `pkill` ended 12 Pi processes and
+    the owner's `/compact` answered "Pi RPC process is closed" twice. Internal `--no-session` agents
+    have nothing to resume and keep the old behavior. Key file:
     `packages/server/src/server/agent/providers/pi/agent.ts`. Takes effect with the next release
     and daemon restart.
 

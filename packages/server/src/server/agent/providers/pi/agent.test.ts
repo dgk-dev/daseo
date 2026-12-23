@@ -4283,6 +4283,42 @@ describe("Pi runtime exit between turns (local fork)", () => {
     expect(turnFailures(events)).toHaveLength(1);
   });
 
+  test("/compact relaunches a dead Pi and compacts the same session file", async () => {
+    const { pi, session, events, fakeSession } = await createIdleSession([]);
+    fakeSession.emit({ type: "process_exit", error: "Pi RPC process exited with code 143" });
+    await events.nextTurnFailure();
+    fakeSession.compactError = new Error("Pi RPC process is closed");
+    const emitted: AgentStreamEvent[] = [];
+
+    await (session as AgentSession)
+      .tryHandleOutOfBand?.("/compact focus on tests")
+      ?.run({ emit: (event) => emitted.push(event) });
+
+    expect(pi.recordedLaunches).toHaveLength(2);
+    expect(pi.recordedLaunches[1]?.session).toBe(fakeSession.state.sessionFile);
+    expect(fakeSession.compactRequests).toEqual([]);
+    expect(pi.latestSession().compactRequests).toEqual([{ customInstructions: "focus on tests" }]);
+    expect(emitted.map((event) => (event.type === "timeline" ? event.item : event))).toEqual([
+      { type: "compaction", status: "loading", trigger: "manual" },
+      { type: "compaction", status: "completed", trigger: "manual" },
+    ]);
+  });
+
+  test("/autocompact relaunches a dead Pi before setting the mode", async () => {
+    const { pi, session, events, fakeSession } = await createIdleSession([]);
+    fakeSession.emit({ type: "process_exit", error: "Pi RPC process exited with code 143" });
+    await events.nextTurnFailure();
+    const emitted: AgentStreamEvent[] = [];
+
+    await (session as AgentSession)
+      .tryHandleOutOfBand?.("/autocompact off")
+      ?.run({ emit: (event) => emitted.push(event) });
+
+    expect(pi.recordedLaunches).toHaveLength(2);
+    expect(fakeSession.setAutoCompactionRequests).toEqual([]);
+    expect(pi.latestSession().setAutoCompactionRequests).toEqual([false]);
+  });
+
   test("the agent leaves the error state and prompts again after an idle death", async () => {
     const workdir = mkdtempSync(path.join(tmpdir(), "pi-idle-death-"));
     onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
