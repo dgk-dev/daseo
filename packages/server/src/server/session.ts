@@ -1838,6 +1838,11 @@ export class Session {
           return;
         }
 
+        if (event.type === "agent_progress") {
+          void this.agentUpdates.forwardAgentProgress(event.agent);
+          return;
+        }
+
         if (event.type === "provider_subagent") {
           this.emitProviderSubagentWorkspaceUpdate(event.event);
           if (!this.supports(CLIENT_CAPS.providerSubagents)) {
@@ -1987,7 +1992,11 @@ export class Session {
     record: StoredAgentRecord,
     registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(record, registeredProviderIds);
+    return buildStoredAgentPayload(
+      record,
+      registeredProviderIds,
+      this.agentManager.getRetainedAgentProgress(record.id),
+    );
   }
 
   private isProviderVisibleToClient(provider: string): boolean {

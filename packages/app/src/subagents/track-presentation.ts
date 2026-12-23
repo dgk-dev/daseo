@@ -143,26 +143,38 @@ export type TrackHeaderTone = "spinner" | "prompt" | "strong" | "muted" | "warni
 export interface TrackHeaderSegment {
   text: string;
   tone: TrackHeaderTone;
+  /** A still mark in the spinner's place, left out of the accessible name like the spinner. */
+  isMark?: true;
 }
+
+const NONE_STILL = { quiet: 0, unchecked: 0, lost: 0 };
 
 /**
  * The header as coloured pieces. While anything runs: `[⠹] Running 1/3  2min 13s`, the spinner
  * between the brackets. Otherwise a muted `[+] 3 subagents · done`, with rows that wait on the
- * user or failed counted after it.
+ * user or failed counted after it. Quiet rows are counted in the warning tone;
+ * when no running row moves, a still mark takes the spinner's place (delta 180).
  */
 export function buildTrackHeader(
   summary: SubagentTrackSummary,
   elapsedLabel: string | null,
+  still: { quiet: number; unchecked: number; lost: number } = NONE_STILL,
 ): TrackHeaderSegment[] {
+  const lost: TrackHeaderSegment[] =
+    still.lost > 0 ? [{ text: ` · ${still.lost} lost`, tone: "destructive" }] : [];
   if (summary.running > 0) {
+    const isQuiet = still.quiet > 0;
     const segments: TrackHeaderSegment[] = [
-      { text: `[${BRAILLE_SPINNER_STATIC}]`, tone: "spinner" },
+      buildRunningMark(summary.running - still.quiet - still.unchecked, isQuiet),
       { text: ` Running ${summary.running}/${summary.total}`, tone: "strong" },
     ];
     if (elapsedLabel) {
       segments.push({ text: `  ${elapsedLabel}`, tone: "muted" });
     }
-    return segments;
+    if (isQuiet) {
+      segments.push({ text: ` · ${still.quiet} quiet`, tone: "warning" });
+    }
+    return [...segments, ...lost];
   }
   const noun = summary.total === 1 ? "subagent" : "subagents";
   const segments: TrackHeaderSegment[] = [{ text: `[+] ${summary.total} ${noun}`, tone: "muted" }];
@@ -174,13 +186,19 @@ export function buildTrackHeader(
   if (summary.failed > 0) {
     segments.push({ text: ` · ${summary.failed} failed`, tone: "destructive" });
   }
-  return segments;
+  return [...segments, ...lost];
+}
+
+function buildRunningMark(movingCount: number, isQuiet: boolean): TrackHeaderSegment {
+  if (movingCount > 0) return { text: `[${BRAILLE_SPINNER_STATIC}]`, tone: "spinner" };
+  if (isQuiet) return { text: "[!]", tone: "warning", isMark: true };
+  return { text: "[-]", tone: "muted", isMark: true };
 }
 
 /** The header as plain text for its accessible name; the moving spinner is left out. */
 export function formatTrackHeaderText(segments: readonly TrackHeaderSegment[]): string {
   return segments
-    .filter((segment) => segment.tone !== "spinner")
+    .filter((segment) => segment.tone !== "spinner" && !segment.isMark)
     .map((segment) => segment.text)
     .join("")
     .trimStart();

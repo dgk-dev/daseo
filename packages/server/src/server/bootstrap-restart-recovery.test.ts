@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import type { AgentClient, AgentPromptInput, AgentSession } from "./agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { DaemonClient } from "./test-utils/daemon-client.js";
 
 const isRecoveryNotice = (prompt: string) => prompt.includes("Recovery notice");
 
@@ -67,6 +68,18 @@ describe("restart recovery (DASEO.md delta 44)", () => {
         }),
       });
       try {
+        // Before the agent is told: a client that connects now sees what the restart killed.
+        const client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
+        await client.connect();
+        const lostWaits = async () =>
+          (await client.fetchAgent({ agentId: created.id }))?.agent.backgroundWaits;
+        expect(prompts.find(isRecoveryNotice)).toBeUndefined();
+        expect(await lostWaits()).toEqual({
+          pending: 0,
+          labels: [],
+          lost: [{ label: "web build", at: expect.any(Number), cause: "daemon_restart" }],
+        });
+
         await expect
           .poll(() => prompts.find(isRecoveryNotice), {
             timeout: 15_000,
@@ -74,6 +87,8 @@ describe("restart recovery (DASEO.md delta 44)", () => {
           })
           .toContain("1 background wait(s) you registered with wait_for were stopped");
         expect(prompts.find(isRecoveryNotice)).toContain("Daseo restarted at");
+        await expect.poll(lostWaits).toBeUndefined();
+        await client.close();
       } finally {
         await second.close();
       }

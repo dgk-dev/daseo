@@ -17,6 +17,7 @@ import type {
   AgentUsage,
   ImportableProviderSession,
 } from "./agent-sdk-types.js";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { JsonValue } from "../json-utils.js";
 import { isStoredAgentProviderAvailable, toAgentPersistenceHandle } from "../persistence-hooks.js";
@@ -97,6 +98,40 @@ export function toStoredAgentRecord(
   } satisfies StoredAgentRecord;
 }
 
+type AgentProgressSource = Pick<
+  ManagedAgent,
+  | "pendingBackgroundWaits"
+  | "backgroundWaitLabels"
+  | "backgroundWaitProgress"
+  | "lostBackgroundWaits"
+  | "workPulse"
+> & { labels?: Record<string, unknown> | null };
+
+/**
+ * Pending and lost background waits, and a subagent's work pulse. Lost waits show with
+ * `pending: 0`, which every "is it still busy" reader takes as not waiting.
+ */
+function projectAgentProgress(
+  agent: AgentProgressSource,
+): Pick<AgentSnapshotPayload, "backgroundWaits" | "workPulse"> {
+  const pending = agent.pendingBackgroundWaits ?? 0;
+  const progress = pending > 0 ? agent.backgroundWaitProgress : undefined;
+  const lost = agent.lostBackgroundWaits ?? [];
+  return {
+    ...(pending > 0 || lost.length > 0
+      ? {
+          backgroundWaits: {
+            pending,
+            labels: pending > 0 ? [...(agent.backgroundWaitLabels ?? [])] : [],
+            ...(progress ? { items: progress.items, observedAt: progress.observedAt } : {}),
+            ...(lost.length > 0 ? { lost } : {}),
+          },
+        }
+      : {}),
+    ...(agent.workPulse && isDelegatedAgent(agent) ? { workPulse: agent.workPulse } : {}),
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -146,13 +181,7 @@ export function toAgentPayload(
     payload.lastError = agent.lastError;
   }
 
-  const pendingBackgroundWaits = agent.pendingBackgroundWaits ?? 0;
-  if (pendingBackgroundWaits > 0) {
-    payload.backgroundWaits = {
-      pending: pendingBackgroundWaits,
-      labels: [...(agent.backgroundWaitLabels ?? [])],
-    };
-  }
+  Object.assign(payload, projectAgentProgress(agent));
 
   // Handle attention state
   payload.requiresAttention = agent.attention.requiresAttention;
@@ -202,6 +231,8 @@ function buildStoredPersistenceHandle(
 export function buildStoredAgentPayload(
   record: StoredAgentRecord,
   validProviders: Iterable<AgentProvider>,
+  /** Delta 180: progress facts the manager still holds for this unloaded agent. */
+  retained?: Pick<ManagedAgent, "lostBackgroundWaits" | "workPulse">,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -253,6 +284,9 @@ export function buildStoredAgentPayload(
     archivedAt: record.archivedAt ?? null,
     labels: normalizeLabels(record.labels),
     ...(providerAvailable ? {} : { providerUnavailable: true }),
+    ...(retained && !record.archivedAt
+      ? projectAgentProgress({ ...retained, labels: record.labels })
+      : {}),
   };
 }
 
@@ -277,6 +311,7 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     labels: agent.labels,
     ...(agent.providerUnavailable ? { providerUnavailable: true } : {}),
     ...(agent.backgroundWaits ? { backgroundWaits: agent.backgroundWaits } : {}),
+    ...(agent.workPulse ? { workPulse: agent.workPulse } : {}),
   };
 }
 

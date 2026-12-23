@@ -19,7 +19,12 @@ import { archiveWorkspaceContents } from "../workspace-archive-service.js";
 import { AssistantImageSnapshotStore } from "../assistant-image-snapshots/assistant-image-snapshot-store.js";
 import { AssistantImageSnapshotter } from "../assistant-image-snapshots/assistant-image-snapshotter.js";
 import { FileBackedAgentTimelineStore } from "./file-backed-agent-timeline-store.js";
-import { toAgentPayload } from "./agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  toAgentListItemPayload,
+  toAgentPayload,
+} from "./agent-projections.js";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { formatSystemNotificationPrompt, startAgentRun } from "./agent-prompt.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
@@ -4163,6 +4168,285 @@ test("a deferred finish is released on the next idle state once the waits are go
   manager.notifyAgentState(agentId);
   await manager.flush();
   expect(attentionReasons).toEqual(["finished"]);
+});
+
+describe("background progress (delta 180)", () => {
+  const WAIT = { id: "w_1", label: "build", startedAt: 1_000, changedAt: 2_000, activeAt: 3_000 };
+
+  /** Reports on its waits the way the Pi session does. */
+  class ProgressTestSession extends BackgroundWaitTestSession {
+    private readonly listeners = new Set<() => void>();
+    /** Emitted instead of an ordinary completion by the next turn. */
+    nextTurnEvents: ((turnId: string) => AgentStreamEvent[]) | null = null;
+    private turns = 0;
+
+    subscribeBackgroundWaitProgress(callback: () => void): () => void {
+      this.listeners.add(callback);
+      return () => this.listeners.delete(callback);
+    }
+
+    report(observedAt: number, items = [WAIT]): void {
+      this.backgroundWaits = { ...this.backgroundWaits, progress: { observedAt, items } };
+      for (const listener of this.listeners) listener();
+    }
+
+    override async startTurn(): Promise<{ turnId: string }> {
+      const events = this.nextTurnEvents;
+      if (!events) return super.startTurn();
+      this.nextTurnEvents = null;
+      this.turns += 1;
+      const turnId = `scripted-${this.turns}`;
+      setTimeout(() => {
+        for (const event of events(turnId)) this.pushEvent(event);
+      }, 0);
+      return { turnId };
+    }
+  }
+
+  async function createScenario(options: { labels?: Record<string, string> } = {}) {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-progress-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const sessions: ProgressTestSession[] = [];
+    class ProgressTestClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new ProgressTestSession(config);
+        sessions.push(session);
+        return session;
+      }
+      override async resumeSession(): Promise<AgentSession> {
+        return this.createSession({ provider: "codex", cwd: workdir });
+      }
+    }
+    const manager = new AgentManager({
+      clients: { codex: new ProgressTestClient() },
+      registry: storage,
+      logger,
+      plansRoot: workdir,
+    });
+    const { id: agentId } = await manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Progress" },
+      undefined,
+      { workspaceId: undefined, ...(options.labels ? { labels: options.labels } : {}) },
+    );
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+    return {
+      manager,
+      storage,
+      workdir,
+      agentId,
+      events,
+      session: () => sessions.at(-1)!,
+      payload: () => toAgentPayload(manager.getAgent(agentId)!),
+    };
+  }
+
+  async function idleWithWait(scenario: Awaited<ReturnType<typeof createScenario>>) {
+    const { manager, agentId, session, events } = scenario;
+    session().backgroundWaits = { pending: 1, raisedAt: Date.now(), labels: ["build"] };
+    await manager.runAgent(agentId, "build and wait");
+    await manager.flush();
+    events.length = 0;
+  }
+
+  test("a wait report reaches clients and moves no clock, no state, and no stored record", async () => {
+    const scenario = await createScenario();
+    const { manager, storage, agentId, events, session, payload } = scenario;
+    await idleWithWait(scenario);
+    expect(payload().backgroundWaits).toEqual({ pending: 1, labels: ["build"] });
+    const updatedAt = manager.getAgent(agentId)!.updatedAt.getTime();
+    const lastActivityAt = manager.getAgentLastActivityAt(agentId);
+    const stored = JSON.stringify(await storage.get(agentId));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    session().report(5_000);
+    await manager.flush();
+
+    expect(events.map((event) => event.type)).toEqual(["agent_progress"]);
+    expect(payload().backgroundWaits).toEqual({
+      pending: 1,
+      labels: ["build"],
+      items: [WAIT],
+      observedAt: 5_000,
+    });
+    expect(toAgentListItemPayload(payload()).backgroundWaits).toEqual(payload().backgroundWaits);
+    expect(manager.getAgent(agentId)!.updatedAt.getTime()).toBe(updatedAt);
+    expect(manager.getAgentLastActivityAt(agentId)).toBe(lastActivityAt);
+    expect(JSON.stringify(await storage.get(agentId))).toBe(stored);
+  });
+
+  test("an expired hold omits the waits, whatever the wait still reports", async () => {
+    const { manager, agentId, events, session, payload } = await createScenario();
+    session().backgroundWaits = {
+      pending: 1,
+      raisedAt: Date.now() - BACKGROUND_WAIT_HOLD_MAX_MS - 1_000,
+      labels: ["stale"],
+    };
+    await manager.runAgent(agentId, "wait");
+    await manager.flush();
+    events.length = 0;
+    session().report(5_000);
+    expect(events).toEqual([]);
+    expect(payload().backgroundWaits).toBeUndefined();
+  });
+
+  test("a reload shows the waits as lost until the next turn starts", async () => {
+    const scenario = await createScenario();
+    const { manager, agentId, payload } = scenario;
+    await idleWithWait(scenario);
+
+    await manager.reloadAgentSession(agentId);
+    expect(payload().backgroundWaits).toEqual({
+      pending: 0,
+      labels: [],
+      lost: [{ label: "build", at: expect.any(Number), cause: "reload" }],
+    });
+    // Not busy: a lost wait will never wake the agent.
+    expect(
+      deriveAgentStateBucket({
+        status: payload().status,
+        backgroundWaits: payload().backgroundWaits,
+      }),
+    ).toBe("done");
+    expect(manager.getAgent(agentId)?.pendingBackgroundWaits).toBe(0);
+
+    await manager.runAgent(agentId, "continue");
+    await manager.flush();
+    expect(payload().backgroundWaits).toBeUndefined();
+    expect(manager.getRetainedAgentProgress(agentId).lostBackgroundWaits).toBeUndefined();
+  });
+
+  test("a Pi exit between turns shows the waits as lost and asks for a recovery notice", async () => {
+    const { manager, agentId, session, payload } = await createScenario();
+    const notices: unknown[] = [];
+    manager.setRecoveryNoticeHandler((notice) => notices.push(notice));
+    const failed = waitForAgentLifecycle(manager, agentId, "error");
+    session().pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      error: "Pi stopped unexpectedly",
+      lostBackgroundWaits: { pending: 1, labels: ["build"] },
+    });
+    await failed;
+    expect(payload().backgroundWaits?.lost).toEqual([
+      { label: "build", at: expect.any(Number), cause: "pi_exit" },
+    ]);
+    expect(notices).toEqual([
+      expect.objectContaining({ cause: "pi_exit", lostWaits: { pending: 1, labels: ["build"] } }),
+    ]);
+  });
+
+  test("a Pi exit inside a turn shows the waits as lost and sends no notice, as before", async () => {
+    const { manager, agentId, session, payload } = await createScenario();
+    const notices: unknown[] = [];
+    manager.setRecoveryNoticeHandler((notice) => notices.push(notice));
+    session().nextTurnEvents = (turnId) => [
+      {
+        type: "turn_failed",
+        provider: "codex",
+        turnId,
+        error: "Pi exited",
+        lostBackgroundWaits: { pending: 1, labels: ["build"], duringTurn: true },
+      },
+    ];
+    await manager.runAgent(agentId, "go").catch(() => undefined);
+    await manager.flush();
+    expect(payload().status).toBe("error");
+    expect(payload().backgroundWaits?.lost?.map((lost) => lost.label)).toEqual(["build"]);
+    expect(notices).toEqual([]);
+  });
+
+  test("waits that were cancelled or completed are never lost", async () => {
+    const scenario = await createScenario();
+    const { manager, agentId, session, payload } = scenario;
+    await idleWithWait(scenario);
+    session().backgroundWaits = { pending: 0, raisedAt: null, labels: [] };
+    await manager.runAgent(agentId, "cancelled");
+    await manager.flush();
+    expect(payload().backgroundWaits).toBeUndefined();
+    await manager.reloadAgentSession(agentId);
+    expect(payload().backgroundWaits).toBeUndefined();
+  });
+
+  test("only a subagent has a work pulse, from its stream events, with its plan's steps", async () => {
+    const tool = (turnId: string): AgentStreamEvent => ({
+      type: "timeline",
+      provider: "codex",
+      turnId,
+      item: {
+        type: "tool_call",
+        callId: "c1",
+        name: "bash",
+        status: "running",
+        error: null,
+        detail: { type: "shell", command: "npm test", output: "raw output" },
+      },
+    });
+    const script = (turnId: string): AgentStreamEvent[] => [
+      tool(turnId),
+      { type: "turn_completed", provider: "codex", turnId },
+    ];
+
+    const root = await createScenario();
+    root.session().nextTurnEvents = script;
+    await root.manager.runAgent(root.agentId, "go");
+    await root.manager.flush();
+    expect(root.payload()).not.toHaveProperty("workPulse");
+    expect(root.events.some((event) => event.type === "agent_progress")).toBe(false);
+
+    const child = await createScenario({ labels: { [PARENT_AGENT_ID_LABEL]: "lead" } });
+    const plan = join(child.workdir, "plan.md");
+    writeFileSync(plan, "- [x] a\n- [ ] b\n- [ ] c\n");
+    child.session().nextTurnEvents = script;
+    const startedAt = Date.now();
+    await child.manager.runAgent(child.agentId, `Implement the plan at ${plan}.`, {
+      clientMessageId: "first-prompt",
+    });
+    await vi.waitFor(() => {
+      expect(child.payload().workPulse).toEqual({
+        at: expect.any(Number),
+        text: "bash npm test",
+        done: 1,
+        total: 3,
+      });
+    });
+    const pulse = child.payload().workPulse!;
+    expect(pulse.at).toBeGreaterThanOrEqual(startedAt);
+    expect(child.payload().status).toBe("idle");
+    expect(toAgentListItemPayload(child.payload()).workPulse).toEqual(pulse);
+
+    // Its wait reporting on itself is not work.
+    child.session().backgroundWaits = { pending: 1, raisedAt: Date.now(), labels: ["build"] };
+    child.manager.notifyAgentState(child.agentId);
+    child.session().report(9_000);
+    expect(child.payload().backgroundWaits?.observedAt).toBe(9_000);
+    expect(child.payload().workPulse).toEqual(pulse);
+
+    await child.manager.detachAgent(child.agentId);
+    expect(child.payload()).not.toHaveProperty("workPulse");
+  });
+
+  test("an unloaded agent keeps its progress facts until it is archived", async () => {
+    const { manager, storage, agentId } = await createScenario();
+    await manager.closeAgent(agentId);
+    manager.recordLostBackgroundWaits(agentId, {
+      cause: "daemon_restart",
+      at: new Date(1_000),
+      waits: { pending: 1, labels: ["push"] },
+    });
+    const stored = buildStoredAgentPayload(
+      (await storage.get(agentId))!,
+      ["codex"],
+      manager.getRetainedAgentProgress(agentId),
+    );
+    expect(stored.backgroundWaits).toEqual({
+      pending: 0,
+      labels: [],
+      lost: [{ label: "push", at: 1_000, cause: "daemon_restart" }],
+    });
+    await manager.archiveSnapshot(agentId, new Date().toISOString());
+    expect(manager.getRetainedAgentProgress(agentId)).toEqual({});
+  });
 });
 
 test("runAgent persists finished attention and idle status without an external snapshot subscriber", async () => {

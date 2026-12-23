@@ -35,6 +35,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWaitsPayload,
+  AgentWorkPulsePayload,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -105,6 +106,8 @@ export interface Agent {
   projectPlacement?: ProjectPlacementPayload | null;
   /** Daseo: pending pi-local `wait_for` waits; an idle agent with some presents as busy. */
   backgroundWaits?: AgentBackgroundWaitsPayload;
+  /** Daseo: what a managed subagent did last, and the steps of its plan. */
+  workPulse?: AgentWorkPulsePayload;
 }
 
 export interface WorkspaceDescriptor {

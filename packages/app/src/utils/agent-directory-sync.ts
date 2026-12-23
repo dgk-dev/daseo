@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import { type Agent, useSessionStore } from "@/stores/session-store";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -61,11 +62,34 @@ function upsertAgentDirectoryReplica(
   };
 }
 
+/**
+ * Every snapshot is parsed into new objects. Views compare these fields by reference, so an update
+ * that only moves the times of a background wait (Daseo delta 180, every few seconds) would
+ * otherwise re-render the whole agent panel.
+ */
+function keepUnchangedFields(current: Agent, incoming: Agent): Agent {
+  const keep = <K extends keyof Agent>(key: K): Agent[K] =>
+    equal(current[key], incoming[key]) ? current[key] : incoming[key];
+  return {
+    ...incoming,
+    capabilities: keep("capabilities"),
+    runtimeInfo: keep("runtimeInfo"),
+    features: keep("features"),
+    availableModes: keep("availableModes"),
+    persistence: keep("persistence"),
+    lastUsage: keep("lastUsage"),
+    labels: keep("labels"),
+  };
+}
+
 export function upsertAgentReplica(serverId: string, agent: Agent): Agent {
   let acceptedAgent = agent;
   useSessionStore.getState().setAgents(serverId, (current) => {
     const currentAgent = current.get(agent.id);
-    acceptedAgent = acceptAgentDirectoryUpdate(currentAgent, agent);
+    acceptedAgent = acceptAgentDirectoryUpdate(
+      currentAgent,
+      currentAgent ? keepUnchangedFields(currentAgent, agent) : agent,
+    );
     if (acceptedAgent === currentAgent) return current;
     const next = new Map(current);
     next.set(agent.id, acceptedAgent);

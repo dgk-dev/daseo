@@ -331,6 +331,18 @@ describe("forwardLiveAgent", () => {
     ]);
   });
 
+  test("a progress update reaches the client without touching the workspace (delta 180)", async () => {
+    const h = buildHarness();
+    h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+    h.service.flushBootstrapped("sub");
+    h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }));
+
+    await h.service.forwardAgentProgress(h.managed("a"));
+
+    expect(h.agentUpdates()).toHaveLength(1);
+    expect(h.workspaceUpdates).toEqual([]);
+  });
+
   test("emits an upsert for a matching agent and updates its workspace", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: {} });

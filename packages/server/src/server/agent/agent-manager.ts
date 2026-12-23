@@ -14,7 +14,11 @@ import {
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
-import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  AgentLostBackgroundWaitPayload,
+  AgentWorkPulsePayload,
+} from "@getpaseo/protocol/messages";
 import { isWaitNotedReply, lastAssistantRun } from "@getpaseo/protocol/wait-noted";
 import type { AgentInterruptMarker } from "@getpaseo/protocol/agent-interrupt";
 import { z } from "zod";
@@ -22,6 +26,7 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
   getAgentStreamEventTurnId,
+  type AgentBackgroundWaitProgress,
   type AgentCapabilityFlags,
   type AgentClient,
   type AgentCreateSessionOptions,
@@ -51,6 +56,7 @@ import {
   type ImportedTimelineEntry,
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
+  type LostBackgroundWaitsReport,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { StoredAgentRecord, AgentStorage } from "./agent-storage.js";
@@ -83,6 +89,8 @@ import { stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtim
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import type { RecoveryNotice } from "./restart-recovery.js";
+import { appendLostBackgroundWaits, type LostBackgroundWaits } from "./lost-background-waits.js";
+import { WorkPulseTracker } from "./work-pulse.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -228,6 +236,11 @@ export type {
 
 export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
+  /**
+   * Delta 180: only progress facts changed (`backgroundWaitProgress`, `workPulse`). Clients get the
+   * new snapshot; it is not a state change, not agent activity, and nothing is persisted.
+   */
+  | { type: "agent_progress"; agent: ManagedAgent }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | {
       type: "agent_stream";
@@ -331,6 +344,8 @@ export interface AgentManagerOptions {
   rescueTimeouts?: AgentManagerRescueTimeouts;
   /** Daseo: durable snapshots of images shown in assistant messages. */
   assistantImageSnapshots?: AssistantImageSnapshotter;
+  /** Delta 180: the only folder plan files are read from; `~/.pi/agent/plans` by default. */
+  plansRoot?: string;
   logger: Logger;
 }
 
@@ -451,6 +466,12 @@ interface ManagedAgentBase {
   pendingBackgroundWaits?: number;
   /** Local fork: descriptions of the pending background waits, newest first, at most 3. */
   backgroundWaitLabels?: string[];
+  /** Delta 180: what the pending waits are doing, as their session last reported it. */
+  backgroundWaitProgress?: AgentBackgroundWaitProgress;
+  /** Delta 180: waits that died without a wake, kept until the next turn starts. */
+  lostBackgroundWaits?: AgentLostBackgroundWaitPayload[];
+  /** Delta 180: a subagent's last activity and plan steps, for its lead's track. */
+  workPulse?: AgentWorkPulsePayload;
   foregroundTurnWaiters: Set<ForegroundTurnWaiter>;
   finalizedForegroundTurnIds: Set<string>;
   unsubscribeSession: (() => void) | null;
@@ -795,6 +816,15 @@ export class AgentManager {
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   /** Local fork (delta 33): epoch ms of the last stream event, state change, or wait change. */
   private readonly lastActivityAtByAgentId = new Map<string, number>();
+  /**
+   * Local fork (delta 180): kept by id, not on the managed agent, because a loss is known before
+   * the agent is loaded again (daemon restart) and outlives its runtime (reload, idle unload).
+   */
+  private readonly lostBackgroundWaitsByAgentId = new Map<
+    string,
+    AgentLostBackgroundWaitPayload[]
+  >();
+  private readonly workPulses: WorkPulseTracker;
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
@@ -841,6 +871,15 @@ export class AgentManager {
         const event = this.recordAndDispatchTimelineItem(agentId, item, provider, turnId);
         this.notifyForegroundTurnWaiters(agentId, event);
       },
+    });
+    this.workPulses = new WorkPulseTracker({
+      readFirstPrompt: (agentId) => this.readFirstPrompt(agentId),
+      readTasks: (agentId) =>
+        this.timelineStore.has(agentId)
+          ? this.timelineStore.getLatestTasks(agentId, Number.POSITIVE_INFINITY)
+          : null,
+      publish: (agentId) => this.publishWorkPulse(agentId),
+      ...(options.plansRoot ? { plansRoot: options.plansRoot } : {}),
     });
     this.updateProviderRegistry({
       providerDefinitions: options.providerDefinitions ?? {},
@@ -941,10 +980,74 @@ export class AgentManager {
 
   private reportLostBackgroundWaits(
     agentId: string,
-    lostWaits: { pending: number; labels: string[] } | undefined,
+    report: LostBackgroundWaitsReport | undefined,
   ): void {
-    if (!lostWaits || lostWaits.pending <= 0) return;
-    this.recoveryNoticeHandler?.({ agentId, cause: "pi_exit", lostWaits, at: new Date() });
+    if (!report || report.pending <= 0) return;
+    const { duringTurn, ...lostWaits } = report;
+    const at = new Date();
+    this.recordLostBackgroundWaits(agentId, { cause: "pi_exit", at, waits: lostWaits });
+    if (duringTurn) return;
+    this.recoveryNoticeHandler?.({ agentId, cause: "pi_exit", lostWaits, at });
+  }
+
+  /**
+   * Local fork (delta 180): show these waits as lost until the agent's next turn starts. Sends
+   * nothing: a loaded agent's next state broadcast carries it, an unloaded one's stored snapshot.
+   */
+  recordLostBackgroundWaits(agentId: string, lost: LostBackgroundWaits): void {
+    const waits = appendLostBackgroundWaits(
+      this.lostBackgroundWaitsByAgentId.get(agentId) ?? [],
+      lost,
+    );
+    this.lostBackgroundWaitsByAgentId.set(agentId, waits);
+    const agent = this.agents.get(agentId);
+    if (agent) agent.lostBackgroundWaits = waits;
+  }
+
+  private clearLostBackgroundWaits(agent: ManagedAgent): void {
+    this.lostBackgroundWaitsByAgentId.delete(agent.id);
+    agent.lostBackgroundWaits = undefined;
+  }
+
+  /** Local fork (delta 180): the progress facts still known about an agent that is not loaded. */
+  getRetainedAgentProgress(
+    agentId: string,
+  ): Pick<ManagedAgent, "lostBackgroundWaits" | "workPulse"> {
+    return {
+      lostBackgroundWaits: this.lostBackgroundWaitsByAgentId.get(agentId),
+      workPulse: this.workPulses.get(agentId),
+    };
+  }
+
+  private forgetAgentProgress(agentId: string): void {
+    this.lostBackgroundWaitsByAgentId.delete(agentId);
+    this.workPulses.forget(agentId);
+  }
+
+  private readFirstPrompt(agentId: string): string | null {
+    if (!this.timelineStore.has(agentId)) return null;
+    const first = this.timelineStore.getItems(agentId).find((item) => item.type === "user_message");
+    return first?.type === "user_message" ? first.text : null;
+  }
+
+  private publishWorkPulse(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    agent.workPulse = this.workPulses.take(agentId);
+    this.dispatch({ type: "agent_progress", agent: { ...agent } });
+  }
+
+  /**
+   * Local fork (delta 180): the session's waits reported on themselves. The pending count and the
+   * hold belong to `syncBackgroundWaits`; while it holds none (a running turn that has not ended
+   * yet, an expired hold), the snapshot shows no waits and there is nothing to send.
+   */
+  private publishBackgroundWaitProgress(agent: ActiveManagedAgent): void {
+    if (this.agents.get(agent.id) !== agent || (agent.pendingBackgroundWaits ?? 0) === 0) return;
+    const progress = agent.session.backgroundWaits?.progress;
+    if (!progress && !agent.backgroundWaitProgress) return;
+    agent.backgroundWaitProgress = progress;
+    this.dispatch({ type: "agent_progress", agent: { ...agent } });
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -1634,6 +1737,13 @@ export class AgentManager {
       } finally {
         await this.closeReloadedSession(existing.session, agentId);
       }
+      if (lostWaitCount > 0) {
+        this.recordLostBackgroundWaits(agentId, {
+          cause: "reload",
+          at: new Date(),
+          waits: { pending: lostWaitCount, labels: lostWaitLabels },
+        });
+      }
 
       if (rehydrateFromDisk) {
         // Wipe both durable and in-memory timeline so registerSession mints a
@@ -1909,6 +2019,7 @@ export class AgentManager {
     agent.updatedAt = new Date(archivedAt);
     await this.closeAgent(agentId);
     this.discardRetainedAgentState(agentId);
+    this.forgetAgentProgress(agentId);
 
     await this.cascadeArchiveChildren(agentId, archivedAt, requestedArchivedAt);
 
@@ -2297,6 +2408,7 @@ export class AgentManager {
       this.notifyAgentState(agentId);
     } else {
       this.discardRetainedAgentState(agentId);
+      this.forgetAgentProgress(agentId);
       if (!nextRecord.internal) {
         this.dispatchStoredAgentState(nextRecord);
       }
@@ -2970,6 +3082,7 @@ export class AgentManager {
   private openActiveTurn(agent: ActiveManagedAgent, turnId: string, startedAt: Date): void {
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
+    this.clearLostBackgroundWaits(agent);
   }
 
   private applyActiveTurnTerminal(
@@ -3354,6 +3467,7 @@ export class AgentManager {
 
   async deleteAgentState(agentId: string): Promise<void> {
     this.discardRetainedAgentState(agentId);
+    this.forgetAgentProgress(agentId);
     await this.deleteCommittedTimeline(agentId);
     try {
       this.assistantImageSnapshots?.deleteAgent(agentId);
@@ -3818,6 +3932,7 @@ export class AgentManager {
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
       labels: options?.labels ?? {},
+      lostBackgroundWaits: this.lostBackgroundWaitsByAgentId.get(resolvedAgentId),
     } as ActiveManagedAgent;
   }
 
@@ -3849,6 +3964,7 @@ export class AgentManager {
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     this.lastActivityAtByAgentId.delete(agent.id);
+    this.workPulses.pause(agent.id);
     this.deferredFinishes.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
@@ -3924,14 +4040,27 @@ export class AgentManager {
       return;
     }
     const agentId = agent.id;
-    const unsubscribe = agent.session.subscribe((event: AgentStreamEvent) => {
+    const unsubscribeEvents = agent.session.subscribe((event: AgentStreamEvent) => {
       this.enqueueSessionEvent(agentId, event);
     });
-    agent.unsubscribeSession = unsubscribe;
+    const unsubscribeWaitProgress = agent.session.subscribeBackgroundWaitProgress?.(() => {
+      this.publishBackgroundWaitProgress(agent);
+    });
+    agent.unsubscribeSession = () => {
+      unsubscribeEvents();
+      unsubscribeWaitProgress?.();
+    };
+  }
+
+  private noteWorkPulse(agentId: string, event: AgentStreamEvent): void {
+    const agent = this.agents.get(agentId);
+    if (!agent || agent.internal || !isDelegatedAgent(agent)) return;
+    this.workPulses.note(agent, event);
   }
 
   private enqueueSessionEvent(agentId: string, event: AgentStreamEvent): void {
     this.lastActivityAtByAgentId.set(agentId, Date.now());
+    this.noteWorkPulse(agentId, event);
     this.logger.trace(
       {
         agentId,
@@ -4523,6 +4652,7 @@ export class AgentManager {
           options,
         });
       case "turn_canceled":
+        this.reportLostBackgroundWaits(agent.id, event.lostBackgroundWaits);
         this.onStreamTurnCanceled({
           agent,
           event,
@@ -5149,6 +5279,7 @@ export class AgentManager {
       this.lastActivityAtByAgentId.set(agent.id, Date.now());
     }
     this.syncBackgroundWaits(agent);
+    agent.workPulse = this.workPulses.take(agent.id);
     // Keep attention as an edge-triggered unread signal, not a level signal.
     this.checkAndSetAttention(agent);
     if (options?.persist !== false) {
@@ -5212,6 +5343,7 @@ export class AgentManager {
     }
     agent.pendingBackgroundWaits = pending;
     agent.backgroundWaitLabels = pending > 0 ? [...(reported?.labels ?? [])] : [];
+    agent.backgroundWaitProgress = pending > 0 ? reported?.progress : undefined;
   }
 
   private checkAndSetAttention(agent: ManagedAgent): void {
@@ -5423,7 +5555,7 @@ export class AgentManager {
       }
       if (
         subscriber.agentId &&
-        event.type === "agent_state" &&
+        (event.type === "agent_state" || event.type === "agent_progress") &&
         subscriber.agentId !== event.agent.id
       ) {
         continue;
@@ -5447,7 +5579,9 @@ export class AgentManager {
   }
 
   private eventBelongsToInternalAgent(event: AgentManagerEvent): boolean {
-    if (event.type === "agent_state") return event.agent.internal === true;
+    if (event.type === "agent_state" || event.type === "agent_progress") {
+      return event.agent.internal === true;
+    }
     if (event.type === "agent_stream") return this.agents.get(event.agentId)?.internal === true;
     if (event.type !== "provider_subagent") return false;
     const parentAgentId =

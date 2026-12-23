@@ -852,12 +852,66 @@ const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
 
 // Daseo: waits registered with pi-local's wait_for that will still wake an idle agent.
 // labels are the pending waits' descriptions, newest first, at most 3.
+// items and lost (delta 180) carry facts with host epoch ms, never a verdict: the app derives
+// moving, unchanged, quiet, or not checked from the timestamps, so time passing needs no message.
+export const AgentBackgroundWaitItemPayloadSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  startedAt: z.number(),
+  /** When a deliberate timed wait (a plain sleep) ends. */
+  endsAt: z.number().optional(),
+  /** Last change of what the wait shows: new text once clocks and counters of tries are ignored. */
+  changedAt: z.number(),
+  /** Last sign of life of any kind: any output, log growth, or CPU use. */
+  activeAt: z.number(),
+  /** Last output of any kind, repeated text included; absent before the first output. */
+  outputAt: z.number().optional(),
+  /** The latest output line, clipped by the sender. */
+  line: z.string().optional(),
+  /** Counted progress the command itself reported. */
+  done: z.number().int().nonnegative().optional(),
+  total: z.number().int().positive().optional(),
+  /** Named stage the command itself reported ("building"), and when it entered it. */
+  stage: z.string().optional(),
+  stageAt: z.number().optional(),
+});
+
+export type AgentBackgroundWaitItemPayload = z.infer<typeof AgentBackgroundWaitItemPayloadSchema>;
+
+export const AgentLostBackgroundWaitPayloadSchema = z.object({
+  label: z.string(),
+  at: z.number(),
+  /** daemon_restart, reload, or pi_exit today; an open string so a later cause parses. */
+  cause: z.string(),
+});
+
+export type AgentLostBackgroundWaitPayload = z.infer<typeof AgentLostBackgroundWaitPayloadSchema>;
+
 export const AgentBackgroundWaitsPayloadSchema = z.object({
   pending: z.number().int().nonnegative(),
   labels: z.array(z.string()),
+  /** Newest first. Absent from an older wait extension; then only labels are known. */
+  items: z.array(AgentBackgroundWaitItemPayloadSchema).optional(),
+  /** When the wait extension last looked. Old while waits are pending means nobody is looking. */
+  observedAt: z.number().optional(),
+  /** Waits that died without waking the agent, kept until its next turn starts. */
+  lost: z.array(AgentLostBackgroundWaitPayloadSchema).optional(),
 });
 
 export type AgentBackgroundWaitsPayload = z.infer<typeof AgentBackgroundWaitsPayloadSchema>;
+
+// Daseo delta 180: what a managed subagent did last, so its row in the lead's track can show it.
+export const AgentWorkPulsePayloadSchema = z.object({
+  /** Host epoch ms of its last stream event. */
+  at: z.number(),
+  /** Short text of the current or last tool call. */
+  text: z.string().optional(),
+  /** Steps of its plan file or task list, dropped steps left out. */
+  done: z.number().int().nonnegative().optional(),
+  total: z.number().int().positive().optional(),
+});
+
+export type AgentWorkPulsePayload = z.infer<typeof AgentWorkPulsePayloadSchema>;
 
 const AgentActiveTurnPayloadSchema = z.object({
   turnId: z.string(),
@@ -894,6 +948,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   archivedAt: z.string().nullable().optional(),
   providerUnavailable: z.boolean().optional(),
   backgroundWaits: AgentBackgroundWaitsPayloadSchema.optional(),
+  workPulse: AgentWorkPulsePayloadSchema.optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -918,6 +973,7 @@ export const AgentListItemPayloadSchema = z.object({
   labels: z.record(z.string(), z.string()).default({}),
   providerUnavailable: z.boolean().optional(),
   backgroundWaits: AgentBackgroundWaitsPayloadSchema.optional(),
+  workPulse: AgentWorkPulsePayloadSchema.optional(),
 });
 
 export type AgentListItemPayload = z.infer<typeof AgentListItemPayloadSchema>;

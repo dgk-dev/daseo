@@ -2,6 +2,7 @@ import { useMemo, useCallback, useRef, useSyncExternalStore } from "react";
 import equal from "fast-deep-equal";
 import { useShallow } from "zustand/shallow";
 import { isAgentWaitingInBackground } from "@getpaseo/protocol/agent-state-bucket";
+import { omitWaitTimes } from "@/background-progress/select";
 import { useSessionStore } from "@/stores/session-store";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import type { Agent } from "@/stores/session-store";
@@ -89,7 +90,9 @@ export function useAggregatedAgents(options?: {
           createdAt: agent.createdAt,
           labels: agent.labels,
           projectPlacement: agent.projectPlacement,
-          ...(agent.backgroundWaits ? { backgroundWaits: agent.backgroundWaits } : {}),
+          ...(agent.backgroundWaits
+            ? { backgroundWaits: omitWaitTimes(agent.backgroundWaits) }
+            : {}),
         };
         const cacheKey = `${serverId}:${agent.id}`;
         const prev = prevAgentsRef.current.get(cacheKey);

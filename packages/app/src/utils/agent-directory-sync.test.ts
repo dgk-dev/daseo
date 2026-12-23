@@ -398,3 +398,38 @@ describe("replaceFetchedAgentDirectory", () => {
     store.clearSession(serverId);
   });
 });
+
+describe("an update that only moves the times of a background wait", () => {
+  it("keeps the identity of the fields the panel compares by reference", () => {
+    const serverId = "server-times";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const update = (at: number) =>
+      applyAgentDirectoryDelta({
+        serverId,
+        delta: {
+          kind: "upsert",
+          agent: {
+            ...createAgentPayload({ id: "waiting", labels: { role: "lead" } }),
+            runtimeInfo: { provider: "codex", sessionId: "s" },
+            features: [],
+            lastUsage: { contextWindowUsedTokens: 10 },
+            backgroundWaits: { pending: 1, labels: ["build"], observedAt: at },
+          },
+          project: null,
+        },
+      });
+    const read = () => useSessionStore.getState().sessions[serverId]?.agents.get("waiting");
+
+    update(1);
+    const before = read();
+    update(2);
+    const after = read();
+    store.clearSession(serverId);
+
+    expect(after?.backgroundWaits?.observedAt).toBe(2);
+    for (const key of ["capabilities", "runtimeInfo", "features", "labels", "lastUsage"] as const) {
+      expect(after?.[key]).toBe(before?.[key]);
+    }
+  });
+});

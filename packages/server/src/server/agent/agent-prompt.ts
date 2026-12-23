@@ -1488,6 +1488,8 @@ function startFinishWatcher(params: SetupFinishNotificationParams): void {
       if (stopped) {
         return;
       }
+      // Delta 180: a wait or the daemon reporting on the child is not the child doing something.
+      if (event.type === "agent_progress") return;
       noteProgress();
 
       if (event.type === "agent_state") {

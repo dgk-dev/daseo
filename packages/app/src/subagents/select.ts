@@ -1,4 +1,5 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import { omitWaitTimes } from "@/background-progress/select";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -6,6 +7,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { isAgentWaitingInBackground } from "@getpaseo/protocol/agent-state-bucket";
+import { hasSubagentProgress, type SubagentProgressFacts } from "./row-progress";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
@@ -17,6 +19,7 @@ export interface PaseoSubagentRow {
   subtitle: null;
   status: Agent["status"];
   requiresAttention: Agent["requiresAttention"];
+  /** How many wait and their labels. Their times are read by `useSubagentProgressFacts`. */
   backgroundWaits?: Agent["backgroundWaits"];
   createdAt: Agent["createdAt"];
   /** Present when the agent waits on a permission or other input from the user. */
@@ -70,7 +73,7 @@ function toSubagentRow(agent: Agent): SubagentRow {
     subtitle: null,
     status: agent.status,
     requiresAttention: agent.requiresAttention,
-    ...(agent.backgroundWaits ? { backgroundWaits: agent.backgroundWaits } : {}),
+    ...(agent.backgroundWaits ? { backgroundWaits: omitWaitTimes(agent.backgroundWaits) } : {}),
     createdAt: agent.createdAt,
     ...(agentNeedsInput(agent) ? { needsInput: true as const } : {}),
     ...(isAgentWorking(agent) ? {} : { endedAt: agent.lastActivityAt }),
@@ -177,4 +180,66 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
     return rows;
   }, [paseoRows, providerRows]);
+}
+
+const EMPTY_PROGRESS_FACTS: ReadonlyMap<string, SubagentProgressFacts> = new Map();
+
+export function selectSubagentProgressFacts(
+  state: SessionStoreSnapshot,
+  params: { serverId: string; agentIds: readonly string[] },
+): ReadonlyMap<string, SubagentProgressFacts> {
+  const agents = state.sessions[params.serverId]?.agents;
+  const facts = new Map<string, SubagentProgressFacts>();
+  for (const id of params.agentIds) {
+    const agent = agents?.get(id);
+    if (!agent) continue;
+    const progress = { backgroundWaits: agent.backgroundWaits, workPulse: agent.workPulse };
+    if (hasSubagentProgress(progress)) facts.set(id, progress);
+  }
+  return facts.size > 0 ? facts : EMPTY_PROGRESS_FACTS;
+}
+
+// `fast-deep-equal` sees no keys in a Map and calls any two of them equal.
+function areProgressFactsEqual(
+  left: ReadonlyMap<string, SubagentProgressFacts>,
+  right: ReadonlyMap<string, SubagentProgressFacts>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  return [...left].every(([id, facts]) => right.has(id) && equal(facts, right.get(id)));
+}
+
+/**
+ * The times behind the rows. They change every few seconds, so they stay out of
+ * `useSubagentsForParent`, whose caller also renders the composer; only the track's own leaves
+ * subscribe here.
+ */
+export function useSubagentProgressFacts(
+  serverId: string,
+  agentIds: readonly string[],
+): ReadonlyMap<string, SubagentProgressFacts> {
+  const select = useCallback(
+    (state: SessionStoreSnapshot) => selectSubagentProgressFacts(state, { serverId, agentIds }),
+    [agentIds, serverId],
+  );
+  return useStoreWithEqualityFn(useSessionStore, select, areProgressFactsEqual);
+}
+
+/** Whether any row has more to show than its lifecycle; false for an older host. */
+export function useHasSubagentProgress(serverId: string, agentIds: readonly string[]): boolean {
+  return useSessionStore(
+    (state) => selectSubagentProgressFacts(state, { serverId, agentIds }).size > 0,
+  );
+}
+
+/** The lead's last activity (ms) while it is idle with nothing pending that would wake it. */
+export function selectLeadIdleSince(
+  state: SessionStoreSnapshot,
+  params: SelectSubagentsParams,
+): number | null {
+  const session = state.sessions[params.serverId];
+  const lead =
+    session?.agents.get(params.parentAgentId) ?? session?.agentDetails.get(params.parentAgentId);
+  if (!lead || lead.status !== "idle" || (lead.backgroundWaits?.pending ?? 0) > 0) return null;
+  return lead.lastActivityAt.getTime();
 }

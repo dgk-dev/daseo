@@ -8,6 +8,7 @@ import stripAnsi from "strip-ansi";
 import { z } from "zod";
 
 import {
+  type AgentBackgroundWaitProgress,
   type AgentBackgroundWaits,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -39,11 +40,13 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type LostBackgroundWaitsReport,
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ToolCallDetail,
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
+import { isWaitStatusRequest, parseWaitStatus } from "./wait-status.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
 import {
   resolveSelectionPolicyFeatureDefaults,
@@ -1815,6 +1818,9 @@ export class PiRpcAgentSession implements AgentSession {
   private backgroundWaitState: AgentBackgroundWaits = { pending: 0, raisedAt: null, labels: [] };
   /** Descriptions of the waits still pending, by wait id, in registration order. */
   private readonly pendingWaitDescriptions = new Map<string, string>();
+  /** The wait extension's last status, waits that have settled since included (delta 180). */
+  private reportedWaitProgress: AgentBackgroundWaitProgress | null = null;
+  private readonly waitProgressListeners = new Set<() => void>();
   private state: PiSessionState;
   private readonly currentModeId: string | null;
   private closed = false;
@@ -1869,7 +1875,34 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   get backgroundWaits(): AgentBackgroundWaits {
-    return this.backgroundWaitState;
+    const progress = this.pendingWaitProgress();
+    return progress ? { ...this.backgroundWaitState, progress } : this.backgroundWaitState;
+  }
+
+  /**
+   * The reported facts of the waits that are still pending here. The extension publishes a new
+   * wait before its tool result arrives and an ended one until its wake is submitted, so the
+   * report is filtered when read and never changes the count.
+   */
+  private pendingWaitProgress(): AgentBackgroundWaitProgress | null {
+    if (!this.reportedWaitProgress || this.backgroundWaitState.pending === 0) return null;
+    const { observedAt, items } = this.reportedWaitProgress;
+    const pendingItems = items.filter((item) => this.pendingWaitDescriptions.has(item.id));
+    return pendingItems.length > 0 ? { observedAt, items: pendingItems } : null;
+  }
+
+  subscribeBackgroundWaitProgress(callback: () => void): () => void {
+    this.waitProgressListeners.add(callback);
+    return () => {
+      this.waitProgressListeners.delete(callback);
+    };
+  }
+
+  private handleWaitStatus(statusText: unknown): void {
+    const progress = parseWaitStatus(statusText);
+    if (!progress) return;
+    this.reportedWaitProgress = progress;
+    for (const listener of this.waitProgressListeners) listener();
   }
 
   /**
@@ -3033,6 +3066,10 @@ export class PiRpcAgentSession implements AgentSession {
   private handleExtensionUiRequest(
     event: Extract<PiRuntimeEvent, { type: "extension_ui_request" }>,
   ): void {
+    if (isWaitStatusRequest(event)) {
+      this.handleWaitStatus(event.statusText);
+      return;
+    }
     const message = optionalString(event.message);
     if (event.method === "notify" && message) {
       if (
@@ -3235,6 +3272,7 @@ export class PiRpcAgentSession implements AgentSession {
 
   private handleProcessExit(error: string): void {
     this.rejectAllExtensionResults(new Error(error));
+    this.reportedWaitProgress = null;
     if (this.closed) {
       // close() ends the process on purpose (archive, reload, idle unload, daemon shutdown).
       this.clearBackgroundWaits();
@@ -3247,7 +3285,10 @@ export class PiRpcAgentSession implements AgentSession {
       return;
     }
     // wait_for waits die with the Pi process, so nothing will wake the agent.
-    this.clearBackgroundWaits();
+    const lostWaits = this.takeLostBackgroundWaits();
+    const lostDuringTurn = lostWaits
+      ? { lostBackgroundWaits: { ...lostWaits, duringTurn: true } }
+      : {};
     const turnId = this.activeTurnId;
     this.terminalizeOpenCompaction("failed", error);
     this.activeTurnId = null;
@@ -3257,7 +3298,13 @@ export class PiRpcAgentSession implements AgentSession {
     this.activeTurnStarted = false;
     this.clearNoTurnBuffers();
     if (this.interruptingTurnId === turnId) {
-      this.emit({ type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" });
+      this.emit({
+        type: "turn_canceled",
+        provider: this.provider,
+        turnId,
+        reason: "interrupted",
+        ...lostDuringTurn,
+      });
       return;
     }
     this.emit({
@@ -3265,20 +3312,27 @@ export class PiRpcAgentSession implements AgentSession {
       provider: this.provider,
       turnId,
       error,
+      ...lostDuringTurn,
     });
+  }
+
+  /** The waits that die with the process, cleared here; null when none was pending. */
+  private takeLostBackgroundWaits(): LostBackgroundWaitsReport | null {
+    const { pending } = this.backgroundWaitState;
+    const labels = [...this.pendingWaitDescriptions.values()].filter((label) => label.length > 0);
+    this.clearBackgroundWaits();
+    return pending > 0 ? { pending, labels } : null;
   }
 
   // Nothing else observes a death between turns: the agent would stay idle, and the wait_for
   // wakes that were going to continue its work died with the process.
   private reportRuntimeExitBetweenTurns(error: string): void {
-    const pending = this.backgroundWaitState.pending;
-    const labels = [...this.pendingWaitDescriptions.values()].filter((label) => label.length > 0);
-    this.clearBackgroundWaits();
+    const lostWaits = this.takeLostBackgroundWaits();
     this.logger?.warn(
       {
         agentId: this.agentId,
         sessionId: this.state.sessionId,
-        pendingBackgroundWaits: pending,
+        pendingBackgroundWaits: lostWaits?.pending ?? 0,
         error,
       },
       "Pi runtime exited between turns",
@@ -3287,10 +3341,11 @@ export class PiRpcAgentSession implements AgentSession {
     const diagnostic = stderr.join("\n").trim();
     const code = summary.match(/\bcode\s+(\d+)\b/i)?.[1];
     const sentences = [`Pi stopped unexpectedly (${describePiExit(summary)}).`];
-    if (pending > 0) {
+    if (lostWaits) {
+      const { labels } = lostWaits;
       const labelList = labels.length > 0 ? ` (${labels.join(", ")})` : "";
       sentences.push(
-        `${pending} background wait(s) it was holding were lost${labelList}; Daseo is prompting the agent to re-check and continue.`,
+        `${lostWaits.pending} background wait(s) it was holding were lost${labelList}; Daseo is prompting the agent to re-check and continue.`,
       );
     }
     this.emit({
@@ -3299,7 +3354,7 @@ export class PiRpcAgentSession implements AgentSession {
       error: sentences.join(" "),
       ...(code ? { code } : {}),
       ...(diagnostic ? { diagnostic } : {}),
-      ...(pending > 0 ? { lostBackgroundWaits: { pending, labels } } : {}),
+      ...(lostWaits ? { lostBackgroundWaits: lostWaits } : {}),
     });
   }
 

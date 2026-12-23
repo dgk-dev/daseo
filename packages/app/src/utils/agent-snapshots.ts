@@ -72,6 +72,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
     ...(agent.backgroundWaits ? { backgroundWaits: agent.backgroundWaits } : {}),
+    ...(agent.workPulse ? { workPulse: agent.workPulse } : {}),
   };
 }
 
@@ -122,5 +123,6 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     parentAgentId,
     labels: snapshot.labels,
     ...(snapshot.backgroundWaits ? { backgroundWaits: snapshot.backgroundWaits } : {}),
+    ...(snapshot.workPulse ? { workPulse: snapshot.workPulse } : {}),
   };
 }

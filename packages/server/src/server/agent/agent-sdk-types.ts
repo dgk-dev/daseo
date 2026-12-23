@@ -8,7 +8,7 @@ import type {
   ProviderOptions,
   ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
-import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentAttachment, AgentBackgroundWaitItemPayload } from "@getpaseo/protocol/messages";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type { AgentProviderNotice, AgentTaskItem, AssistantTurnOutcome };
@@ -442,9 +442,16 @@ export type AgentStreamEvent =
       diagnostic?: string;
       turnId?: string;
       /** Local fork (delta 44): background waits the provider process took down with it. */
-      lostBackgroundWaits?: { pending: number; labels: string[] };
+      lostBackgroundWaits?: LostBackgroundWaitsReport;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      /** Local fork (delta 180): the process exited while its turn was being interrupted. */
+      lostBackgroundWaits?: LostBackgroundWaitsReport;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -672,6 +679,26 @@ export interface AgentBackgroundWaits {
   raisedAt: number | null;
   /** Descriptions of the pending waits, newest first, at most 3. */
   labels: string[];
+  /** Delta 180: what the pending waits are doing; absent when the wait extension does not say. */
+  progress?: AgentBackgroundWaitProgress;
+}
+
+/** Local fork (delta 180): facts about pending waits; never decides how many are pending. */
+export interface AgentBackgroundWaitProgress {
+  /** Epoch ms when the wait extension last looked. */
+  observedAt: number;
+  /** Newest first. */
+  items: AgentBackgroundWaitItemPayload[];
+}
+
+export interface LostBackgroundWaitsReport {
+  pending: number;
+  labels: string[];
+  /**
+   * Delta 180: the process died inside a turn. The failed or canceled turn is what the agent and
+   * its user see, so the waits are shown as lost but no recovery prompt is sent for them.
+   */
+  duringTurn?: boolean;
 }
 
 export interface AgentSession {
@@ -681,6 +708,11 @@ export interface AgentSession {
   readonly features?: AgentFeature[];
   /** Local fork: while `pending > 0` the manager holds "finished" attention and notify-on-finish. */
   readonly backgroundWaits?: AgentBackgroundWaits;
+  /**
+   * Local fork (delta 180): called when `backgroundWaits.progress` changed. Separate from
+   * `subscribe` because a wait reporting on itself is not agent activity.
+   */
+  subscribeBackgroundWaitProgress?(callback: () => void): () => void;
   /**
    * Local fork (Daseo delta 33): OS pid of a provider process this session alone owns. Closing the
    * session tree-kills that process, so the idle unloader leaves a session alone while the process

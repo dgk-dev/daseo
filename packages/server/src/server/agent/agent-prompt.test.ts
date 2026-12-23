@@ -79,6 +79,7 @@ interface FinishNotificationScenario {
   failChild(): void;
   runChild(): void;
   emitChildProgress(): void;
+  reportChildProgressFacts(): void;
   parentPrompts(): string[];
   wasParentPrompted(): boolean;
 }
@@ -292,6 +293,9 @@ function createFinishNotificationScenario(
     runChild() {
       childAgent.lifecycle = "running";
       subscriber.emit({ type: "agent_state", agent: childAgent });
+    },
+    reportChildProgressFacts() {
+      subscriber.emit({ type: "agent_progress", agent: childAgent });
     },
     emitChildProgress() {
       subscriber.emit({
@@ -753,6 +757,24 @@ describe("stall notice (delta 54)", () => {
       expect(scenario.parentPrompts()[1]).toContain("Agent child-agent (Child Agent) finished.");
       await vi.advanceTimersByTimeAsync(FINISH_WATCH_STALL_MS * 2);
       expect(scenario.parentPrompts()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("progress reports about the child do not reset its silence clock (delta 180)", async () => {
+    vi.useFakeTimers();
+    try {
+      const scenario = createFinishNotificationScenario();
+      scenario.startWatchingChild();
+      scenario.runChild();
+      for (let elapsed = 0; elapsed < FINISH_WATCH_STALL_MS; elapsed += 30_000) {
+        await vi.advanceTimersByTimeAsync(30_000);
+        scenario.reportChildProgressFacts();
+      }
+      await vi.advanceTimersByTimeAsync(FINISH_WATCH_STALL_CHECK_MS);
+      expect(scenario.parentPrompts()).toHaveLength(1);
+      expect(scenario.parentPrompts()[0]).toContain("has shown no progress for 20 minutes.");
     } finally {
       vi.useRealTimers();
     }

@@ -1745,6 +1745,8 @@ function ActiveAgentComposer({
     <ReanimatedAnimated.View style={inputAreaStyle} onLayout={onInputAreaLayout}>
       {taskListInSidebar ? null : <AgentTaskList serverId={serverId} agentId={agentId} />}
       <SubagentsTrack
+        serverId={serverId}
+        parentAgentId={agentId}
         rows={subagentRows}
         onOpenSubagent={handleOpenSubagent}
         onOpenProviderSubagent={handleOpenProviderSubagent}

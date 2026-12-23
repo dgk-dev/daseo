@@ -4037,6 +4037,139 @@ describe("background waits (local fork)", () => {
   });
 });
 
+describe("wait progress (delta 180)", () => {
+  const item = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    label: `label ${id}`,
+    startedAt: 1_000,
+    changedAt: 2_000,
+    activeAt: 3_000,
+    ...overrides,
+  });
+
+  async function createWaitingSession() {
+    const created = await createSession();
+    const fakeSession = created.pi.latestSession();
+    let notified = 0;
+    created.session.subscribeBackgroundWaitProgress(() => {
+      notified += 1;
+    });
+    await created.session.startTurn("wait");
+    fakeSession.emit({ type: "turn_start" });
+    const register = (waitId: string, pending: number) =>
+      fakeSession.emit({
+        type: "tool_execution_end",
+        toolCallId: `create-${waitId}`,
+        toolName: "wait_for",
+        result: {
+          content: [],
+          details: { wait: true, wait_id: waitId, pending, description: waitId },
+        },
+      });
+    const publish = (statusText: unknown, statusKey = "wait_for") =>
+      fakeSession.emit({
+        type: "extension_ui_request",
+        id: "status",
+        method: "setStatus",
+        statusKey,
+        statusText,
+      });
+    const report = (items: unknown[], observedAt = 5_000) =>
+      publish(JSON.stringify({ v: 1, observedAt, items }));
+    return { ...created, fakeSession, register, publish, report, notified: () => notified };
+  }
+
+  test("keeps the facts of pending waits without raising or lowering the count", async () => {
+    const { session, register, report } = await createWaitingSession();
+    // Published before the tool result: nothing is pending yet, so nothing shows.
+    report([item("w_a", { line: "x".repeat(500), done: 4, total: 7 })]);
+    expect(session.backgroundWaits).toEqual({ pending: 0, raisedAt: null, labels: [] });
+
+    register("w_a", 1);
+    expect(session.backgroundWaits.pending).toBe(1);
+    expect(session.backgroundWaits.progress).toEqual({
+      observedAt: 5_000,
+      items: [item("w_a", { line: "x".repeat(160), done: 4, total: 7 })],
+    });
+
+    report([item("w_unknown"), item("w_a")], 6_000);
+    expect(session.backgroundWaits.pending).toBe(1);
+    expect(session.backgroundWaits.progress).toEqual({ observedAt: 6_000, items: [item("w_a")] });
+
+    // The wait ended, its wake is not submitted yet: still pending, no facts.
+    report([], 7_000);
+    expect(session.backgroundWaits).toMatchObject({ pending: 1, labels: ["w_a"] });
+    expect(session.backgroundWaits.progress).toBeUndefined();
+  });
+
+  test("a settled wait drops out of the last report", async () => {
+    const { session, fakeSession, register, report } = await createWaitingSession();
+    register("w_a", 1);
+    register("w_b", 2);
+    report([item("w_b"), item("w_a")]);
+    fakeSession.finishSubmittedUserMessage({
+      id: "wake",
+      parentId: null,
+      text: "<paseo-system>\nwait_for: command w_b exited pending=1\nWait event: done\n</paseo-system>",
+    });
+    expect(session.backgroundWaits.progress?.items.map(({ id }) => id)).toEqual(["w_a"]);
+  });
+
+  test("ignores malformed status text and leaves out an item that does not parse", async () => {
+    const { session, register, publish, report, notified } = await createWaitingSession();
+    register("w_a", 1);
+    register("w_b", 2);
+    for (const text of [
+      undefined,
+      42,
+      "{not json",
+      "null",
+      JSON.stringify({ v: 2, observedAt: 1, items: [] }),
+      JSON.stringify({ v: 1, items: [] }),
+      JSON.stringify({ v: 1, observedAt: 1, items: "w_a" }),
+    ]) {
+      publish(text);
+    }
+    publish(JSON.stringify({ v: 1, observedAt: 1, items: [item("w_a")] }), "other_extension");
+    expect(notified()).toBe(0);
+    expect(session.backgroundWaits.progress).toBeUndefined();
+
+    report([{ id: "w_b" }, item("w_a")]);
+    expect(notified()).toBe(1);
+    expect(session.backgroundWaits.progress?.items).toEqual([item("w_a")]);
+  });
+
+  test("a status is no permission, no answer, and no stream event", async () => {
+    const { session, events, fakeSession, register, report } = await createWaitingSession();
+    register("w_a", 1);
+    fakeSession.finishTurn();
+    await events.nextTurnCompletion();
+    const before = events.eventTypes();
+
+    report([item("w_a")]);
+
+    expect(events.eventTypes()).toEqual(before);
+    expect(session.getPendingPermissions()).toEqual([]);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+  });
+
+  test("a Pi exit inside a turn reports the lost waits with the turn's failure", async () => {
+    const { session, events, fakeSession, register, report } = await createWaitingSession();
+    register("w_a", 1);
+    report([item("w_a")]);
+    fakeSession.emit({ type: "process_exit", error: "Pi RPC process exited with code 1" });
+
+    const failure = await events.nextTurnFailure();
+    expect(failure.turnId).toEqual(expect.any(String));
+    expect(failure.lostBackgroundWaits).toEqual({
+      pending: 1,
+      labels: ["w_a"],
+      duringTurn: true,
+    });
+    expect(session.backgroundWaits).toEqual({ pending: 0, raisedAt: null, labels: [] });
+  });
+});
+
 describe("Pi runtime exit between turns (local fork)", () => {
   const waitResult = (details: Record<string, unknown>) => ({
     content: [{ type: "text", text: "Wait registered" }],

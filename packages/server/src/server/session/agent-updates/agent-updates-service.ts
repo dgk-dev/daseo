@@ -50,6 +50,8 @@ export interface AgentUpdatesService {
   clearSubscription(subscriptionId: string): void;
   hasSubscription(): boolean;
   forwardLiveAgent(agent: ManagedAgent): Promise<void>;
+  /** Delta 180: only progress facts changed, so the agent's workspace has nothing new to say. */
+  forwardAgentProgress(agent: ManagedAgent): Promise<void>;
   emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload>;
   removeAgent(agentId: string): Promise<void>;
   dispose(): void;
@@ -288,7 +290,10 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return payload;
   }
 
-  async function emitLiveAgentUpdate(payload: AgentSnapshotPayload): Promise<void> {
+  async function emitLiveAgentUpdate(
+    payload: AgentSnapshotPayload,
+    options: { updateWorkspace: boolean },
+  ): Promise<void> {
     try {
       const sub = subscription;
       payload = await deps.enrichAgentPayload(payload);
@@ -343,7 +348,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
 
       // A lifecycle change updates exactly the agent's owning workspace, never
       // every workspace sharing its cwd. Ownership is the agent's workspaceId.
-      if (payload.workspaceId) {
+      if (options.updateWorkspace && payload.workspaceId) {
         await deps.emitWorkspaceUpdateForWorkspaceId(payload.workspaceId);
       }
     } catch (error) {
@@ -368,7 +373,16 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
 
   function forwardLiveAgent(agent: ManagedAgent): Promise<void> {
     const payload = toAgentPayload(agent);
-    return enqueueAgentUpdate(payload.id, () => emitLiveAgentUpdate(payload));
+    return enqueueAgentUpdate(payload.id, () =>
+      emitLiveAgentUpdate(payload, { updateWorkspace: true }),
+    );
+  }
+
+  function forwardAgentProgress(agent: ManagedAgent): Promise<void> {
+    const payload = toAgentPayload(agent);
+    return enqueueAgentUpdate(payload.id, () =>
+      emitLiveAgentUpdate(payload, { updateWorkspace: false }),
+    );
   }
 
   function removeAgent(agentId: string): Promise<void> {
@@ -392,6 +406,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     clearSubscription,
     hasSubscription,
     forwardLiveAgent,
+    forwardAgentProgress,
     emitStoredRecord,
     removeAgent,
     dispose,

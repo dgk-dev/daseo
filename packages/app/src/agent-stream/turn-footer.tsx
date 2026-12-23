@@ -22,6 +22,7 @@ import { BrailleSpinner } from "@/components/braille-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useCollapsedWork } from "./collapsed-work-context";
 import type { ActiveCompaction } from "./compaction-presentation";
+import { BackgroundWaitLine } from "@/background-progress/background-wait-line";
 
 const ThemedBrailleSpinner = withUnistyles(BrailleSpinner);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -44,12 +45,12 @@ export type AssistantTurnForkHandler = (input: {
 export type InFlightTurnForkHandler = (target: AssistantForkTarget) => Promise<void> | void;
 
 /**
- * Daseo delta 30: an idle agent whose pending background waits (pi-local `wait_for`) will wake
- * it. `label` is the newest pending wait's description; `moreCount` the other pending waits.
+ * Daseo delta 30: the agent whose background waits (pi-local `wait_for`) will still wake it, or
+ * died. Only its identity: the line reads the waits itself (delta 180).
  */
-export interface BackgroundWaitPresentation {
-  label: string | null;
-  moreCount: number;
+export interface BackgroundWaitTarget {
+  serverId: string;
+  agentId: string;
 }
 
 export const TurnFooter = memo(function TurnFooter({
@@ -66,7 +67,7 @@ export const TurnFooter = memo(function TurnFooter({
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
   activeCompaction?: ActiveCompaction | null;
-  backgroundWait?: BackgroundWaitPresentation | null;
+  backgroundWait?: BackgroundWaitTarget | null;
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
@@ -99,8 +100,8 @@ export const TurnFooter = memo(function TurnFooter({
             hasTrailingRow
           />
         ) : null}
-        <View style={stylesheet.turnFooterSlot} testID="turn-background-wait-indicator">
-          <WorkingIndicator backgroundWait={backgroundWait} />
+        <View style={stylesheet.backgroundWaitSlot}>
+          <BackgroundWaitLine serverId={backgroundWait.serverId} agentId={backgroundWait.agentId} />
         </View>
       </TurnFooterRow>
     );
@@ -152,12 +153,10 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
 const WorkingIndicator = memo(function WorkingIndicator({
   inFlightTurnStartedAt = null,
   activeCompaction = null,
-  backgroundWait = null,
   onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt?: Date | null;
   activeCompaction?: ActiveCompaction | null;
-  backgroundWait?: BackgroundWaitPresentation | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   const active = useRetainedPanelActive();
@@ -180,11 +179,6 @@ const WorkingIndicator = memo(function WorkingIndicator({
           {t("message.compaction.loading")}
         </Text>
       ) : null}
-      {backgroundWait && !activeCompaction ? (
-        <Text style={stylesheet.compactingLabel} testID="turn-background-wait-label">
-          {formatBackgroundWaitLabel(backgroundWait, t)}
-        </Text>
-      ) : null}
       {/* Match the completed-turn footer: actions precede timing metadata. */}
       {onForkInFlightTurn ? <AssistantForkMenu onFork={onForkInFlightTurn} /> : null}
       {startedAt ? (
@@ -198,15 +192,6 @@ const WorkingIndicator = memo(function WorkingIndicator({
     </View>
   );
 });
-
-function formatBackgroundWaitLabel(
-  backgroundWait: BackgroundWaitPresentation,
-  t: (key: string, values?: Record<string, string>) => string,
-): string {
-  if (!backgroundWait.label) return t("message.backgroundWait.waitingUnlabeled");
-  const more = backgroundWait.moreCount > 0 ? ` +${backgroundWait.moreCount}` : "";
-  return t("message.backgroundWait.waiting", { label: `${backgroundWait.label}${more}` });
-}
 
 function RunningTurnFooter({
   inFlightTurnStartedAt,
@@ -304,6 +289,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-start",
+    minHeight: 24,
+    paddingBottom: theme.spacing[6],
+  },
+  // The whole row, so the line can use its width; the same bottom spacing as the other footers.
+  backgroundWaitSlot: {
+    flexDirection: "row",
+    alignSelf: "stretch",
     minHeight: 24,
     paddingBottom: theme.spacing[6],
   },

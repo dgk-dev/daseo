@@ -119,6 +119,7 @@ import { getStreamEdgeBleed, STREAM_CONTENT_INSET_PX, STREAM_ITEM_INSET_PX } fro
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { selectAgentBackgroundWaits } from "@/background-progress/select";
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -313,16 +314,6 @@ function useRetainedValue<T>(value: T, active: boolean): T {
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
 const GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT = 200;
 
-function selectIdleBackgroundWaits(
-  state: ReturnType<typeof useSessionStore.getState>,
-  serverId: string,
-  agentId: string,
-) {
-  const session = state.sessions[serverId];
-  const agent = session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId);
-  return agent?.status === "idle" ? agent.backgroundWaits : undefined;
-}
-
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -402,12 +393,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isTimelineDetached = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineHasNewer.get(agentId) === true,
     );
-    // Daseo delta 30: an idle agent that ended its turn to wait on background waits.
-    const backgroundWaitPending = useSessionStore(
-      (state) => selectIdleBackgroundWaits(state, resolvedServerId, agentId)?.pending ?? 0,
-    );
-    const backgroundWaitLabel = useSessionStore(
-      (state) => selectIdleBackgroundWaits(state, resolvedServerId, agentId)?.labels[0] ?? null,
+    // Daseo delta 30: an idle agent that ended its turn to wait on background waits. Only whether
+    // there are any: their times change every few seconds and belong to the footer line alone.
+    const hasBackgroundWaits = useSessionStore(
+      (state) => selectAgentBackgroundWaits(state, resolvedServerId, agentId) !== undefined,
     );
 
     const workspaceRoot = context.cwd?.trim() || "";
@@ -1096,14 +1085,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [client, pendingPermissionItems],
     );
     const backgroundWait = useMemo(() => {
-      if (isTurnActive || projectedCompaction.active !== null || backgroundWaitPending === 0) {
+      if (isTurnActive || projectedCompaction.active !== null || !hasBackgroundWaits) {
         return null;
       }
-      return {
-        label: backgroundWaitLabel,
-        moreCount: backgroundWaitLabel ? backgroundWaitPending - 1 : 0,
-      };
-    }, [isTurnActive, projectedCompaction.active, backgroundWaitPending, backgroundWaitLabel]);
+      return { serverId: resolvedServerId, agentId };
+    }, [agentId, hasBackgroundWaits, isTurnActive, projectedCompaction.active, resolvedServerId]);
     const turnFooterNode = useMemo(() => {
       // A compaction is running state even without a foreground turn: a manual
       // `/compact` is a daemon-handled command, so turn liveness alone would

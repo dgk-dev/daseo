@@ -59,6 +59,12 @@ vi.mock("@/components/retained-panel", () => ({
   useRetainedPanelActive: () => true,
 }));
 
+vi.mock("@/background-progress/background-wait-line", () => ({
+  BackgroundWaitLine: ({ serverId, agentId }: { serverId: string; agentId: string }) => (
+    <span data-testid="background-wait-line">{`${serverId} ${agentId}`}</span>
+  ),
+}));
+
 import { TurnFooter } from "./turn-footer";
 
 const unusedRunningTurnStrategy = null as unknown as React.ComponentProps<
@@ -169,37 +175,29 @@ describe("TurnFooter", () => {
     return container;
   }
 
-  it("shows the spinner and the newest wait with the others counted for an agent waiting in background", () => {
-    const footer = renderFooter({ backgroundWait: { label: "web build", moreCount: 2 } });
+  it("shows the wait line for an agent waiting in background, without running-turn controls", () => {
+    const footer = renderFooter({ backgroundWait: { serverId: "host", agentId: "agent" } });
 
-    const indicator = footer.querySelector('[data-testid="turn-background-wait-indicator"]');
-    expect(indicator?.querySelector('[data-testid="running-turn-loader"]')).not.toBeNull();
-    expect(
-      indicator?.querySelector('[data-testid="turn-background-wait-label"]')?.textContent,
-    ).toBe('message.backgroundWait.waiting {"label":"web build +2"}');
-    expect(indicator?.querySelector('[data-testid="running-turn-fork"]')).toBeNull();
-    expect(indicator?.querySelector('[data-testid="running-turn-timestamp"]')).toBeNull();
+    expect(footer.querySelector('[data-testid="background-wait-line"]')?.textContent).toBe(
+      "host agent",
+    );
+    expect(footer.querySelector('[data-testid="running-turn-fork"]')).toBeNull();
+    expect(footer.querySelector('[data-testid="running-turn-timestamp"]')).toBeNull();
   });
 
-  it("names a single wait without a count, and falls back when the wait has no description", () => {
-    const single = renderFooter({ backgroundWait: { label: "deploy log", moreCount: 0 } });
-    expect(single.querySelector('[data-testid="turn-background-wait-label"]')?.textContent).toBe(
-      'message.backgroundWait.waiting {"label":"deploy log"}',
-    );
-    act(() => root?.unmount());
-    root = null;
-    container?.remove();
-
-    const unlabeled = renderFooter({ backgroundWait: { label: null, moreCount: 0 } });
-    expect(unlabeled.querySelector('[data-testid="turn-background-wait-label"]')?.textContent).toBe(
-      "message.backgroundWait.waitingUnlabeled",
-    );
+  it("leaves the wait line out while a turn runs", () => {
+    const footer = renderFooter({
+      isRunning: true,
+      backgroundWait: { serverId: "host", agentId: "agent" },
+    });
+    expect(footer.querySelector('[data-testid="background-wait-line"]')).toBeNull();
+    expect(footer.querySelector('[data-testid="turn-working-indicator"]')).not.toBeNull();
   });
 
   it("renders nothing for an idle agent without background waits", () => {
     const footer = renderFooter({ backgroundWait: null });
 
-    expect(footer.querySelector('[data-testid="turn-background-wait-indicator"]')).toBeNull();
+    expect(footer.querySelector('[data-testid="background-wait-line"]')).toBeNull();
     expect(footer.querySelector('[data-testid="turn-working-indicator"]')).toBeNull();
     expect(footer.textContent).toBe("");
   });

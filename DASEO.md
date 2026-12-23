@@ -463,7 +463,7 @@ exception: it uses `sh.paseo.dgk` for parallel install.
     Agent-finished and schedule rows are unchanged. The app shows agent state elsewhere only as
     dot, ring, and icon, so the waiting text lives in the conversation's bottom progress row: an
     idle agent with pending waits shows the spinner and `백그라운드 대기 중 · <newest label> +N`
-    below the last answer's actions (`TurnFooter` `backgroundWait`). "Archive finished subagents"
+    below the last answer's actions (`TurnFooter` `backgroundWait`). Delta 180 replaced that text. "Archive finished subagents"
     never counts or archives an idle managed subagent with pending waits, whatever its attention
     state (an old unread "finished" survives a later run). Key files: `packages/protocol/src/agent-state-bucket.ts`,
     `messages.ts` (`AgentBackgroundWaitsPayloadSchema`), `providers/pi/agent.ts`
@@ -4286,6 +4286,33 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        no cookie, IndexedDB or local storage row; they are deleted by hand with this release. Do not
        add a `fromPartition` call with a per-tab name.
      - **Key files:** `packages/desktop/src/main.ts`, `packages/desktop/src/features/browser-profile.ts`.
+
+164. **The background line shows evidence, not a spinner** (delta 180) — on 2026-12-23
+     David-Daniel could not tell from `Waiting in background · <label>` whether a script or deploy
+     moved or was stuck. Of 53 times he had asked in ten weeks, 36 were about subagents, and in 19
+     the work was in fact dead, blocked, idle, or finished and unreported. - **What shows.** The line under a finished turn reads `<label> 4/7 · 3min 12s · 8s ago <last
+output>` and opens to all waits. Words are English in every locale; labels and output stay as
+     they are. States come from timestamps in the app, so passing time needs no message: moving,
+     working (CPU or repeats only), same output (5 min, 15 min inside a reported stage), no change
+     (5 min), a timed sleep's countdown, not checked (host offline, or nobody looked for 90 s),
+     lost. Only the first two and the countdown spin. Subagent rows add the last action, its age,
+     and plan steps; one without any sign for 10 min turns to the warning colour. One
+     line shows the wait that needs a look first (lost, no change, same output), and a deliberate
+     timer only when nothing else waits. - **Why no percentage or ETA from past runs.** A backtest of 2,536 runs: a bar at 50% meant 14
+     to 95% real, and 59% of runs reached 100% before they ended. A number shows only when the
+     work counts itself. - **Where the facts come from.** pi-local's `wait_for` publishes them with
+     `ctx.ui.setStatus("wait_for", <JSON>)` (its README, "Progress facts"): last change, last
+     output, last sign of life, latest line, and what a command reports in a
+     `::progress done=4 total=7 stage=building` line. They are three separate times because a
+     wasted scan ran 21 min at 99.6% CPU and a broken check printed `parse-error` for 25 min. - **Traps.** Progress travels as the manager event `agent_progress`, never `agent_state`: a
+     report about a wait must not touch `updatedAt`, the idle unloader's clock (delta 33), or the
+     20-minute silence notice (delta 54). `backgroundWaits` can now be present with `pending: 0`
+     and `lost` entries, so test `pending`, not the object. Lost waits clear when the next turn
+     starts. - **Plan steps** are the checkboxes of the file named in `Implement the plan at <path>` (with
+     `Lane: X`, `progress-X.md` beside it), read only under `~/.pi/agent/plans`; without a plan
+     file, the agent's task list. - **Key files:** `packages/app/src/background-progress/`, `packages/app/src/subagents/`,
+     `packages/server/src/server/agent/{work-pulse,plan-steps,lost-background-waits}.ts`,
+     `providers/pi/wait-status.ts`, `packages/protocol/src/messages.ts`.
 
 ## Local reliability contracts
 

@@ -171,6 +171,7 @@ import {
   readMemoryPressureLevel,
 } from "./agent/idle-agent-unloader.js";
 import { setFinishWatcherJournal, unarchiveAgentState } from "./agent/agent-prompt.js";
+import { restoreLostBackgroundWaits } from "./agent/lost-background-waits.js";
 import { RestartRecoveryJournal } from "./agent/restart-recovery.js";
 import {
   deliverRecoveryNotice,
@@ -1022,6 +1023,9 @@ export async function createPaseoDaemon(
   // Local fork (DASEO.md delta 44): journal what a restart would silently drop.
   const recoveryJournal = new RestartRecoveryJournal({ paseoHome: config.paseoHome, logger });
   const previousRecoveryJournal = await recoveryJournal.takePrevious();
+  restoreLostBackgroundWaits(previousRecoveryJournal, (agentId, lost) =>
+    agentManager.recordLostBackgroundWaits(agentId, lost),
+  );
   setFinishWatcherJournal(recoveryJournal);
   const recoveryDeps = { journal: recoveryJournal, agentManager, agentStorage, logger };
   const detachRecoveryJournal = agentManager.subscribe(

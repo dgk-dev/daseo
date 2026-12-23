@@ -7,9 +7,33 @@ import { formatTerminalDuration } from "@/agent-stream/terminal-duration";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useHeldWaits } from "@/background-progress/held-waits";
+import {
+  WORK_LIST_MAX_HEIGHT,
+  WORK_LIST_STACKED_BELOW,
+  WORK_LIST_STACKED_MAX_HEIGHT,
+} from "@/background-progress/list-layout";
+import { formatCoarseDuration, type ProgressTone } from "@/background-progress/wait-progress";
+import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { isNative } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
-import type { SubagentRow } from "./select";
+import {
+  selectLeadIdleSince,
+  useHasSubagentProgress,
+  useSubagentProgressFacts,
+  type SubagentRow,
+} from "./select";
+import {
+  countStillSubagents,
+  deriveSubagentRowProgress,
+  NOT_PICKED_UP_AFTER_MS,
+  subagentMarkGlyph,
+  subagentMarkWord,
+  type SubagentRowMark,
+  type SubagentRowProgress,
+} from "./row-progress";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { useClockNow } from "@/components/braille-spinner/clock";
@@ -20,11 +44,8 @@ import {
   formatTrackHeaderText,
   resolveSubagentRowDurationMs,
   resolveSubagentRowState,
-  SUBAGENT_STATE_GLYPH,
-  SUBAGENT_STATE_WORD,
   summarizeSubagentTrack,
   type SubagentRowState,
-  type SubagentTrackSummary,
   type TrackHeaderTone,
 } from "./track-presentation";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
@@ -48,6 +69,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 export interface SubagentsTrackProps {
+  serverId: string;
+  parentAgentId: string;
   rows: SubagentRow[];
   onOpenSubagent: (id: string) => void;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
@@ -56,8 +79,6 @@ export interface SubagentsTrackProps {
   archiveFinishedStatus?: ArchiveFinishedStatus;
   onDetachSubagent?: (id: string) => void;
 }
-
-const SUBAGENTS_LIST_MAX_HEIGHT = 200;
 
 function headerToggleStyle({
   hovered,
@@ -81,7 +102,11 @@ const STATE_STYLE = {
   done: "stateDone",
   error: "stateError",
   canceled: "stateMuted",
-} as const satisfies Record<SubagentRowState, string>;
+  same: "stateWaiting",
+  quiet: "stateWaiting",
+  unchecked: "stateMuted",
+  lost: "stateError",
+} as const satisfies Record<SubagentRowMark, string>;
 
 // The running row's cell is the spinner, so only the still states have a glyph style.
 const GLYPH_STYLE = {
@@ -89,53 +114,114 @@ const GLYPH_STYLE = {
   done: "glyphDone",
   error: "glyphError",
   canceled: "glyphMuted",
-} as const satisfies Record<Exclude<SubagentRowState, "running">, string>;
+  same: "glyphWaiting",
+  quiet: "glyphWaiting",
+  unchecked: "glyphMuted",
+  lost: "glyphError",
+} as const satisfies Record<Exclude<SubagentRowMark, "running">, string>;
+
+/** The colour alone, for a piece inside a running text. */
+const STATE_TONE_STYLE = {
+  running: "toneAccent",
+  waiting: "toneWarning",
+  done: "toneMuted",
+  error: "toneDestructive",
+  canceled: "toneMuted",
+  same: "toneWarning",
+  quiet: "toneWarning",
+  unchecked: "toneMuted",
+  lost: "toneDestructive",
+} as const satisfies Record<SubagentRowMark, string>;
+
+const DETAIL_TONE_STYLE = {
+  muted: "toneMuted",
+  warning: "toneWarning",
+  destructive: "toneDestructive",
+} as const satisfies Record<ProgressTone, string>;
+
+const DETAIL_STYLE = {
+  muted: "detailMuted",
+  warning: "detailWarning",
+  destructive: "detailDestructive",
+} as const satisfies Record<ProgressTone, string>;
 
 /**
  * `[⠹] Running 1/3  2min 13s` while anything runs, a muted `[+] 3 subagents · done` otherwise.
- * Only this label re-renders on the shared clock's second; the track around it does not, and the
- * spinner moves on its own (components/braille-spinner).
+ * Only this control re-renders on the shared clock's second and on the subagents' reports; the
+ * track around it does not, and the spinner moves on its own (components/braille-spinner).
  */
-function TrackHeaderLabel({ summary }: { summary: SubagentTrackSummary }): ReactElement {
+function TrackHeaderToggle({
+  serverId,
+  rows,
+  agentIds,
+  expanded,
+  isNarrow,
+  onToggle,
+}: {
+  serverId: string;
+  rows: SubagentRow[];
+  agentIds: readonly string[];
+  expanded: boolean;
+  isNarrow: boolean;
+  onToggle: () => void;
+}): ReactElement {
   const panelActive = useRetainedPanelActive();
+  const hostConnected = useHostRuntimeIsConnected(serverId);
+  const factsById = useSubagentProgressFacts(serverId, agentIds);
+  const summary = summarizeSubagentTrack(rows);
   const startedAt = summary.oldestRunningStartedAt;
   const now = useClockNow(panelActive && startedAt !== null);
-  const elapsedLabel =
-    startedAt === null ? null : formatTerminalDuration(Math.max(0, now - startedAt));
-  const segments = buildTrackHeader(summary, elapsedLabel);
+  const still = countStillSubagents({ rows, factsById, hostConnected, now });
+  // On a phone the seconds give way to the counts of rows that need a look.
+  const formatElapsed =
+    isNarrow && still.quiet + still.lost > 0 ? formatCoarseDuration : formatTerminalDuration;
+  const elapsedLabel = startedAt === null ? null : formatElapsed(Math.max(0, now - startedAt));
+  const segments = buildTrackHeader(summary, elapsedLabel, still);
   const [first, ...rest] = segments;
   const spinnerFirst = first?.tone === "spinner";
   const textSegments = spinnerFirst ? rest : segments;
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
-    <View style={styles.headerLabelRow} testID="subagents-track-header-label">
-      {spinnerFirst ? (
-        <>
-          <Text style={styles.headerPrompt} selectable={false} dataSet={CODE_SURFACE_DATASET}>
-            [
-          </Text>
-          <HeaderSpinner />
-        </>
-      ) : null}
-      <Text style={styles.headerLabel} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
-        {/* The closing bracket shares the text run, so the space after it does not collapse. */}
+    <Pressable
+      accessibilityRole="button"
+      // The ticking time is left out so it is not re-announced every second.
+      accessibilityLabel={formatTrackHeaderText(buildTrackHeader(summary, null, still))}
+      accessibilityState={accessibilityState}
+      aria-expanded={expanded}
+      testID="subagents-track-header"
+      onPress={onToggle}
+      style={headerToggleStyle}
+    >
+      <View style={styles.headerLabelRow} testID="subagents-track-header-label">
         {spinnerFirst ? (
-          <Text style={styles.headerPrompt} dataSet={CODE_SURFACE_DATASET}>
-            ]
-          </Text>
+          <>
+            <Text style={styles.headerPrompt} selectable={false} dataSet={CODE_SURFACE_DATASET}>
+              [
+            </Text>
+            <HeaderSpinner />
+          </>
         ) : null}
-        {textSegments.map((segment) => (
-          <Text key={segment.tone + segment.text} style={styles[HEADER_TONE_STYLE[segment.tone]]}>
-            {segment.text}
-          </Text>
-        ))}
-      </Text>
-    </View>
+        <Text style={styles.headerLabel} numberOfLines={1} dataSet={CODE_SURFACE_DATASET}>
+          {/* The closing bracket shares the text run, so the space after it does not collapse. */}
+          {spinnerFirst ? (
+            <Text style={styles.headerPrompt} dataSet={CODE_SURFACE_DATASET}>
+              ]
+            </Text>
+          ) : null}
+          {textSegments.map((segment) => (
+            <Text key={segment.tone + segment.text} style={styles[HEADER_TONE_STYLE[segment.tone]]}>
+              {segment.text}
+            </Text>
+          ))}
+        </Text>
+      </View>
+    </Pressable>
   );
 }
 
 /** The leading cell: the braille spinner while the row runs, the state's glyph otherwise. */
-function SubagentStateGlyph({ state }: { state: SubagentRowState }): ReactElement {
-  if (state === "running") {
+function SubagentStateGlyph({ mark }: { mark: SubagentRowMark }): ReactElement {
+  if (mark === "running") {
     // The same role and name the row's loader had before the glyph replaced it.
     return (
       <View
@@ -150,14 +236,14 @@ function SubagentStateGlyph({ state }: { state: SubagentRowState }): ReactElemen
   return (
     <View style={styles.glyphCell}>
       <Text
-        style={styles[GLYPH_STYLE[state]]}
+        style={styles[GLYPH_STYLE[mark]]}
         dataSet={CODE_SURFACE_DATASET}
         selectable={false}
         // The state word next to it carries the meaning.
         aria-hidden
-        testID={`subagents-track-glyph-${state}`}
+        testID={`subagents-track-glyph-${mark}`}
       >
-        {SUBAGENT_STATE_GLYPH[state]}
+        {subagentMarkGlyph(mark)}
       </Text>
     </View>
   );
@@ -189,6 +275,8 @@ function SubagentRowTime({
 }
 
 export function SubagentsTrack({
+  serverId,
+  parentAgentId,
   rows,
   onOpenSubagent,
   onOpenProviderSubagent,
@@ -204,6 +292,17 @@ export function SubagentsTrack({
     setExpanded((current) => !current);
   }, []);
 
+  const agentIds = useMemo(() => rows.map((row) => row.id), [rows]);
+  const hasProgress = useHasSubagentProgress(serverId, agentIds);
+  const isCompact = useIsCompactFormFactor();
+  const { onLayout, isBelow: isNarrow } = useContainerWidthBelow(WORK_LIST_STACKED_BELOW, {
+    initialIsBelow: isCompact,
+  });
+  const progressLayout = resolveProgressLayout(hasProgress, isNarrow);
+  const leadIdleSince = useSessionStore((state) =>
+    selectLeadIdleSince(state, { serverId, parentAgentId }),
+  );
+
   const surfaceStyle = useMemo(
     () => [styles.surface, expanded && styles.surfaceExpanded],
     [expanded],
@@ -213,7 +312,6 @@ export function SubagentsTrack({
     () => [styles.header, expanded ? styles.headerDivider : styles.headerCollapsed],
     [expanded],
   );
-  const headerAccessibilityState = useMemo(() => ({ expanded }), [expanded]);
 
   const isArchivingFinished = archiveFinishedStatus.kind === "archiving";
   const isArchiveFinishedFailed = archiveFinishedStatus.kind === "failed";
@@ -221,27 +319,24 @@ export function SubagentsTrack({
     return null;
   }
 
-  const summary = summarizeSubagentTrack(rows);
-  // The accessible name leaves the ticking time out so it is not re-announced every second.
-  const headerLabel = formatTrackHeaderText(buildTrackHeader(summary, null));
+  // A running sibling will still wake the lead, so nothing is left lying yet.
+  const isAnyRunning = rows.some((row) => resolveSubagentRowState(row) === "running");
   const finishedCount = countFinishedSubagents(rows);
   const showArchiveFinished = finishedCount > 0 || isArchivingFinished || isArchiveFinishedFailed;
 
   return (
-    <View style={styles.outer} testID="subagents-track">
+    <View style={styles.outer} onLayout={onLayout} testID="subagents-track">
       <View style={styles.track}>
         <View style={surfaceStyle}>
           <View style={headerContainerStyle}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={headerLabel}
-              accessibilityState={headerAccessibilityState}
-              testID="subagents-track-header"
-              onPress={toggleExpanded}
-              style={headerToggleStyle}
-            >
-              <TrackHeaderLabel summary={summary} />
-            </Pressable>
+            <TrackHeaderToggle
+              serverId={serverId}
+              rows={rows}
+              agentIds={agentIds}
+              expanded={expanded}
+              isNarrow={isNarrow}
+              onToggle={toggleExpanded}
+            />
             {showArchiveFinished && onArchiveFinished ? (
               <View style={styles.headerAction}>
                 <SubagentActionButton
@@ -277,7 +372,7 @@ export function SubagentsTrack({
           </View>
           {expanded ? (
             <ScrollView
-              style={styles.scroll}
+              style={progressLayout === "stacked" ? styles.scrollStacked : styles.scroll}
               contentContainerStyle={styles.scrollContent}
               showsVerticalScrollIndicator={false}
               nestedScrollEnabled
@@ -285,7 +380,10 @@ export function SubagentsTrack({
               {rows.map((row) => (
                 <SubagentsTrackRow
                   key={row.id}
+                  serverId={serverId}
                   row={row}
+                  progressLayout={progressLayout}
+                  leadIdleSince={isAnyRunning ? null : leadIdleSince}
                   onOpenSubagent={onOpenSubagent}
                   onOpenProviderSubagent={onOpenProviderSubagent}
                   onArchiveSubagent={onArchiveSubagent}
@@ -300,8 +398,49 @@ export function SubagentsTrack({
   );
 }
 
-interface SubagentsTrackRowProps {
+/** `none` is the plain row of an older host; `stacked` puts the detail under the name. */
+type ProgressLayout = "none" | "column" | "stacked";
+
+function resolveProgressLayout(hasProgress: boolean, isNarrow: boolean): ProgressLayout {
+  if (!hasProgress) return "none";
+  return isNarrow ? "stacked" : "column";
+}
+
+/** The row's report on the shared clock. Ticks only where the words depend on the time. */
+function useSubagentRowProgress(input: {
+  serverId: string;
   row: SubagentRow;
+  leadIdleSince: number | null;
+}): SubagentRowProgress {
+  const { serverId, row, leadIdleSince } = input;
+  const panelActive = useRetainedPanelActive();
+  const hostConnected = useHostRuntimeIsConnected(serverId);
+  const agentIds = useMemo(() => [row.id], [row.id]);
+  const facts = useSubagentProgressFacts(serverId, agentIds).get(row.id);
+  const endedAt = row.endedAt?.getTime();
+  const mayBeNotPickedUp =
+    leadIdleSince !== null &&
+    endedAt !== undefined &&
+    endedAt - leadIdleSince >= NOT_PICKED_UP_AFTER_MS;
+  const waits = facts?.backgroundWaits ?? (row.kind === "paseo" ? row.backgroundWaits : undefined);
+  const now = useClockNow(
+    panelActive && (facts !== undefined || waits !== undefined || mayBeNotPickedUp),
+  );
+  const backgroundWaits = useHeldWaits(waits, now);
+  return deriveSubagentRowProgress({
+    row,
+    facts: { ...facts, backgroundWaits },
+    hostConnected,
+    leadIdleSince,
+    now,
+  });
+}
+
+interface SubagentsTrackRowProps {
+  serverId: string;
+  row: SubagentRow;
+  progressLayout: ProgressLayout;
+  leadIdleSince: number | null;
   onOpenSubagent: (id: string) => void;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
   onArchiveSubagent: (id: string) => void;
@@ -309,7 +448,10 @@ interface SubagentsTrackRowProps {
 }
 
 function SubagentsTrackRow({
+  serverId,
   row,
+  progressLayout,
+  leadIdleSince,
   onOpenSubagent,
   onOpenProviderSubagent,
   onArchiveSubagent,
@@ -320,6 +462,8 @@ function SubagentsTrackRow({
   const [hovered, setHovered] = useState(false);
   const presentation = useMemo(() => buildSubagentRowPresentationData(row), [row]);
   const state = resolveSubagentRowState(row);
+  const progress = useSubagentRowProgress({ serverId, row, leadIdleSince });
+  const isStacked = progressLayout === "stacked";
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const handlePress = useCallback(() => {
@@ -353,37 +497,154 @@ function SubagentsTrackRow({
       >
         {({ pressed }) => (
           <View style={hovered || pressed ? styles.rowActive : styles.row}>
-            <SubagentStateGlyph state={state} />
-            <Text style={styles.rowLabel} numberOfLines={1}>
-              {displayLabel}
-            </Text>
-            {presentation.subtitle ? (
-              <Text style={styles.rowSubtitle} numberOfLines={1}>
-                {presentation.subtitle}
+            <View style={styles.rowLine}>
+              <SubagentStateGlyph mark={progress.mark} />
+              <Text style={styles.rowLabel} numberOfLines={1}>
+                {displayLabel}
               </Text>
-            ) : null}
-            <Text
-              style={styles[STATE_STYLE[state]]}
-              dataSet={CODE_SURFACE_DATASET}
-              numberOfLines={1}
-              testID={`subagents-track-state-${row.id}`}
-            >
-              {SUBAGENT_STATE_WORD[state]}
-            </Text>
-            <SubagentRowTime row={row} state={state} />
-            {row.kind === "paseo" ? (
-              <SubagentRowActions
-                rowId={row.id}
-                displayLabel={displayLabel}
-                visible={actionsVisible}
-                onDetachPress={onDetachSubagent ? handleDetachPress : undefined}
-                onArchivePress={handleArchivePress}
+              {isStacked ? null : (
+                <SubagentRowColumns
+                  row={row}
+                  state={state}
+                  subtitle={presentation.subtitle}
+                  progress={progress}
+                  hasCountColumn={progressLayout === "column"}
+                />
+              )}
+              {progressLayout === "column" ? (
+                <View style={styles.detailColumn}>
+                  <SubagentRowDetail rowId={row.id} progress={progress} />
+                </View>
+              ) : null}
+              {row.kind === "paseo" ? (
+                <SubagentRowActions
+                  rowId={row.id}
+                  displayLabel={displayLabel}
+                  visible={actionsVisible}
+                  onDetachPress={onDetachSubagent ? handleDetachPress : undefined}
+                  onArchivePress={handleArchivePress}
+                />
+              ) : null}
+            </View>
+            {isStacked ? (
+              <SubagentRowFacts
+                row={row}
+                state={state}
+                subtitle={presentation.subtitle}
+                progress={progress}
               />
             ) : null}
           </View>
         )}
       </Pressable>
     </View>
+  );
+}
+
+interface SubagentRowFactsProps {
+  row: SubagentRow;
+  state: SubagentRowState;
+  subtitle: string;
+  progress: SubagentRowProgress;
+}
+
+/** The facts beside the name, each in a column of its own. */
+function SubagentRowColumns({
+  row,
+  state,
+  subtitle,
+  progress,
+  hasCountColumn,
+}: SubagentRowFactsProps & { hasCountColumn: boolean }): ReactElement {
+  return (
+    <>
+      {subtitle ? (
+        <Text style={styles.rowSubtitle} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      ) : null}
+      {hasCountColumn ? (
+        <Text
+          style={styles.countColumn}
+          dataSet={CODE_SURFACE_DATASET}
+          testID={`subagents-track-count-${row.id}`}
+        >
+          {progress.count}
+        </Text>
+      ) : null}
+      <Text
+        style={styles[STATE_STYLE[progress.mark]]}
+        dataSet={CODE_SURFACE_DATASET}
+        numberOfLines={1}
+        testID={`subagents-track-state-${row.id}`}
+      >
+        {subagentMarkWord(progress.mark)}
+      </Text>
+      <SubagentRowTime row={row} state={state} />
+    </>
+  );
+}
+
+/** `Running · 6/8 · 29min · 20s ago · browser_screenshot` under the name, on two lines at most. */
+function SubagentRowFacts({ row, state, subtitle, progress }: SubagentRowFactsProps): ReactElement {
+  const panelActive = useRetainedPanelActive();
+  const now = useClockNow(panelActive && (state === "running" || state === "waiting"));
+  const durationMs = resolveSubagentRowDurationMs(row, now);
+  return (
+    <Text style={styles.stackedFacts} numberOfLines={2} dataSet={CODE_SURFACE_DATASET}>
+      <Text
+        style={styles[STATE_TONE_STYLE[progress.mark]]}
+        testID={`subagents-track-state-${row.id}`}
+      >
+        {subagentMarkWord(progress.mark)}
+      </Text>
+      {progress.count ? (
+        <>
+          {" · "}
+          <Text style={styles.toneCount} testID={`subagents-track-count-${row.id}`}>
+            {progress.count}
+          </Text>
+        </>
+      ) : null}
+      {durationMs === null ? null : (
+        <>
+          {" · "}
+          <Text testID={`subagents-track-time-${row.id}`}>{formatCoarseDuration(durationMs)}</Text>
+        </>
+      )}
+      {subtitle ? ` · ${subtitle}` : null}
+      {progress.detail ? (
+        <>
+          {" · "}
+          <Text
+            style={styles[DETAIL_TONE_STYLE[progress.detailTone]]}
+            testID={`subagents-track-detail-${row.id}`}
+          >
+            {progress.detail}
+          </Text>
+        </>
+      ) : null}
+    </Text>
+  );
+}
+
+function SubagentRowDetail({
+  rowId,
+  progress,
+}: {
+  rowId: string;
+  progress: SubagentRowProgress;
+}): ReactElement | null {
+  if (!progress.detail) return null;
+  return (
+    <Text
+      style={styles[DETAIL_STYLE[progress.detailTone]]}
+      numberOfLines={1}
+      dataSet={CODE_SURFACE_DATASET}
+      testID={`subagents-track-detail-${rowId}`}
+    >
+      {progress.detail}
+    </Text>
   );
 }
 
@@ -567,22 +828,24 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.destructive,
   },
   scroll: {
-    maxHeight: SUBAGENTS_LIST_MAX_HEIGHT,
+    maxHeight: WORK_LIST_MAX_HEIGHT,
+  },
+  scrollStacked: {
+    maxHeight: WORK_LIST_STACKED_MAX_HEIGHT,
   },
   scrollContent: {
     paddingVertical: theme.spacing[1],
   },
   row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
   },
-  rowActive: {
+  rowLine: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  rowActive: {
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
     backgroundColor: theme.colors.surface2,
@@ -675,6 +938,57 @@ const styles = StyleSheet.create((theme) => ({
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.xs,
     color: theme.colors.foregroundMuted,
+  },
+  // Five cells (`12/14`), kept on rows without steps so the words after it stay on one column.
+  countColumn: {
+    flexShrink: 0,
+    minWidth: Math.round(theme.fontSize.xs * 0.6 * 5),
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.promptPath,
+  },
+  detailColumn: {
+    flex: 1.4,
+    minWidth: 0,
+    paddingLeft: theme.spacing[2],
+  },
+  // Under the name: the glyph cell and its gap in.
+  stackedFacts: {
+    marginTop: theme.spacing[1],
+    marginLeft: Math.round(theme.fontSize.sm * 1.2) + theme.spacing[2],
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.foregroundMuted,
+  },
+  toneAccent: {
+    color: theme.colors.accent,
+  },
+  toneCount: {
+    color: theme.colors.promptPath,
+  },
+  toneMuted: {
+    color: theme.colors.foregroundMuted,
+  },
+  toneWarning: {
+    color: theme.colors.statusWarning,
+  },
+  toneDestructive: {
+    color: theme.colors.destructive,
+  },
+  detailMuted: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.foregroundMuted,
+  },
+  detailWarning: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.statusWarning,
+  },
+  detailDestructive: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.destructive,
   },
   actionClusterVisible: {
     flexDirection: "row",
