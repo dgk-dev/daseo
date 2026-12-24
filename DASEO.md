@@ -4010,8 +4010,8 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      `packages/server/src/server/agent/{agent-manager,lifecycle-command,timeline-projection}.ts`,
      `packages/server/src/server/session.ts`.
 
-157. **Coupang opens instead of its block page: Daseo tabs, links clicked on the Mac, and search
-     links on the phone** (delta 158) — the owner's report on 2026-12-06: Coupang links from
+157. **Coupang opens instead of its block page: Daseo tabs, and product and search links on the
+     phone** (delta 158) — the owner's report on 2026-12-06: Coupang links from
      agents ended on "요청하신 페이지의 사용권한이 없습니다", and agents' browser tabs were blocked too.
      - **Daseo browser tabs.** A product page in a Daseo tab with Electron's user agent was 403;
        the same tab with a plain Chrome user agent set through `browser_resize` was 200 (lead,
@@ -4041,20 +4041,12 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        cold-profile behaviour real Chrome shows as well (next point). Example.com in the same tab
        and a new window on iana.org kept the Electron identity in the header and `navigator`. An
        explicit iPhone user agent stayed in force on Coupang.
-     - **Links clicked on the Mac.** A link goes through `shell.openExternal` to the last active
-       Google Chrome profile. A Chrome profile that has not visited Coupang recently gets the block
-       page (title exactly `쿠팡!`) on a direct product URL, and reloading does not help; the
-       owner's blocks on 11-26, 12-02 and 12-03 were this (lead, Chrome history, three profiles).
-       Opening the home page and then the same URL loads the product. After a qualifying click
-       (http(s), coupang.com or a subdomain, path other than `/`, macOS), the opener looks for the
-       tab at 2.5 s and once more at 6 s. It runs one fixed AppleScript that takes every value as
-       an argument. A tab qualifies when its URL is `https://<host><path>` or that followed by
-       `?`, `#` or `/`, and its title is `쿠팡!`. The script then sets that tab, addressed by window
-       and tab id, to the home page, waits 3 s, and sets it back. There is at most one recovery per
-       click, and the IPC reply does not wait for it. Without Chrome, or with no blocked tab, the
-       script does nothing; errors go to the debug log. Verified with the module's own script on a
-       never-used Chrome profile: `쿠팡!` → product title in 3.2 s. A `link.coupang.com` share link
-       redirects to another path and is not matched.
+     - **Links clicked on the Mac: removed on 2026-12-24.** Until 0.5.197 the opener looked for the
+       clicked tab and, when it showed the block page (title `쿠팡!`), sent it to the Coupang home
+       page and back with one AppleScript. That passed the block in cold Chrome profiles in early
+       December. By 2026-12-24 every product page on the office line stayed 403 after the round
+       trip, so it only made the tab jump back and forth, and the owner asked for that to stop. The
+       link now opens in the default browser like any other.
      - **Phone search and product links.** The Coupang app (9.5.3) takes only `link.coupang.com`
        among https links. The share link opens a list headed "고객님을 위한 상품", not the product.
        `toAndroidAppUrl` now gives the app its own links. A search page (`/np/search` on
@@ -4077,9 +4069,8 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        `device-emulation.ts` (`applyUserAgentOverride`), `ipc.ts`
        (`preparePaseoBrowserSiteIdentity`), `packages/desktop/src/features/browser-profile.ts`
        (`browserProfileRequestHeaders`, product brand in `chromiumBrandVersionList`),
-       `packages/desktop/src/main.ts`, `packages/desktop/src/features/coupang-link-recovery.ts`,
-       `opener.ts`, `packages/app/src/utils/android-app-links.ts`, with tests in
-       `site-identity.test.ts`, `browser-profile.test.ts`, `coupang-link-recovery.test.ts`,
+       `packages/desktop/src/main.ts`, `packages/app/src/utils/android-app-links.ts`, with tests in
+       `site-identity.test.ts`, `browser-profile.test.ts`,
        `android-app-links.test.ts`, `open-external-url.test.ts`. Desktop changes need a Mac
        release; the phone change needs an APK.
 
