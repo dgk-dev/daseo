@@ -124,4 +124,61 @@ describe("deriveStreamTurnTiming", () => {
       durationMs: 5000,
     });
   });
+
+  it("keeps one clock through wakes and messages sent into the running turn", () => {
+    const minute = (value: number) => new Date(Date.UTC(2026, 11, 26, 0, value));
+    const wake: StreamItem = {
+      kind: "user_message",
+      id: "wake",
+      origin: "system",
+      text: "<paseo-system>\nwait_for: command w_1 exited pending=0\nWait event(build): exited with code 0\n</paseo-system>",
+      timestamp: minute(40),
+    };
+    const steer: StreamItem = {
+      kind: "user_message",
+      id: "steer",
+      text: "steer",
+      steering: true,
+      timestamp: minute(20),
+    };
+    const timing = deriveStreamTurnTiming({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail: [
+        user("u1", minute(0)),
+        assistant("a1", minute(10)),
+        steer,
+        assistant("a2", minute(30)),
+        wake,
+        assistant("a3", minute(45)),
+      ],
+      head: [],
+    });
+
+    const turn = { completedAt: minute(45), durationMs: 45 * 60_000 };
+    assert.deepEqual(timing.byAssistantId.get("a1"), turn);
+    assert.deepEqual(timing.byAssistantId.get("a3"), turn);
+  });
+
+  it("ends the turn at its last answer when a late wake leads to nothing", () => {
+    const answeredAt = new Date("2026-05-15T00:00:07.000Z");
+    const timing = deriveStreamTurnTiming({
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+      tail: [
+        user("u1", new Date("2026-05-15T00:00:00.000Z")),
+        assistant("a1", answeredAt),
+        {
+          kind: "user_message",
+          id: "late-wake",
+          origin: "system",
+          text: "<paseo-system>\nwait_for: file w_1 fired pending=0\n</paseo-system>",
+          timestamp: new Date("2026-05-15T01:00:00.000Z"),
+        },
+      ],
+      head: [],
+    });
+
+    assert.deepEqual(timing.byAssistantId.get("a1"), { completedAt: answeredAt, durationMs: 7000 });
+  });
 });

@@ -5,6 +5,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { requestArchiveSubagent, type ResolveArchiveSubagentDialogInput } from "./archive-subagent";
+import { selectUnfinishedWork } from "./unfinished-work";
 
 export { resolveArchiveSubagentDialog, requestArchiveSubagent } from "./archive-subagent";
 export type {
@@ -27,8 +28,16 @@ export function useArchiveSubagent(input: UseArchiveSubagentInput): (subagentId:
       void requestArchiveSubagent(
         { serverId, subagentId },
         {
-          getSubagent: (id): ResolveArchiveSubagentDialogInput | undefined =>
-            useSessionStore.getState().sessions[serverId]?.agents?.get(id),
+          getSubagent: (id): ResolveArchiveSubagentDialogInput | undefined => {
+            const state = useSessionStore.getState();
+            const agent = state.sessions[serverId]?.agents?.get(id);
+            if (!agent) return undefined;
+            return {
+              title: agent.title,
+              status: agent.status,
+              unfinished: selectUnfinishedWork(state, serverId, id),
+            };
+          },
           confirm: confirmDialog,
           archiveAgent,
           reportError: (error) => {

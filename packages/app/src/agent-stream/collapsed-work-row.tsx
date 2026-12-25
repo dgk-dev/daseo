@@ -9,11 +9,17 @@ import { formatWorkActivity } from "./collapsed-work";
 const HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
 
 /**
- * Codex-style summary of a completed turn's collapsed activity, rendered right
- * above the turn's final assistant message. The row itself toggles the hidden
- * work items back into the transcript.
+ * Codex-style summary of collapsed activity, rendered right above the answer it
+ * led to, or below the message that asked for it when no answer followed. The
+ * row itself toggles the hidden work items back into the transcript.
  */
-export const CollapsedWorkRow = memo(function CollapsedWorkRow({ turnKey }: { turnKey: string }) {
+export const CollapsedWorkRow = memo(function CollapsedWorkRow({
+  turnKey,
+  side = "above",
+}: {
+  turnKey: string;
+  side?: "above" | "below";
+}) {
   const controller = useCollapsedWork();
   const workCount = controller?.getWorkCount(turnKey) ?? 0;
   const expanded = controller?.isExpanded(turnKey) ?? false;
@@ -40,7 +46,7 @@ export const CollapsedWorkRow = memo(function CollapsedWorkRow({ turnKey }: { tu
   const label = [spokenTitle, ...activityParts].join(" · ");
 
   return (
-    <View style={stylesheet.row}>
+    <View style={side === "above" ? stylesheet.rowAbove : stylesheet.rowBelow}>
       <Pressable
         onPress={handlePress}
         accessibilityRole="button"
@@ -66,12 +72,19 @@ export const CollapsedWorkRow = memo(function CollapsedWorkRow({ turnKey }: { tu
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
-  row: {
+  rowAbove: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-start",
     maxWidth: "100%",
     marginBottom: theme.spacing[3],
+  },
+  rowBelow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    marginTop: theme.spacing[3],
   },
   pressable: {
     flexDirection: "row",

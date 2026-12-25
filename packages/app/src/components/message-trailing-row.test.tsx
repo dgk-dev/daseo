@@ -166,7 +166,11 @@ const rewindCapabilities: AgentCapabilityFlags = {
 const getAnswer = () => "answer";
 const forkTurn = () => undefined;
 
-function renderUserMessage(isPending = false, message = "Ship the release"): HTMLDivElement {
+function renderUserMessage(
+  isPending = false,
+  message = "Ship the release",
+  isSteering = false,
+): HTMLDivElement {
   return mount(
     <UserMessage
       serverId="server-1"
@@ -177,6 +181,7 @@ function renderUserMessage(isPending = false, message = "Ship the release"): HTM
       capabilities={rewindCapabilities}
       client={null}
       isPending={isPending}
+      isSteering={isSteering}
     />,
   );
 }
@@ -199,6 +204,35 @@ describe("user prompt trailing row", () => {
 
     expect(getComputedStyle(row).opacity).toBe("0");
     expect(getComputedStyle(row).pointerEvents).toBe("none");
+  });
+});
+
+describe("pending label of a prompt", () => {
+  // jsdom has no layout; agent-consecutive-turns.spec.ts measures the heights.
+  it.each([
+    ["Ship the release", "a prompt with text"],
+    ["", "a prompt without text"],
+  ])("takes no space of its own, so nothing moves when it goes (%#)", (message) => {
+    const view = within(renderUserMessage(true, message));
+    const label = view.getByTestId("user-message-pending");
+
+    expect(view.getByTestId("user-message-band").contains(label)).toBe(false);
+    expect(getComputedStyle(label).position).toBe("absolute");
+    expect(within(renderUserMessage(false, message)).queryByTestId("user-message-pending")).toBe(
+      null,
+    );
+  });
+
+  it("stands where the steering label will stand for a prompt sent into a turn", () => {
+    const pending = within(renderUserMessage(true, "Also this", true));
+    const band = pending.getByTestId("user-message-band");
+    expect(band.contains(pending.getByTestId("user-message-pending"))).toBe(true);
+    expect(pending.getAllByTestId("user-message-pending")).toHaveLength(1);
+
+    const delivered = within(renderUserMessage(false, "Also this", true));
+    expect(delivered.getByTestId("user-message-band").textContent).toContain(
+      "Steering current task",
+    );
   });
 });
 

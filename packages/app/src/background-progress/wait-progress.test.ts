@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   deriveBackgroundWaits,
   deriveWaitRow,
+  fitProgressColumn,
   fitWaitLine,
   formatCoarseDuration,
   formatUnobservedWaits,
@@ -33,11 +34,11 @@ function item(
 }
 
 function read(
-  overrides: Partial<AgentBackgroundWaitItemPayload>,
+  overrides: Partial<Parameters<typeof deriveWaitRow>[0]["item"]>,
   host: { observedAt?: number; hostConnected?: boolean } = {},
 ): string {
   const row = deriveWaitRow({
-    item: item(overrides),
+    item: { ...item(), ...overrides },
     observedAt: "observedAt" in host ? host.observedAt : ago(2 * SECOND),
     hostConnected: host.hostConnected ?? true,
     now: NOW,
@@ -161,16 +162,33 @@ describe("a wait's state and words", () => {
     [
       "a timed wait at its end",
       { changedAt: ago(20 * MINUTE), activeAt: ago(20 * MINUTE), endsAt: ago(SECOND) },
-      "timer: ends in 0s",
+      "timer: ended 1s ago",
     ],
     [
       "a timed wait that outlived its end by 5 min",
       { changedAt: ago(20 * MINUTE), activeAt: ago(20 * MINUTE), endsAt: ago(5 * MINUTE) },
-      "quiet: no change for 5min",
+      "quiet: ended 5min ago",
+    ],
+    [
+      "nothing ever shown and no sign of life for long says so, without an alarm",
+      {
+        startedAt: ago(9 * MINUTE),
+        changedAt: ago(9 * MINUTE),
+        activeAt: ago(9 * MINUTE),
+      },
+      "silent: no output yet",
     ],
   ];
   it.each(cases)("%s", (_name, overrides, expected) => {
     expect(read(overrides)).toBe(expected);
+  });
+
+  it("does not alarm about a command that prints into /dev/null", () => {
+    const quiet = { changedAt: ago(7 * MINUTE), activeAt: ago(7 * MINUTE), outputDiscarded: true };
+    expect(read(quiet)).toBe("silent: no output to check");
+    expect(read({ ...quiet, outputAt: ago(7 * MINUTE) })).toBe("silent: no output to check");
+    expect(read({ ...quiet, activeAt: ago(SECOND) })).toBe("working: working");
+    expect(read({ ...quiet, outputDiscarded: false })).toBe("quiet: no change for 7min");
   });
 
   it("is not checked once the observer is older than 90 s, or the host is gone", () => {
@@ -251,6 +269,27 @@ describe("the waits of one agent", () => {
     expect(labels({ pending: 2, items: [timer("sleep"), timer("older sleep")] })[0]).toBe("sleep");
   });
 
+  it("leads with a wait that reports something before one that only just started", () => {
+    const started = (id: string, ms: number) =>
+      item({
+        id,
+        label: id,
+        startedAt: ago(ms),
+        changedAt: ago(ms),
+        activeAt: ago(ms),
+        outputAt: undefined,
+      });
+    const counting = item({ id: "counting", label: "counting", done: 4, total: 7 });
+    const printing = item({ id: "printing", label: "printing", outputAt: ago(SECOND) });
+    const fresh = started("fresh", SECOND);
+    const silent = started("silent", 9 * MINUTE);
+    const file = { ...started("file", 9 * MINUTE), stage: "watching file" };
+    expect(labels({ pending: 4, items: [fresh, silent, file, counting] })[0]).toBe("counting");
+    expect(labels({ pending: 2, items: [fresh, printing] })[0]).toBe("printing");
+    expect(labels({ pending: 3, items: [fresh, counting, quiet] })[0]).toBe("quiet");
+    expect(labels({ pending: 2, items: [fresh, silent] })[0]).toBe("fresh");
+  });
+
   it("counts the waits the host left out", () => {
     const derived = view({ pending: 11, items: [newest, older] });
     expect([derived.unlistedCount, countMoreWaits(derived)]).toEqual([9, 10]);
@@ -323,10 +362,36 @@ describe("fitWaitLine", () => {
     expect(fit(1000)).toEqual({ elapsed: true, note: true });
     expect(fit(400)).toEqual({ elapsed: false, note: true });
     expect(fit(250)).toEqual({ elapsed: false, note: false });
+    // The phone's width: the note would cut the name.
+    expect(fit(358)).toEqual({ elapsed: false, note: false });
+  });
+
+  it("shows the elapsed time as soon as it fits beside the count of other waits", () => {
+    const row = view({
+      items: [item({ label: "web build check", done: 4, total: 7, outputAt: ago(8 * SECOND) })],
+    }).rows[0];
+    expect(fit(332, row)).toEqual({ elapsed: true, note: true });
+    expect(fit(290, row)).toEqual({ elapsed: false, note: true });
   });
 
   it("keeps a short state's elapsed time on the narrowest phone", () => {
     const moving = view({ items: [item({ label: "푸시", done: 4, total: 7 })] }).rows[0];
     expect(fit(312, moving)).toEqual({ elapsed: true, note: true });
+  });
+});
+
+describe("fitProgressColumn", () => {
+  const column = (width: number, ...items: Array<Partial<AgentBackgroundWaitItemPayload>>) =>
+    fitProgressColumn({
+      width,
+      fontSize: 13,
+      rows: view({ pending: items.length, items: items.map(item) }).rows,
+    });
+
+  it("is as wide as the longest stage, within its limits", () => {
+    expect(column(836, { done: 4, total: 7 })).toBe(92);
+    expect(column(836, { done: 4, total: 7 }, { stage: "no deployment yet" })).toBe(133);
+    expect(column(1392, { stage: "x".repeat(80) })).toBe(240);
+    expect(column(600, { stage: "x".repeat(80) })).toBe(180);
   });
 });

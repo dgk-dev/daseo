@@ -65,6 +65,7 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
+const liveHeadRowStyle: ViewStyle = { flexDirection: "column-reverse" };
 
 interface HistoryRowDisplayVariants {
   regular?: StreamItem;
@@ -644,9 +645,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     // Stable render events read the latest expansion state; this revision makes
     // the memo invoke them again when that state changes.
     void liveHeadRowRevision;
-    const liveHeadRows = segments.liveHead.map((item, index) => (
-      <Fragment key={item.id}>{renderLiveHeadRow(item, index, segments.liveHead)}</Fragment>
-    ));
+    // The list header is drawn upright, while the history cells below it are inverted. So the
+    // newest-first live rows are turned back into reading order here, and each row stacks its
+    // own parts (footer, then content) the way a cell does.
+    const liveHeadRows = segments.liveHead
+      .map((item, index) => (
+        <View key={item.id} style={liveHeadRowStyle}>
+          {renderLiveHeadRow(item, index, segments.liveHead)}
+        </View>
+      ))
+      .toReversed();
     const liveAuxiliary = renderLiveAuxiliary();
     if (
       liveHeadRows.length === 0 &&

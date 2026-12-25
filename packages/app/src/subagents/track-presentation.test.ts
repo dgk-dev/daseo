@@ -4,6 +4,7 @@ import {
   buildSubagentRowPresentationData,
   buildTrackHeader,
   countFinishedSubagents,
+  formatTrackElapsed,
   formatTrackHeaderText,
   resolveRowLabel,
   resolveSubagentRowDurationMs,
@@ -94,15 +95,53 @@ describe("track header", () => {
     ];
     expect(buildTrackHeader(summarizeSubagentTrack(rows), null)).toEqual([
       { text: "[+] 3 subagents", tone: "muted" },
-      { text: " · done", tone: "muted" },
       { text: " · 2 failed", tone: "destructive" },
+      { text: " · 1 done", tone: "muted" },
     ]);
   });
 
   it("does not say done while a row waits on the user", () => {
     expect(header([row({ id: "a", needsInput: true }), row({ id: "b" })])).toBe(
-      "[+] 2 subagents · 1 waiting",
+      "[+] 2 subagents · 1 waiting · 1 done",
     );
+  });
+
+  it("names the rows that wait on the user or failed while others run", () => {
+    const rows = [
+      row({ id: "a", status: "running" }),
+      row({ id: "b", status: "running", needsInput: true }),
+      row({ id: "c", status: "error" }),
+    ];
+    expect(buildTrackHeader(summarizeSubagentTrack(rows), "1min 00s")).toEqual([
+      { text: "[⠿]", tone: "spinner" },
+      { text: " Running 1/3", tone: "strong" },
+      { text: "  1min 00s", tone: "muted" },
+      { text: " · 1 waiting", tone: "warning" },
+      { text: " · 1 failed", tone: "destructive" },
+    ]);
+  });
+
+  it("does not call canceled rows done", () => {
+    const canceled = nativeRow({ id: "a", status: "canceled" });
+    expect(header([canceled, row({ id: "b" })])).toBe("[+] 2 subagents · 1 canceled · 1 done");
+    expect(header([canceled])).toBe("[+] 1 subagent · 1 canceled");
+  });
+
+  it("gives the elapsed time up for counts that need a look on a narrow screen", () => {
+    const elapsed = (isNarrow: boolean, ...rows: SubagentRow[]) =>
+      formatTrackElapsed({
+        elapsedMs: 133_000,
+        isNarrow,
+        summary: summarizeSubagentTrack(rows),
+        still: { quiet: 0, same: 0, lost: 0, lostEnded: 0, still: 0 },
+      });
+    const running = row({ id: "a", status: "running" });
+    const waiting = row({ id: "b", needsInput: true });
+    const failed = row({ id: "c", status: "error" });
+    expect(elapsed(true, running)).toBe("2min 13s");
+    expect(elapsed(true, running, waiting)).toBe("2min");
+    expect(elapsed(true, running, waiting, failed)).toBeNull();
+    expect(elapsed(false, running, waiting, failed)).toBe("2min 13s");
   });
 
   it("counts the elapsed time from the oldest running row", () => {
@@ -165,6 +204,13 @@ describe("resolveSubagentRowDurationMs", () => {
 
   it("counts a working row from its creation to now", () => {
     expect(resolveSubagentRowDurationMs(row({ id: "a", status: "running" }), now)).toBe(133_000);
+  });
+
+  it("counts a row that waits on the user from its request, and shows no other time for it", () => {
+    const waiting = row({ id: "a", status: "running", needsInput: true });
+    expect(resolveSubagentRowDurationMs(waiting, now)).toBeNull();
+    const askedAt = new Date(now - 5_000);
+    expect(resolveSubagentRowDurationMs({ ...waiting, needsInputSince: askedAt }, now)).toBe(5_000);
   });
 
   it("shows a finished row's total up to its end", () => {

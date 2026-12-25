@@ -7,6 +7,8 @@ const STORAGE_KEY = "@paseo:replica-cache";
 export interface ReplicaCacheRecord {
   version?: number;
   hosts?: Array<{
+    /** Where the cached timelines are stored, the chat last in view first. */
+    timelineKeys?: Array<{ agentId: string; key: string }>;
     timeline?: {
       agentId?: string;
       items?: Array<Record<string, unknown>>;
@@ -55,18 +57,38 @@ async function readStoredValue(input: {
   });
 }
 
+/** The cache index, with the chat last in view read from its own record into `timeline`. */
 export async function readReplicaCache(page: Page): Promise<ReplicaCacheRecord | null> {
-  const raw = await page.evaluate(readStoredValue, {
-    databaseName: DATABASE_NAME,
-    storeName: STORE_NAME,
-    storageKey: STORAGE_KEY,
-  });
-  return raw ? (JSON.parse(raw) as ReplicaCacheRecord) : null;
+  const read = (storageKey: string) =>
+    page.evaluate(readStoredValue, {
+      databaseName: DATABASE_NAME,
+      storeName: STORE_NAME,
+      storageKey,
+    });
+  const raw = await read(STORAGE_KEY);
+  if (!raw) return null;
+  const cache = JSON.parse(raw) as ReplicaCacheRecord;
+  for (const host of cache.hosts ?? []) {
+    const key = host.timelineKeys?.[0]?.key;
+    const timeline = key ? await read(key) : null;
+    if (timeline) host.timeline = JSON.parse(timeline);
+  }
+  return cache;
 }
 
+/** Writes back what `readReplicaCache` returned, each chat to its own record. */
 export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): Promise<void> {
+  const records: Array<[key: string, raw: string]> = [];
+  const hosts = value.hosts?.map((host) => {
+    const key = host.timelineKeys?.[0]?.key;
+    if (!key || !host.timeline) return host;
+    records.push([key, JSON.stringify(host.timeline)]);
+    const { timeline: _timeline, ...indexed } = host;
+    return indexed;
+  });
+  records.push([STORAGE_KEY, JSON.stringify({ ...value, hosts })]);
   await page.evaluate(
-    async ({ databaseName, storeName, storageKey, raw }) => {
+    async ({ databaseName, storeName, entries }) => {
       const database = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open(databaseName, 1);
         request.addEventListener("success", () => resolve(request.result));
@@ -74,18 +96,13 @@ export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): 
       });
       await new Promise<void>((resolve, reject) => {
         const transaction = database.transaction(storeName, "readwrite");
-        transaction.objectStore(storeName).put(raw, storageKey);
+        for (const [key, raw] of entries) transaction.objectStore(storeName).put(raw, key);
         transaction.addEventListener("complete", () => resolve());
         transaction.addEventListener("error", () => reject(transaction.error));
         transaction.addEventListener("abort", () => reject(transaction.error));
       });
     },
-    {
-      databaseName: DATABASE_NAME,
-      storeName: STORE_NAME,
-      storageKey: STORAGE_KEY,
-      raw: JSON.stringify(value),
-    },
+    { databaseName: DATABASE_NAME, storeName: STORE_NAME, entries: records },
   );
 }
 

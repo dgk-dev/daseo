@@ -349,6 +349,7 @@ export async function runRestartRecovery(
   ) {
     deps.logger.warn({ writtenAt: previous.writtenAt }, "restart_recovery.journal_stale");
     result.skippedStale = true;
+    deps.journal.settleAllPrevious();
     // Notices still owed from before are at least as old; each drops itself as stale.
     await deliverOwedRecoveryNotices(deps, new Set());
     return result;
@@ -359,6 +360,7 @@ export async function runRestartRecovery(
   // Watchers first, so a child woken below reports its finish to its parent.
   for (const [childAgentId, watcher] of Object.entries(previous.watchers)) {
     const outcome = await recoverWatcher(deps, childAgentId, watcher, lostById.has(childAgentId));
+    deps.journal.settlePrevious("watchers", childAgentId);
     if (outcome === "rearmed") result.rearmed.push(childAgentId);
     if (outcome === "delivered") result.delivered.push(childAgentId);
   }
@@ -377,6 +379,7 @@ export async function runRestartRecovery(
         notices,
         logger: deps.logger,
       });
+      deps.journal.settlePrevious("heldFinishNotices", callerAgentId);
       result.heldRestored.push(callerAgentId);
     } catch (error) {
       deps.logger.error({ err: error, callerAgentId }, "restart_recovery.held_notices_failed");
@@ -385,7 +388,9 @@ export async function runRestartRecovery(
 
   for (const notice of lostById.values()) {
     if (await deliverRecoveryNotice(deps, notice)) result.notified.push(notice.agentId);
+    deps.journal.settlePrevious("agents", notice.agentId);
   }
+  deps.journal.settleAllPrevious();
   result.notified.push(...(await deliverOwedRecoveryNotices(deps, new Set(lostById.keys()))));
   deps.logger.info(
     {

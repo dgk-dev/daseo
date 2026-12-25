@@ -509,7 +509,7 @@ describe("collapseCompletedWork", () => {
     expect(result.items.map((entry) => entry.id)).toEqual([items[0]!.id, "answer"]);
   });
 
-  test("puts the summary row before the revealed answer, not after it", () => {
+  test("puts the work after a long answer in its own row below that answer", () => {
     const answer = "Detailed findings follow. ".repeat(30);
     const items = [
       item("user_message"),
@@ -523,9 +523,21 @@ describe("collapseCompletedWork", () => {
       expandedTurnKeys: NONE,
       keepLastTurnExpanded: false,
     });
-    // The anchor is the first visible assistant row, so the folded thought that
-    // preceded the answer is summarized above it rather than below.
-    expect(result.summaryTurnKeyByAssistantId.get("long-answer")).toBe("wrap-up");
+    // The thought led to the long answer and stands above it; the tool ran after it and stands
+    // above the wrap-up.
+    expect([...result.summaryTurnKeyByAssistantId]).toEqual([
+      ["long-answer", "long-answer"],
+      ["wrap-up", "wrap-up"],
+    ]);
+    expect(result.workCountByTurnKey.get("long-answer")).toBe(1);
+    expect(result.workCountByTurnKey.get("wrap-up")).toBe(1);
+
+    const opened = collapseCompletedWork({
+      items,
+      expandedTurnKeys: new Set(["wrap-up"]),
+      keepLastTurnExpanded: false,
+    });
+    expect(opened.items).toEqual([items[0], items[2], items[3], items[4]]);
   });
 
   test("keeps every block of the final logical assistant response visible", () => {
@@ -562,7 +574,7 @@ describe("collapseCompletedWork", () => {
     // The summary anchors before the first final block while the stable
     // provider message key survives renderer block promotion.
     expect([...result.summaryTurnKeyByAssistantId]).toEqual([["final-0", messageId]]);
-    expect(result.turnEndAssistantIdByTurnKey.get(messageId)).toBe("final-1");
+    expect(result.turnKeyByTurnEndAssistantId.get("final-1")).toBe(messageId);
   });
 
   test("falls back safely for Claude/Grok-style output without block metadata", () => {
@@ -671,7 +683,7 @@ describe("collapseCompletedWork", () => {
     expect(result.summaryTurnKeyByAssistantId.get("detailed-answer")).toBe("response-follow-up");
   });
 
-  test("keeps steering prompts inside the active turn while folding prior commentary", () => {
+  test("keeps the answer before a steering prompt beside it and folds the work", () => {
     const initial = item("user_message");
     const commentary = assistant("commentary", {
       text: "I am checking it.",
@@ -696,8 +708,9 @@ describe("collapseCompletedWork", () => {
       keepLastTurnExpanded: false,
     });
 
-    expect(result.items).toEqual([initial, steering, finalAnswer]);
-    expect(result.workCountByTurnKey.get("final-response")).toBe(2);
+    expect(result.items).toEqual([initial, commentary, steering, finalAnswer]);
+    expect([...result.summaryTurnKeyByAssistantId]).toEqual([["commentary", "commentary"]]);
+    expect(result.workCountByTurnKey.get("commentary")).toBe(1);
   });
 
   test("keeps commentary visible when a provider supplies no final answer", () => {
@@ -736,8 +749,8 @@ describe("collapseCompletedWork", () => {
       keepLastTurnExpanded: false,
     });
     expect(firstProjection.workCountByTurnKey.get(stableMessageId)).toBe(1);
-    expect(firstProjection.turnEndAssistantIdByTurnKey.get(stableMessageId)).toBe(
-      "live-final:block:1",
+    expect(firstProjection.turnKeyByTurnEndAssistantId.get("live-final:block:1")).toBe(
+      stableMessageId,
     );
 
     const canonicalItems = [
@@ -908,6 +921,216 @@ describe("collapseCompletedWork", () => {
     }
 
     expect(cases).toHaveLength(90);
+  });
+});
+
+/** The folded transcript as he reads it: rows and summary rows from top to bottom. */
+function readFolded(items: StreamItem[], opened: string[] = [], keepLastTurnExpanded = false) {
+  const result = collapseCompletedWork({
+    items,
+    expandedTurnKeys: new Set(opened),
+    keepLastTurnExpanded,
+  });
+  const describeRow = (key: string | undefined) =>
+    key === undefined
+      ? []
+      : [
+          `[${result.workCountByTurnKey.get(key)} in ${result.workDurationMsByTurnKey.get(key)! / 1000}s]`,
+        ];
+  return result.items.flatMap((entry) =>
+    describeRow(result.summaryTurnKeyByAssistantId.get(entry.id)).concat(
+      entry.id,
+      describeRow(result.summaryTurnKeyBelowItemId.get(entry.id)),
+    ),
+  );
+}
+
+function at(entry: StreamItem, seconds: number): StreamItem {
+  return { ...entry, timestamp: new Date(1_700_000_000_000 + seconds * 1000) };
+}
+
+function steer(id: string): StreamItem {
+  return { ...item("user_message", id), steering: true } as StreamItem;
+}
+
+function systemRow(id: string, body: string, steering: boolean): StreamItem {
+  return {
+    ...item("user_message", id),
+    text: `<paseo-system>\n${body}\n</paseo-system>`,
+    origin: "system",
+    ...(steering ? { steering: true } : {}),
+  } as StreamItem;
+}
+
+const WAKE_BODY = "wait_for: command w_1 exited pending=0\nWait event(build): exited with code 0";
+const AGENT_BODY = "Agent a1 (Implement) finished.";
+
+describe("a turn he sent messages into", () => {
+  const steered = [
+    at(item("user_message", "prompt"), 0),
+    at(item("thought", "think-1"), 10),
+    at(assistant("answer-1"), 20),
+    at(item("tool_call", "tool-1"), 30),
+    at(steer("steer-1"), 40),
+    at(item("tool_call", "tool-2"), 50),
+    at(assistant("narration"), 60),
+    at(item("tool_call", "tool-3"), 70),
+    at(assistant("answer-2"), 80),
+    at(steer("steer-2"), 90),
+    at(item("tool_call", "tool-4"), 100),
+    at(assistant("final"), 120),
+  ];
+
+  test("folds the work on each message's own side and keeps the last answer beside it", () => {
+    expect(readFolded(steered)).toEqual([
+      "prompt",
+      "[2 in 30s]",
+      "answer-1",
+      "steer-1",
+      "[3 in 40s]",
+      "answer-2",
+      "steer-2",
+      "[1 in 30s]",
+      "final",
+    ]);
+  });
+
+  test("opens the work of one part only, in its original order", () => {
+    expect(readFolded(steered, ["answer-2"])).toEqual([
+      "prompt",
+      "[2 in 30s]",
+      "answer-1",
+      "steer-1",
+      "tool-2",
+      "narration",
+      "tool-3",
+      "[3 in 40s]",
+      "answer-2",
+      "steer-2",
+      "[1 in 30s]",
+      "final",
+    ]);
+  });
+
+  test("folds nothing while the turn runs, whatever was sent into it", () => {
+    expect(readFolded(steered, [], true)).toEqual(steered.map((entry) => entry.id));
+  });
+
+  test("shows only the work row below a message that got no answer of its own", () => {
+    const items = [
+      at(item("user_message", "prompt"), 0),
+      at(item("tool_call", "tool-1"), 10),
+      at(steer("steer-1"), 20),
+      at(item("tool_call", "tool-2"), 25),
+      at(steer("steer-2"), 30),
+      at(item("tool_call", "tool-3"), 40),
+      at(assistant("final"), 50),
+    ];
+    expect(readFolded(items)).toEqual([
+      "prompt",
+      "[1 in 10s]",
+      "steer-1",
+      "[1 in 5s]",
+      "steer-2",
+      "[1 in 20s]",
+      "final",
+    ]);
+    const rowBelowSteer = collapseCompletedWork({
+      items,
+      expandedTurnKeys: NONE,
+      keepLastTurnExpanded: false,
+    }).summaryTurnKeyBelowItemId.get("steer-1")!;
+    expect(readFolded(items, [rowBelowSteer]).slice(2, 5)).toEqual([
+      "steer-1",
+      "[1 in 5s]",
+      "tool-2",
+    ]);
+  });
+
+  test("puts work done after a long answer below it, before the next message", () => {
+    const items = [
+      at(item("user_message", "prompt"), 0),
+      at(item("thought", "think-1"), 10),
+      at(assistant("long", { text: "x".repeat(600) }), 20),
+      at(item("tool_call", "tool-1"), 30),
+      at(steer("steer-1"), 40),
+      at(item("tool_call", "tool-2"), 45),
+      at(assistant("final"), 50),
+    ];
+    expect(readFolded(items)).toEqual([
+      "prompt",
+      "[1 in 20s]",
+      "long",
+      "[1 in 10s]",
+      "steer-1",
+      "[1 in 10s]",
+      "final",
+    ]);
+  });
+
+  test("weighs a long hidden answer against the answers of its own part only", () => {
+    const items = [
+      item("user_message", "prompt"),
+      assistant("long", { text: "x".repeat(600) }),
+      item("tool_call"),
+      assistant("short"),
+      steer("steer-1"),
+      item("tool_call"),
+      assistant("longer", { text: "y".repeat(900) }),
+    ];
+    const shown = collapseCompletedWork({
+      items,
+      expandedTurnKeys: NONE,
+      keepLastTurnExpanded: false,
+    }).items.map((entry) => entry.id);
+    expect(shown).toEqual(["prompt", "long", "short", "steer-1", "longer"]);
+  });
+
+  test("folds wakes and joined notices as work and never splits there", () => {
+    const items = [
+      at(item("user_message", "prompt"), 0),
+      at(item("tool_call", "tool-1"), 10),
+      at(systemRow("wake", WAKE_BODY, true), 1000),
+      at(systemRow("agent", AGENT_BODY, true), 1010),
+      at(item("tool_call", "tool-2"), 1020),
+      at(assistant("final"), 1030),
+    ];
+    expect(readFolded(items)).toEqual(["prompt", "[4 in 1030s]", "final"]);
+  });
+
+  test("folds from the first message of a page that begins mid-turn", () => {
+    const items = [item("tool_call", "tool-0"), assistant("answer-0"), ...steered.slice(4)];
+    expect(readFolded(items)).toEqual([
+      "tool-0",
+      "answer-0",
+      "steer-1",
+      "[3 in 40s]",
+      "answer-2",
+      "steer-2",
+      "[1 in 30s]",
+      "final",
+    ]);
+  });
+
+  test("keeps two rows apart when a provider reuses one message id", () => {
+    const items = [
+      item("user_message", "prompt"),
+      item("tool_call"),
+      assistant("before", { messageId: "same" }),
+      steer("steer-1"),
+      item("tool_call"),
+      assistant("after", { messageId: "same" }),
+    ];
+    const result = collapseCompletedWork({
+      items,
+      expandedTurnKeys: new Set(["same"]),
+      keepLastTurnExpanded: false,
+    });
+    expect([...result.summaryTurnKeyByAssistantId]).toEqual([
+      ["before", "same"],
+      ["after", "same:2"],
+    ]);
+    expect(result.items).toEqual(items.toSpliced(4, 1));
   });
 });
 

@@ -1047,25 +1047,30 @@ test.describe("Agent message submission", () => {
     await completeDraftCreateSubmission(page, draftCreateScenario, pending);
   });
 
-  test("offers recovery when provider prompt admission remains uncertain", async ({
+  test("puts a message the provider refused back into the composer and sends it once", async ({
     page,
     rejectionScenario,
   }) => {
-    const prompt = "Recover this uncertain provider submission.";
+    const prompt = "Recover this refused provider submission.";
     await submitMessageThatWillBeRejected(page, prompt);
 
-    await expect(page.getByText(rejectionScenario.errorMessage)).toBeVisible({ timeout: 30_000 });
-    await expectComposerDraft(page, "");
-    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
-    const queued = page.getByTestId("composer-queued-message").filter({ hasText: prompt });
-    await expect(queued).toBeVisible();
-    await expect(queued.getByText("Confirmation needed", { exact: true })).toBeVisible();
-    await expect(
-      queued.getByRole("button", { name: "Restore message to the composer" }),
-    ).toBeVisible();
-    await expect(queued.getByRole("button", { name: "Retry uncertain message" })).toBeVisible();
-    await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);
+    // The chat row and the composer both name the error.
+    await expect(page.getByText(rejectionScenario.errorMessage).first()).toBeVisible({
+      timeout: 30_000,
+    });
+    // The daemon refused it for certain, so it is a draft again and not an uncertain delivery.
+    await expectComposerDraft(page, prompt);
+    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(1);
+    await expect(page.getByTestId("composer-queued-message")).toHaveCount(0);
+    const sent = page.getByTestId("user-message").filter({ hasText: prompt });
+    await expect(sent).toHaveCount(0);
     await expect(page.getByTestId("turn-working-indicator")).toHaveCount(0);
+
+    await page.getByRole("textbox", { name: "Message agent..." }).first().press("Enter");
+    await expect(sent).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+    await expectComposerDraft(page, "");
+    await page.reload();
+    await expect(sent).toHaveCount(1);
   });
 
   test("restores overlapping queued sends when their connection fails", async ({

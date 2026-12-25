@@ -42,7 +42,9 @@ vi.mock("react-native-unistyles", () => ({
 }));
 
 vi.mock("@/components/message", () => ({
-  AssistantTurnFooter: () => null,
+  AssistantTurnFooter: ({ durationMs }: { durationMs?: number | null }) => (
+    <span data-testid="turn-duration">{durationMs ?? "none"}</span>
+  ),
   LiveElapsed: () => <span data-testid="running-turn-timestamp" />,
   STREAM_METADATA_FONT_SIZE: 11,
 }));
@@ -65,6 +67,7 @@ vi.mock("@/background-progress/background-wait-line", () => ({
   ),
 }));
 
+import { CollapsedWorkProvider, type CollapsedWorkController } from "./collapsed-work-context";
 import { TurnFooter } from "./turn-footer";
 
 const unusedRunningTurnStrategy = null as unknown as React.ComponentProps<
@@ -75,6 +78,23 @@ const manualCompaction = {
   startedAt: new Date("2026-09-17T10:00:00.000Z"),
   trigger: "manual",
 } as const;
+
+const answeredHost: React.ComponentProps<typeof TurnFooter>["host"] = {
+  itemId: "answer",
+  items: [{ kind: "assistant_message", id: "answer", text: "Done.", timestamp: new Date(90_000) }],
+  timing: { completedAt: new Date(90_000), durationMs: 90_000 },
+  startIndex: 0,
+};
+
+function createWorkRow(durationMs: number): CollapsedWorkController {
+  return {
+    getWorkCount: () => 1,
+    getWorkActivity: () => undefined,
+    getDurationMs: () => durationMs,
+    isExpanded: () => false,
+    toggle: () => {},
+  };
+}
 
 describe("TurnFooter", () => {
   let root: Root | null = null;
@@ -200,5 +220,28 @@ describe("TurnFooter", () => {
     expect(footer.querySelector('[data-testid="background-wait-line"]')).toBeNull();
     expect(footer.querySelector('[data-testid="turn-working-indicator"]')).toBeNull();
     expect(footer.textContent).toBe("");
+  });
+
+  it.each([
+    ["leaves the time out when the row above covers the whole turn", 90_000, "none"],
+    ["gives the total when the row above covers only the last part", 20_000, "90000"],
+  ])("%s", (_name, workRowDurationMs, expected) => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <CollapsedWorkProvider value={createWorkRow(workRowDurationMs)}>
+          <TurnFooter
+            isRunning={false}
+            inFlightTurnStartedAt={null}
+            host={answeredHost}
+            strategy={unusedRunningTurnStrategy}
+            supportsTimelineCursor
+          />
+        </CollapsedWorkProvider>,
+      );
+    });
+    expect(container.querySelector('[data-testid="turn-duration"]')?.textContent).toBe(expected);
   });
 });

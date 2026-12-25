@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
 import {
@@ -58,7 +58,6 @@ interface TimelinePromptPositionSnapshot {
 }
 
 interface OlderHistoryLoadingOperation {
-  animationStartTime: number | null;
   marker: string;
 }
 
@@ -150,7 +149,7 @@ export async function rememberTimelinePromptPosition(
   prompt: string,
 ): Promise<TimelinePromptPositionSnapshot> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const item = timeline.getByText(prompt, { exact: true });
+  const item = getPromptRow(timeline, prompt);
   await expect(item).toBeVisible();
   const box = await item.boundingBox();
   if (!box) {
@@ -183,7 +182,7 @@ export async function expectTimelinePromptPositionPreserved(
   before: TimelinePromptPositionSnapshot,
 ): Promise<void> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const item = timeline.getByText(before.prompt, { exact: true });
+  const item = getPromptRow(timeline, before.prompt);
   await expect(item).toBeVisible();
   await expect
     .poll(async () => {
@@ -198,7 +197,7 @@ export async function expectTimelineAtMaximumScrollWithPromptVisible(
   prompt: string,
 ): Promise<void> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const item = timeline.getByText(prompt, { exact: true });
+  const item = getPromptRow(timeline, prompt);
   await expect
     .poll(async () => {
       const [metrics, timelineBox, promptBox] = await Promise.all([
@@ -238,9 +237,14 @@ export async function openAgentTimeline(
   );
 }
 
+/** The shell prompt sign stands before the text, so a prompt is found by what its row contains. */
+function getPromptRow(timeline: Locator, prompt: string): Locator {
+  return timeline.getByTestId("user-message").filter({ hasText: prompt });
+}
+
 export async function expectTimelinePromptVisible(page: Page, prompt: string): Promise<void> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  await expect(timeline.getByText(prompt, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(getPromptRow(timeline, prompt)).toBeVisible({ timeout: 30_000 });
 }
 
 export async function expectTimelinePromptCentered(page: Page, prompt: string): Promise<void> {
@@ -265,7 +269,7 @@ export async function expectTimelinePromptCentered(page: Page, prompt: string): 
 
 export async function expectTimelinePromptNotMounted(page: Page, prompt: string): Promise<void> {
   const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  await expect(timeline.getByText(prompt, { exact: true })).toHaveCount(0);
+  await expect(getPromptRow(timeline, prompt)).toHaveCount(0);
 }
 
 export async function makeLoadedTimelineFitViewport(page: Page): Promise<void> {
@@ -310,8 +314,7 @@ export async function waitForPersistedCanonicalTimelineRange(
 ): Promise<PersistedCanonicalTimelineRange> {
   const readRange = async () => {
     const cache = await readReplicaCache(page);
-    if (cache?.version !== 7) return null;
-    const range = cache.hosts?.find((host) => host.timeline?.agentId === agentId)?.timeline?.range;
+    const range = cache?.hosts?.find((host) => host.timeline?.agentId === agentId)?.timeline?.range;
     if (
       typeof range?.epoch !== "string" ||
       typeof range.startSeq !== "number" ||
@@ -448,47 +451,29 @@ export async function expectTimelineViewportAnchoredAfterPrepend(
   expect(Math.abs(contentGrowth - scrollAdjustment)).toBeLessThanOrEqual(2);
 }
 
+/**
+ * Marks the loader's element. The spinner is a glyph drawn by a shared clock, not a CSS animation,
+ * so a loader that restarts shows only as a new element without the mark.
+ */
 export async function rememberOlderHistoryLoadingOperation(
   page: Page,
 ): Promise<OlderHistoryLoadingOperation> {
-  const slot = page.getByTestId("load-older-history-spinner");
-  await expect(slot).toBeVisible();
+  const loader = page.getByTestId("load-older-history-spinner").getByRole("progressbar");
+  await expect(loader).toBeVisible();
   const marker = `older-history-loading-${Date.now()}`;
-  await slot.evaluate((element, operationMarker) => {
-    const candidates = [element, ...Array.from(element.querySelectorAll("*"))];
-    const animated = candidates.find(
-      (candidate) => getComputedStyle(candidate).animationName !== "none",
-    );
-    if (!(animated instanceof HTMLElement)) {
-      throw new Error("Expected the older-history loader to contain an animated element");
-    }
-    animated.dataset.olderHistoryLoadingOperation = operationMarker;
+  await loader.evaluate((element, operationMarker) => {
+    (element as HTMLElement).dataset.olderHistoryLoadingOperation = operationMarker;
   }, marker);
-  const animated = page.locator(`[data-older-history-loading-operation="${marker}"]`);
-  await expect
-    .poll(async () => {
-      const startTime = await animated.evaluate((element) => element.getAnimations()[0]?.startTime);
-      return typeof startTime === "number" ? startTime : null;
-    })
-    .not.toBeNull();
-  const animationStartTime = await animated.evaluate((element) => {
-    const startTime = element.getAnimations()[0]?.startTime;
-    return typeof startTime === "number" ? startTime : null;
-  });
-  return { animationStartTime, marker };
+  return { marker };
 }
 
 export async function expectSameOlderHistoryLoadingOperation(
   page: Page,
   operation: OlderHistoryLoadingOperation,
 ): Promise<void> {
-  const animated = page.locator(`[data-older-history-loading-operation="${operation.marker}"]`);
-  await expect(animated).toBeVisible();
-  const animationStartTime = await animated.evaluate((element) => {
-    const startTime = element.getAnimations()[0]?.startTime;
-    return typeof startTime === "number" ? startTime : null;
-  });
-  expect(animationStartTime).toBe(operation.animationStartTime);
+  await expect(
+    page.locator(`[data-older-history-loading-operation="${operation.marker}"]`),
+  ).toBeVisible();
 }
 
 export async function expectTimelineAtHistoryStart(page: Page): Promise<void> {
@@ -574,7 +559,7 @@ export async function scrollTimelineUntilOlderHistoryIsReachable(
   oldestPrompt: string,
 ): Promise<void> {
   const scroll = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const prompt = scroll.getByText(oldestPrompt, { exact: true });
+  const prompt = getPromptRow(scroll, oldestPrompt);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     if ((await prompt.count()) > 0) {
       await expect(prompt).toBeVisible();
@@ -582,9 +567,14 @@ export async function scrollTimelineUntilOlderHistoryIsReachable(
     }
     const previousHeight = await readTimelineViewport(page);
     await userScrollsTimelineToHistoryStart(page);
+    // With the last page loaded nothing grows any more; the prompt is drawn once it is in view.
     await expect
-      .poll(async () => (await readTimelineViewport(page)).scrollHeight)
-      .toBeGreaterThan(previousHeight.scrollHeight);
+      .poll(
+        async () =>
+          (await prompt.count()) > 0 ||
+          (await readTimelineViewport(page)).scrollHeight > previousHeight.scrollHeight,
+      )
+      .toBe(true);
     await waitForTimelineGeometryToSettle(page);
   }
   await expect(prompt).toBeVisible();

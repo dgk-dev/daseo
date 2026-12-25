@@ -84,7 +84,17 @@ export interface RecoveryJournal {
   recoveredAt: Record<string, string>;
   /** Delta 153: notices deferred by the cooldown, carried across restarts. Absent before 153. */
   deferredNotices?: Record<string, JournalDeferredNotice>;
+  /**
+   * What the restart before this start lost, minus what has been handled since. Recovery begins
+   * seconds after the start, so a second restart in that time would otherwise lose it.
+   */
+  unhandled?: UnhandledRestart;
 }
+
+export type UnhandledRestart = Pick<
+  RecoveryJournal,
+  "writtenAt" | "agents" | "watchers" | "heldFinishNotices"
+>;
 
 export interface AgentWaitState {
   agentId: string;
@@ -117,6 +127,37 @@ function emptyJournal(now: Date): RecoveryJournal {
   };
 }
 
+/** Two restarts in a row as one loss: what the first one's recovery left undone comes along. */
+function withUnhandledRestart(journal: RecoveryJournal, now: Date): RecoveryJournal {
+  const { unhandled, ...current } = journal;
+  if (!unhandled || !(now.getTime() - Date.parse(unhandled.writtenAt) <= JOURNAL_MAX_AGE_MS)) {
+    return current;
+  }
+  const agents = { ...unhandled.agents };
+  for (const [agentId, entry] of Object.entries(current.agents)) {
+    const waits = [agents[agentId]?.waits, entry.waits].flatMap((lost) => lost ?? []);
+    const pending = waits.reduce((total, lost) => total + lost.pending, 0);
+    agents[agentId] = {
+      ...entry,
+      ...(pending > 0
+        ? { waits: { pending, labels: [...new Set(waits.flatMap((lost) => lost.labels))] } }
+        : {}),
+      ...(entry.running || agents[agentId]?.running ? { running: true } : {}),
+    };
+  }
+  const heldFinishNotices = { ...unhandled.heldFinishNotices };
+  for (const [callerAgentId, notices] of Object.entries(current.heldFinishNotices ?? {})) {
+    const earlier = heldFinishNotices[callerAgentId] ?? [];
+    const known = new Set(earlier.map(heldNoticeKey));
+    heldFinishNotices[callerAgentId] = [
+      ...earlier,
+      ...notices.filter((notice) => !known.has(heldNoticeKey(notice))),
+    ];
+  }
+  const watchers = { ...unhandled.watchers, ...current.watchers };
+  return { ...current, agents, watchers, heldFinishNotices };
+}
+
 function parseJournal(value: unknown): RecoveryJournal | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<RecoveryJournal>;
@@ -133,6 +174,7 @@ function parseJournal(value: unknown): RecoveryJournal | null {
     recoveredAt: raw.recoveredAt && typeof raw.recoveredAt === "object" ? raw.recoveredAt : {},
     deferredNotices:
       raw.deferredNotices && typeof raw.deferredNotices === "object" ? raw.deferredNotices : {},
+    ...(raw.unhandled?.agents && raw.unhandled.watchers ? { unhandled: raw.unhandled } : {}),
   };
 }
 
@@ -158,9 +200,10 @@ export class RestartRecoveryJournal {
   }
 
   /**
-   * Read the journal the previous daemon left and move it aside, so it is processed at most once
-   * even if this start crashes. Keeps the cooldown stamps and the deferred notices for the new
-   * journal, so a notice still owed survives this start too.
+   * Read the journal the previous daemon left and move it aside. The new journal is written at once
+   * and carries the cooldown stamps, the deferred notices, and as `unhandled` everything this start
+   * still has to recover, so nothing owed is lost if it ends early. The cooldown stamps keep a start
+   * that crashes again and again from prompting an agent each time.
    */
   async takePrevious(): Promise<RecoveryJournal | null> {
     if (!existsSync(this.filePath)) return null;
@@ -176,10 +219,28 @@ export class RestartRecoveryJournal {
       // Best effort; a missing file is fine.
     }
     if (previous) {
+      previous = withUnhandledRestart(previous, this.now());
       this.journal.recoveredAt = { ...previous.recoveredAt };
       this.journal.deferredNotices = { ...previous.deferredNotices };
+      const { writtenAt, agents, watchers, heldFinishNotices } = previous;
+      this.journal.unhandled = structuredClone({ writtenAt, agents, watchers, heldFinishNotices });
+      this.writeNow();
     }
     return previous;
+  }
+
+  /** The recovery of one agent, watcher (child id), or caller's held notices is done or deferred. */
+  settlePrevious(kind: "agents" | "watchers" | "heldFinishNotices", agentId: string): void {
+    const entries = this.journal.unhandled?.[kind];
+    if (this.frozen || !entries?.[agentId]) return;
+    delete entries[agentId];
+    this.schedule();
+  }
+
+  settleAllPrevious(): void {
+    if (this.frozen || !this.journal.unhandled) return;
+    delete this.journal.unhandled;
+    this.schedule();
   }
 
   isFrozen(): boolean {
@@ -345,13 +406,17 @@ export class RestartRecoveryJournal {
     this.frozen = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.writeNow();
+  }
+
+  private writeNow(): void {
     this.journal.writtenAt = this.now().toISOString();
     try {
       const tempPath = `${this.filePath}.${process.pid}.tmp`;
       writeFileSync(tempPath, JSON.stringify(this.journal, null, 2), "utf8");
       renameSync(tempPath, this.filePath);
     } catch (error) {
-      this.logger.error({ err: error }, "restart_recovery.freeze_write_failed");
+      this.logger.error({ err: error }, "restart_recovery.write_now_failed");
     }
   }
 

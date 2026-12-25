@@ -7,7 +7,7 @@ import {
   type StreamStrategy,
 } from "./strategy";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
-import { layoutStream, type StreamLayout, type StreamLayoutItem } from "./layout";
+import { getResponseText, layoutStream, type StreamLayout, type StreamLayoutItem } from "./layout";
 
 function timestamp(seed: number): Date {
   return new Date(`2026-01-01T00:00:${seed.toString().padStart(2, "0")}.000Z`);
@@ -542,4 +542,62 @@ describe("layoutStream", () => {
       expect(footerOwners(layout)).toEqual([]);
     },
   );
+
+  it.each(["web", "android"] as const)(
+    "keeps one turn footer for a turn he sent a message into on %s",
+    (platform) => {
+      const interim = assistantMessage("a1", 2);
+      const steer = { ...userMessage("steer", 3), steering: true };
+      const final = assistantMessage("a2", 4);
+      const tail = [userMessage("u1", 1), interim, steer];
+
+      const running = layoutFor({ platform, isTurnActive: true, tail });
+      expect(footerOwners(running)).toEqual([]);
+      expect(findLayoutItem(running, interim.id).responseFooter).toBe(true);
+
+      const answered = layoutFor({ platform, tail, head: [final], timingIds: ["a1", "a2"] });
+      expect(footerAssistantIds(answered)).toEqual([final.id]);
+      expect(findLayoutItem(answered, interim.id).responseFooter).toBe(true);
+
+      const unanswered = layoutFor({ platform, tail, timingIds: ["a1"] });
+      expect(footerAssistantIds(unanswered)).toEqual([interim.id]);
+      expect(findLayoutItem(unanswered, interim.id).responseFooter).toBe(false);
+    },
+  );
+
+  it.each(["web", "android"] as const)(
+    "copies every block of the response a message interrupted on %s",
+    (platform) => {
+      const layout = layoutFor({
+        platform,
+        isTurnActive: true,
+        tail: [
+          userMessage("u1", 1),
+          assistantMessage("b0", 2, { groupId: "g", index: 0 }),
+          assistantMessage("b1", 3, { groupId: "g", index: 1 }),
+          { ...userMessage("steer", 4), steering: true },
+        ],
+      });
+      expect(getResponseText(findLayoutItem(layout, "b1"), strategyFor(platform))).toBe("b0\n\nb1");
+    },
+  );
+
+  it("separates two messages when the work row of the first stands between them", () => {
+    const strategy = strategyFor("web");
+    const input = {
+      strategy,
+      isTurnActive: false,
+      liveHead: [],
+      timingByAssistantId: new Map(),
+    };
+    const messages = () => [userMessage("u1", 1), userMessage("u2", 2)];
+    const plain = layoutStream({ ...input, history: messages() });
+    const withRow = layoutStream({
+      ...input,
+      history: messages(),
+      workRowBelowItemIds: new Set(["u1"]),
+    });
+    expect(plain.history[0]?.gapBelow).toBe(4);
+    expect(withRow.history[0]?.gapBelow).toBe(16);
+  });
 });

@@ -234,6 +234,9 @@ describe("background wait line", () => {
     );
     expect(text("turn-background-wait-status")).toContain("lost");
 
+    act(() => setAgents(snapshot({ status: "error", backgroundWaits: waits() })));
+    expect(text("turn-background-wait-status")).toBe("· 8s ago");
+
     act(() => setAgents(snapshot({ status: "running", backgroundWaits: waits() })));
     expect(byId("turn-background-wait-indicator")).toBeNull();
   });

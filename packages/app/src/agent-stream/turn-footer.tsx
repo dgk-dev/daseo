@@ -257,15 +257,21 @@ function CompletedTurnFooter({
   const turnKey = items[startIndex]?.id;
   const collapsedWork = useCollapsedWork();
   // The Codex-style "Worked for …" row above the message already shows the
-  // duration for turns with collapsed work; avoid repeating it here. The end
-  // time is the footer's alone, so it stays (Daseo delta 32).
-  const hasCollapsedWorkRow = Boolean(turnKey && (collapsedWork?.getWorkCount(turnKey) ?? 0) > 0);
+  // duration when it covers the whole turn; avoid repeating it here. A turn he
+  // sent messages into has a row per part, so the footer then gives the total.
+  // The end time is the footer's alone, so it stays (Daseo delta 32).
+  const workRowDurationMs =
+    turnKey && (collapsedWork?.getWorkCount(turnKey) ?? 0) > 0
+      ? collapsedWork?.getDurationMs(turnKey)
+      : undefined;
+  const isDurationShownAbove =
+    workRowDurationMs !== undefined && workRowDurationMs === timing?.durationMs;
   return (
     <View style={hasTrailingRow ? stylesheet.turnFooterSlotStacked : stylesheet.turnFooterSlot}>
       <AssistantTurnFooter
         getContent={getContent}
         completedAt={timing?.completedAt}
-        durationMs={hasCollapsedWorkRow ? undefined : timing?.durationMs}
+        durationMs={isDurationShownAbove ? undefined : timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
       />
     </View>

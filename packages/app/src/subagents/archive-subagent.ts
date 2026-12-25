@@ -1,9 +1,12 @@
 import type { Agent } from "@/stores/session-store";
 import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
+import { describeLostWork, type UnfinishedWork } from "./unfinished-work";
 
 export interface ResolveArchiveSubagentDialogInput {
   title: Agent["title"] | null | undefined;
   status: Agent["status"] | null | undefined;
+  /** What it still has going; absent or null when archiving it loses nothing. */
+  unfinished?: UnfinishedWork | null;
 }
 
 function resolveSubagentLabel(title: Agent["title"] | null | undefined): string | null {
@@ -20,17 +23,37 @@ function resolveSubagentLabel(title: Agent["title"] | null | undefined): string 
   return normalized;
 }
 
+function resolveArchiveWords(
+  label: string,
+  { status, unfinished }: ResolveArchiveSubagentDialogInput,
+): Pick<ConfirmDialogInput, "title" | "message"> {
+  const lost = unfinished ? describeLostWork(unfinished) : "";
+  if (status === "running") {
+    const message = `${label} is still running. Archiving it will stop the subagent and remove it from the track.`;
+    return {
+      title: "Archive running subagent?",
+      message: [message, lost].filter(Boolean).join(" "),
+    };
+  }
+  if (lost) {
+    return {
+      title: "Archive unfinished subagent?",
+      message: `${label} is not finished. Archiving it will remove it from the track. ${lost}`,
+    };
+  }
+  return {
+    title: "Archive subagent?",
+    message: `Remove ${label} from the track. The subagent will be archived.`,
+  };
+}
+
 export function resolveArchiveSubagentDialog(
   input: ResolveArchiveSubagentDialogInput,
 ): ConfirmDialogInput {
   const subagentLabel = resolveSubagentLabel(input.title) ?? "this subagent";
-  const isRunning = input.status === "running";
 
   return {
-    title: isRunning ? "Archive running subagent?" : "Archive subagent?",
-    message: isRunning
-      ? `${subagentLabel} is still running. Archiving it will stop the subagent and remove it from the track.`
-      : `Remove ${subagentLabel} from the track. The subagent will be archived.`,
+    ...resolveArchiveWords(subagentLabel, input),
     confirmLabel: "Archive",
     cancelLabel: "Cancel",
     destructive: true,
@@ -58,6 +81,7 @@ export async function requestArchiveSubagent(
     resolveArchiveSubagentDialog({
       title: subagent?.title,
       status: subagent?.status,
+      unfinished: subagent?.unfinished,
     }),
   );
   if (!confirmed) {

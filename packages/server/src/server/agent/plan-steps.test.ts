@@ -59,6 +59,14 @@ describe("counting", () => {
     expect(countLaneSteps("### Broker\n- [x] 1\n- [ ] 2\n- [ ] 3", "B")).toBeNull();
   });
 
+  test("a lane that is a number is not a numbered heading", () => {
+    const boxes = "- [x] a\n- [x] b\n- [x] c\n";
+    const open = "- [ ] a\n- [ ] b\n- [ ] c\n";
+    const plan = `## 1. Goals\n${boxes}## Lane 1: daemon\n${open}`;
+    expect(countLaneSteps(plan, "1")).toEqual({ done: 0, total: 3 });
+    expect(countLaneSteps(`## 1. Goals\n${boxes}`, "1")).toBeNull();
+  });
+
   test("fewer than three boxes are not steps", () => {
     expect(countSteps("- [x] one\n- [ ] two")).toBeNull();
   });
@@ -81,14 +89,18 @@ describe("PlanStepsReader", () => {
 
   test("a lane prefers its progress file over its plan section", async () => {
     const reader = new PlanStepsReader({ planPath, lane: "B" }, root);
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 2, total: 4 } });
+    expect(await reader.read()).toEqual({ done: 2, total: 4 });
 
     const progress = path.join(root, "topic", "progress-B.md");
     writeFileSync(progress, "- [x] 1\n- [x] 2\n- [x] 3\n");
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 3, total: 3 } });
+    expect(await reader.read()).toEqual({ done: 3, total: 3 });
 
     writeFileSync(progress, "- [x] 1\n- [x] 2\n- [ ] 3\n- [ ] 4\n");
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 2, total: 4 } });
+    expect(await reader.read()).toEqual({ done: 2, total: 4 });
+
+    // Notes in prose: the plan's own section still counts.
+    writeFileSync(progress, "Half way through.\n- [x] 1\n");
+    expect(await reader.read()).toEqual({ done: 2, total: 4 });
   });
 
   test("parses a file again only after it changed", async () => {
@@ -96,13 +108,13 @@ describe("PlanStepsReader", () => {
     const at = new Date("2026-12-23T00:00:00Z");
     writeFileSync(planPath, "- [x] 1\n- [ ] 2\n- [ ] 3\n");
     utimesSync(planPath, at, at);
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 1, total: 3 } });
+    expect(await reader.read()).toEqual({ done: 1, total: 3 });
     // Same size and mtime: the cached count stands.
     writeFileSync(planPath, "- [x] 1\n- [x] 2\n- [ ] 3\n");
     utimesSync(planPath, at, at);
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 1, total: 3 } });
+    expect(await reader.read()).toEqual({ done: 1, total: 3 });
     utimesSync(planPath, at, new Date(at.getTime() + 1_000));
-    expect(await reader.read()).toEqual({ kind: "steps", steps: { done: 2, total: 3 } });
+    expect(await reader.read()).toEqual({ done: 2, total: 3 });
   });
 
   test("never reads outside the plans folder, not even through a link", async () => {
@@ -111,15 +123,11 @@ describe("PlanStepsReader", () => {
     const link = path.join(root, "topic", "link.md");
     symlinkSync(outside, link);
     for (const target of [outside, link, path.join(root, "topic", "missing.md")]) {
-      expect(await new PlanStepsReader({ planPath: target, lane: null }, root).read()).toEqual({
-        kind: "no_plan",
-      });
+      expect(await new PlanStepsReader({ planPath: target, lane: null }, root).read()).toBeNull();
     }
   });
 
   test("a readable plan without enough boxes has no steps", async () => {
-    expect(await new PlanStepsReader({ planPath, lane: "Z" }, root).read()).toEqual({
-      kind: "no_steps",
-    });
+    expect(await new PlanStepsReader({ planPath, lane: "Z" }, root).read()).toBeNull();
   });
 });

@@ -874,6 +874,8 @@ export const AgentBackgroundWaitItemPayloadSchema = z.object({
   /** Named stage the command itself reported ("building"), and when it entered it. */
   stage: z.string().optional(),
   stageAt: z.number().optional(),
+  /** The running command sends its stdout to /dev/null, so silence says nothing about it. */
+  outputDiscarded: z.boolean().optional(),
 });
 
 export type AgentBackgroundWaitItemPayload = z.infer<typeof AgentBackgroundWaitItemPayloadSchema>;
@@ -906,6 +908,8 @@ export const AgentWorkPulsePayloadSchema = z.object({
   at: z.number(),
   /** Short text of the current or last tool call. */
   text: z.string().optional(),
+  /** Host epoch ms when the tool call named in `text` began; present only while it still runs. */
+  runningSince: z.number().optional(),
   /** Steps of its plan file or task list, dropped steps left out. */
   done: z.number().int().nonnegative().optional(),
   total: z.number().int().positive().optional(),

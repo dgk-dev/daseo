@@ -1,4 +1,5 @@
 import { useFetchQuery } from "@/data/query";
+import { i18n } from "@/i18n/i18next";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { LoginBannerFacts } from "./format";
@@ -16,7 +17,7 @@ export function useLoginBannerFacts(serverId: string | null | undefined): LoginB
   const query = useFetchQuery({
     queryKey: ["login-banner", normalizedServerId],
     queryFn: async (): Promise<LoginBannerFacts> => {
-      if (!client) throw new Error("Host is not connected");
+      if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
       const { requestId: _requestId, ...facts } = await client.getLoginBanner();
       return facts;
     },

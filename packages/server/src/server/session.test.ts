@@ -891,6 +891,124 @@ describe("durable agent command receipts", () => {
   });
 });
 
+/** `createSessionForTest` copies its stubs' own properties, which a class instance keeps on its prototype. */
+function boundMethods<T extends object>(instance: T): T {
+  const names = Object.getOwnPropertyNames(Object.getPrototypeOf(instance));
+  const methods = names.flatMap((name) => {
+    const value: unknown = Reflect.get(instance, name);
+    return typeof value === "function" && name !== "constructor"
+      ? [[name, value.bind(instance)]]
+      : [];
+  });
+  return Object.fromEntries(methods) as T;
+}
+
+describe("a run that starts after the 15 s the send waits for it", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const directory of tempDirs.splice(0)) {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  async function sendIntoSlowStart(options: { commandId?: string } = {}) {
+    const paseoHome = mkdtempSync(join(tmpdir(), "paseo-slow-start-session-"));
+    tempDirs.push(paseoHome);
+    const codex = createTestAgentClients().codex!;
+    const start = Promise.withResolvers<void>();
+    const createSession = codex.createSession.bind(codex);
+    codex.createSession = async (...args) => {
+      const agentSession = await createSession(...args);
+      const startTurn = agentSession.startTurn.bind(agentSession);
+      agentSession.startTurn = async (...turn) => {
+        await start.promise;
+        return startTurn(...turn);
+      };
+      return agentSession;
+    };
+    const logger = pino({ level: "silent" });
+    const agentStorage = new AgentStorage(join(paseoHome, "agents"), logger);
+    const agentManager = new AgentManager({ clients: { codex }, registry: agentStorage, logger });
+    const { id: agentId } = await agentManager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Slow start" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const messages: SessionOutboundMessage[] = [];
+    const receiptStore = new AgentCommandReceiptStore(paseoHome, logger);
+    const session = createSessionForTest({
+      paseoHome,
+      messages,
+      agentManager: boundMethods(agentManager),
+      agentStorage: boundMethods(agentStorage),
+      agentCommandReceiptStore: receiptStore,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sending = session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "request-slow",
+        agentId,
+        text: "say it once",
+        messageId: "message-slow",
+        attachments: [],
+        ...options,
+      });
+      await vi.waitUntil(() => agentManager.hasInFlightRun(agentId));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await sending;
+    } finally {
+      vi.useRealTimers();
+    }
+    const responses = messages.flatMap((message) =>
+      message.type === "send_agent_message_response" ? [message.payload] : [],
+    );
+    const prompts = () =>
+      agentManager.getTimeline(agentId).filter((item) => item.type === "user_message");
+    return { start, responses, prompts, receiptStore, agentManager, agentId };
+  }
+
+  test("is not reported as refused, and its message arrives once", async () => {
+    const { start, responses, prompts, receiptStore, agentManager } = await sendIntoSlowStart({
+      commandId: "message-slow",
+    });
+    expect(responses).toMatchObject([{ accepted: true, error: null, receiptStatus: "in_flight" }]);
+    expect((await receiptStore.get("message-slow"))?.status).toBe("in_flight");
+    expect(prompts()).toEqual([]);
+
+    start.resolve();
+    await vi.waitFor(async () =>
+      expect((await receiptStore.get("message-slow"))?.status).toBe("accepted"),
+    );
+    await agentManager.flush();
+    expect(prompts()).toEqual([
+      expect.objectContaining({ text: "say it once", clientMessageId: "message-slow" }),
+    ]);
+  });
+
+  test("that then fails leaves a rejected receipt with the reason", async () => {
+    const { start, responses, prompts, receiptStore } = await sendIntoSlowStart({
+      commandId: "message-slow",
+    });
+    expect(responses).toMatchObject([{ receiptStatus: "in_flight" }]);
+    start.reject(new Error("Pi could not be started"));
+    await vi.waitFor(async () =>
+      expect(await receiptStore.get("message-slow")).toMatchObject({
+        status: "rejected",
+        error: expect.stringContaining("Pi could not be started"),
+      }),
+    );
+    expect(prompts()).toEqual([]);
+  });
+
+  test("still answers an app without receipts with a refusal", async () => {
+    const { start, responses } = await sendIntoSlowStart();
+    expect(responses).toMatchObject([{ accepted: false, error: expect.any(String) }]);
+    start.resolve();
+  });
+});
+
 test("lists and revokes paired devices without exposing signing keys", async () => {
   const messages: SessionOutboundMessage[] = [];
   const onDeviceRevoked = vi.fn();

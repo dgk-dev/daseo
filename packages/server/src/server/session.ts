@@ -49,6 +49,7 @@ import {
 } from "./agent/agent-loading.js";
 import {
   sendPromptToAgent,
+  AgentRunStartTimeoutError,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
 } from "./agent/agent-prompt.js";
@@ -7942,6 +7943,19 @@ export class Session {
       }
     }
 
+    // The app asks for the receipt again until it is settled, and puts a rejected message back in
+    // front of the user.
+    const settleWhenStartEnds = async (receiptId: string): Promise<void> => {
+      try {
+        await this.agentManager.waitForAgentRunStart(agentId);
+      } catch (error) {
+        await emitFailureAtAdmissionBoundary(errorToFriendlyMessage(error));
+        return;
+      }
+      this.scheduleWorkspaceTitleForUserPrompt(agentId, msg.text);
+      await this.agentCommandReceiptStore.settle({ commandId: receiptId, status: "accepted" });
+    };
+
     const dispatch = async (): Promise<void> => {
       try {
         const prompt = buildAgentPrompt(msg.text, images, msg.attachments);
@@ -7975,6 +7989,18 @@ export class Session {
           try {
             await waitForAgentRunStartWithTimeout(this.agentManager, agentId);
           } catch (error) {
+            if (commandId && error instanceof AgentRunStartTimeoutError) {
+              // Not a refusal: the run still starts, and an app told "rejected" gives the text back
+              // to be sent a second time.
+              emitResponse({ accepted: true, error: null, receiptStatus: "in_flight" });
+              void settleWhenStartEnds(commandId).catch((settleError) => {
+                this.sessionLogger.error(
+                  { err: settleError, agentId, commandId },
+                  "Failed to settle slow-starting agent command",
+                );
+              });
+              return;
+            }
             const message = errorToFriendlyMessage(error);
             await emitFailureAtAdmissionBoundary(message);
             return;

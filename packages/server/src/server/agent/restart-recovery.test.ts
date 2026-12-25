@@ -68,7 +68,7 @@ describe("RestartRecoveryJournal", () => {
     expect(written.agents).toEqual({});
   });
 
-  test("takePrevious reads the journal once and keeps the cooldown stamps", async () => {
+  test("takePrevious keeps the cooldown stamps, and on disk what it still has to recover", async () => {
     const paseoHome = home();
     const now = new Date("2026-10-18T12:00:00Z");
     writeFileSync(
@@ -84,8 +84,16 @@ describe("RestartRecoveryJournal", () => {
     const journal = new RestartRecoveryJournal({ paseoHome, logger, now: () => now });
     const previous = await journal.takePrevious();
     expect(previous?.agents.a?.waits?.pending).toBe(1);
-    expect(existsSync(path.join(paseoHome, RESTART_RECOVERY_FILE))).toBe(false);
-    expect(await journal.takePrevious()).toBeNull();
+    const file = path.join(paseoHome, RESTART_RECOVERY_FILE);
+    const onDisk = () => JSON.parse(readFileSync(file, "utf8"));
+    expect(existsSync(`${file}.processed`)).toBe(true);
+    expect(onDisk()).toMatchObject({ agents: {}, unhandled: { agents: { a: {} } } });
+    journal.settlePrevious("agents", "a");
+    await journal.flush();
+    expect(onDisk().unhandled.agents).toEqual({});
+    journal.settleAllPrevious();
+    await journal.flush();
+    expect(onDisk().unhandled).toBeUndefined();
     // Recovered one minute ago: still inside the cooldown.
     expect(journal.claimRecovery("a")).toBe(false);
     expect(journal.claimRecovery("b")).toBe(true);
@@ -534,6 +542,76 @@ describe("recovery notices inside the cooldown are deferred, not dropped (delta 
     expect(prompts[0]!.prompt).toContain('"web build"');
     await third.flush();
     expect(JSON.parse(readFileSync(third.filePath, "utf8")).deferredNotices).toEqual({});
+  });
+
+  test("a second restart before the recovery ran loses neither restart's notices", async () => {
+    const paseoHome = home();
+    const { prompts, agentStorage, agentManager } = fakes();
+    const start = () => new RestartRecoveryJournal({ paseoHome, logger, now: () => new Date() });
+    const lose = (journal: RestartRecoveryJournal, label: string) =>
+      journal.noteAgentState({ ...waitState("a", { pending: 1 }), backgroundWaitLabels: [label] });
+
+    const first = start();
+    lose(first, "web build");
+    first.addWatcher("child", "a", true);
+    first.holdFinishNotice("a", {
+      childAgentId: "worker",
+      title: "worker",
+      message: "Report",
+      heldAt: T0.toISOString(),
+    });
+    first.freeze([]);
+
+    // Killed 2 s after the start: no shutdown code ran, and `a` was reported idle in between.
+    const second = start();
+    await second.takePrevious();
+    second.noteAgentState(waitState("a"));
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const third = start();
+    const previous = await third.takePrevious();
+    expect(previous?.agents.a?.waits).toEqual({ pending: 1, labels: ["web build"] });
+    expect(Object.keys(previous?.watchers ?? {})).toEqual(["child"]);
+    expect(previous?.heldFinishNotices?.a).toHaveLength(1);
+
+    // This one is shut down in order, and had lost another wait meanwhile.
+    lose(third, "deploy");
+    third.freeze([]);
+    const fourth = start();
+    const merged = await fourth.takePrevious();
+    expect(merged?.agents.a?.waits).toEqual({ pending: 2, labels: ["web build", "deploy"] });
+    expect(merged?.heldFinishNotices?.a).toHaveLength(1);
+
+    const result = await runRestartRecovery({
+      journal: fourth,
+      agentManager: agentManager as never,
+      agentStorage: agentStorage as never,
+      logger,
+      previous: { ...merged!, heldFinishNotices: {} },
+      now: () => new Date(),
+    });
+    expect(result.notified).toEqual(["a"]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.prompt).toContain('"web build", "deploy"');
+
+    // Recovered: the next restart has nothing left of it.
+    fourth.freeze([]);
+    const fifth = await start().takePrevious();
+    expect(fifth?.agents).toEqual({});
+    expect(fifth?.watchers).toEqual({});
+  });
+
+  test("what an unfinished recovery left is dropped once it is stale", async () => {
+    const paseoHome = home();
+    const start = () => new RestartRecoveryJournal({ paseoHome, logger, now: () => new Date() });
+    const first = start();
+    first.noteAgentState(waitState("a", { pending: 1 }));
+    first.freeze([]);
+    const second = start();
+    await second.takePrevious();
+    vi.setSystemTime(new Date(T0.getTime() + 13 * 60 * MINUTE));
+    second.freeze([]);
+    expect((await start().takePrevious())?.agents).toEqual({});
   });
 
   test("notices deferred for the same agent merge into one", async () => {

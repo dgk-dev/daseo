@@ -218,6 +218,11 @@ export interface StartCreatedAgentInitialPromptParams {
 
 const AGENT_RUN_START_TIMEOUT_MS = 15_000;
 
+/** The run has not started yet. It was not cancelled, so it may still start and take the prompt. */
+export class AgentRunStartTimeoutError extends Error {
+  override readonly name = "AgentRunStartTimeoutError";
+}
+
 export async function waitForAgentRunStartWithTimeout(
   agentManager: AgentManager,
   agentId: string,
@@ -227,6 +232,10 @@ export async function waitForAgentRunStartWithTimeout(
 
   try {
     await agentManager.waitForAgentRunStart(agentId, { signal: startAbort.signal });
+  } catch (error) {
+    if (!startAbort.signal.aborted) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new AgentRunStartTimeoutError(message, { cause: error });
   } finally {
     clearTimeout(startTimeout);
   }

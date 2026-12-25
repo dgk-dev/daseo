@@ -39,6 +39,7 @@ const TEST_CAPABILITIES: AgentCapabilityFlags = {
   supportsMcpServers: false,
   supportsReasoningStream: false,
   supportsToolInvocations: false,
+  supportsSteering: true,
 };
 
 const AGENT_IDS = [
@@ -112,6 +113,14 @@ class TestAgentSession implements AgentSession {
     _options?: AgentRunOptions,
   ): Promise<{ turnId: string }> {
     return { turnId: `turn-${++this.turnIdCounter}` };
+  }
+
+  /** What the provider still reports before it answers a steer. */
+  beforeSteerAccepted: (() => void) | null = null;
+
+  async steerTurn(_prompt: AgentPromptInput, expectedTurnId: string): Promise<{ turnId: string }> {
+    this.beforeSteerAccepted?.();
+    return { turnId: expectedTurnId };
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -1346,4 +1355,70 @@ describe("target coalesced behavior", () => {
       harness.cleanup();
     }
   });
+
+  test("a message sent mid-run is recorded below everything written before it", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    try {
+      const { agentId, session } = await createManagedSession(harness);
+      const stream = harness.manager.streamAgent(agentId, "go", { clientMessageId: "first" });
+      await stream.next();
+      // Still in the coalescer when the message is sent; the last word arrives with the answer to it.
+      session.pushEvent(reasoning("thought", "codex", "turn-1"));
+      session.pushEvent(assistant("said ", "codex", "turn-1"));
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId: "turn-1",
+        item: toolCall({ callId: "running-tool" }),
+      });
+      session.beforeSteerAccepted = () => session.pushEvent(assistant("before", "codex", "turn-1"));
+      await harness.manager.trySteerAgentRun(agentId, "my message", { clientMessageId: "mine" });
+      session.pushEvent(assistant("after", "codex", "turn-1"));
+      await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
+
+      const rows = await harness.manager.getTimelineRows(agentId);
+      expect(rows.map((row) => describeRow(row.item))).toEqual([
+        "user_message go",
+        "reasoning thought",
+        "assistant_message said ",
+        "tool_call running-tool",
+        "assistant_message before",
+        "user_message my message",
+        "assistant_message after",
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  test("a message sent while an image is being written does not cut the image in two", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    try {
+      const { agentId, session } = await createManagedSession(harness);
+      const stream = harness.manager.streamAgent(agentId, "go", { clientMessageId: "first" });
+      await stream.next();
+      session.pushEvent(assistant("Look: ![chart](/tmp/ch", "codex", "turn-1"));
+      await waitForSessionEventQueue();
+      await harness.manager.trySteerAgentRun(agentId, "my message", { clientMessageId: "mine" });
+      session.pushEvent(assistant("art.png) done", "codex", "turn-1"));
+      session.pushEvent(terminalEvent("turn_completed", "turn-1"));
+      await waitForSessionEventQueue();
+      const rows = await harness.manager.getTimelineRows(agentId);
+      expect(rows.map((row) => describeRow(row.item))).toEqual([
+        "user_message go",
+        "assistant_message Look: ",
+        "user_message my message",
+        "assistant_message ![chart](/tmp/chart.png) done",
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
 });
+
+function describeRow(item: AgentTimelineItem): string {
+  if (item.type === "tool_call") return `tool_call ${item.callId}`;
+  return `${item.type} ${"text" in item ? item.text : ""}`;
+}

@@ -29,6 +29,8 @@ function distanceFromLandingPosition(targetTop: number, containerTop: number): n
 
 export function createPromptJumpSettleController(input: {
   viewport: PromptJumpSettleViewport;
+  /** The jump reached its place, or as near as the content allows; not called when cancelled. */
+  onSettled: () => void;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
 }): PromptJumpSettleController {
@@ -48,6 +50,11 @@ export function createPromptJumpSettleController(input: {
     unsubscribeFromUserIntent = null;
   }
 
+  function settle(): void {
+    finish();
+    input.onSettled();
+  }
+
   function scheduleNextFrame(): void {
     frameId = input.requestFrame(tick);
   }
@@ -64,7 +71,7 @@ export function createPromptJumpSettleController(input: {
       if (Math.abs(delta) <= POSITION_TOLERANCE_PX) {
         stableFrames += 1;
         if (stableFrames >= REQUIRED_STABLE_FRAMES) {
-          finish();
+          settle();
           return;
         }
       } else {
@@ -83,14 +90,14 @@ export function createPromptJumpSettleController(input: {
         const maxScrollTop = Math.max(0, after.scrollHeight - after.clientHeight);
         const isClampedAtBottom = after.scrollTop >= maxScrollTop - POSITION_TOLERANCE_PX;
         if (remainingDelta > POSITION_TOLERANCE_PX && isClampedAtBottom) {
-          finish();
+          settle();
           return;
         }
       }
     }
 
     if (sampledFrames >= FRAME_BUDGET) {
-      finish();
+      settle();
       return;
     }
     scheduleNextFrame();

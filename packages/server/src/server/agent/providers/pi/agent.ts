@@ -1779,6 +1779,8 @@ export class PiRpcAgentSession implements AgentSession {
   private activeTurnId: string | null = null;
   private activeClientMessageId: string | null = null;
   private awaitingInitialUserMessage = false;
+  /** What the active turn's prompt says, to know its entry when Pi delivers it. */
+  private activePromptText: string | null = null;
   private readonly pendingSteeringCorrelations: Array<{
     clientMessageId: string | null;
     text: string;
@@ -1800,6 +1802,12 @@ export class PiRpcAgentSession implements AgentSession {
     payload: PiPromptPayload;
     shouldProbeForNoTurnPrompt: boolean;
   } | null = null;
+  // Messages sent into that turn before Pi could take them, in the order they were sent. Accepted
+  // like the prompt they follow, and passed on once Pi has that prompt or the compaction has ended.
+  private readonly heldSteers: Array<{ payload: PiPromptPayload; clientMessageId: string | null }> =
+    [];
+  private releasingHeldSteers = false;
+  private turnPromptUnanswered = false;
   private activeAssistantMessageId: string | null = null;
   private activeTurnStarted = false;
   private activeNoTurnPromptText: string | null = null;
@@ -2022,6 +2030,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.lastInterruptedTurnId = null;
     this.activeClientMessageId = options?.clientMessageId ?? null;
     this.awaitingInitialUserMessage = true;
+    this.activePromptText = payload.text;
     this.pendingSteeringCorrelations.splice(0);
     this.clearPendingSettlement();
     this.activeAssistantMessageId = null;
@@ -2052,9 +2061,13 @@ export class PiRpcAgentSession implements AgentSession {
     return this.openCompaction !== null || this.outOfBandCompactionEmit !== null;
   }
 
-  private sendDeferredPromptAfterCompaction(): void {
+  private sendHeldPromptsAfterCompaction(): void {
+    if (this.isCompacting()) {
+      return;
+    }
     const deferred = this.deferredPromptWhileCompacting;
-    if (!deferred || this.isCompacting()) {
+    if (!deferred) {
+      void this.releaseHeldSteers();
       return;
     }
     this.deferredPromptWhileCompacting = null;
@@ -2071,9 +2084,11 @@ export class PiRpcAgentSession implements AgentSession {
     payload: PiPromptPayload,
     shouldProbeForNoTurnPrompt: boolean,
   ): void {
+    this.turnPromptUnanswered = true;
     void (async () => {
       try {
         const ack = await this.runtimeSession.prompt(payload.text, payload.images);
+        this.turnPromptUnanswered = false;
         if (this.activeTurnId !== turnId) {
           return;
         }
@@ -2093,6 +2108,7 @@ export class PiRpcAgentSession implements AgentSession {
           await this.completePromptIfHandledWithoutTurn(turnId);
         }
       } catch (error) {
+        this.turnPromptUnanswered = false;
         if (this.activeTurnId !== turnId) {
           return;
         }
@@ -2102,7 +2118,7 @@ export class PiRpcAgentSession implements AgentSession {
           return;
         }
         this.activeTurnId = null;
-        this.deferredPromptWhileCompacting = null;
+        this.dropHeldPrompts();
         this.clearTurnInputCorrelations();
         this.clearPendingSettlement();
         this.activeTurnStarted = false;
@@ -2124,7 +2140,7 @@ export class PiRpcAgentSession implements AgentSession {
           error: toDiagnosticErrorMessage(error),
         });
       }
-    })();
+    })().then(() => this.releaseHeldSteers());
   }
 
   async steerTurn(
@@ -2136,26 +2152,102 @@ export class PiRpcAgentSession implements AgentSession {
       throw new Error("Pi turn ended before steering was accepted");
     }
     const payload = convertPromptInput(prompt, { model: this.state.model });
-    const correlation = { clientMessageId: options?.clientMessageId ?? null, text: payload.text };
+    const clientMessageId = options?.clientMessageId ?? null;
+    if (this.mustHoldSteer()) {
+      this.heldSteers.push({ payload, clientMessageId });
+      return { turnId: expectedTurnId };
+    }
+    await this.sendSteer(payload, clientMessageId);
+    // Pi has the message now, even when the turn ended meanwhile: it runs it next, and the manager
+    // knows its entry by the text. Failing here made the sender send it a second time.
+    return { turnId: expectedTurnId };
+  }
+
+  private async sendSteer(payload: PiPromptPayload, clientMessageId: string | null): Promise<void> {
+    const correlation = { clientMessageId, text: payload.text };
     this.pendingSteeringCorrelations.push(correlation);
     this.activeSteeringRequests += 1;
     try {
       const ack = await this.runtimeSession.steer(payload.text, payload.images);
-      if (ack.agentInvoked === false) {
-        const index = this.pendingSteeringCorrelations.indexOf(correlation);
-        if (index >= 0) this.pendingSteeringCorrelations.splice(index, 1);
-      }
+      if (ack.agentInvoked === false) this.forgetSteeringCorrelation(correlation);
     } catch (error) {
-      const index = this.pendingSteeringCorrelations.indexOf(correlation);
-      if (index >= 0) this.pendingSteeringCorrelations.splice(index, 1);
+      this.forgetSteeringCorrelation(correlation);
       throw error;
     } finally {
       this.activeSteeringRequests = Math.max(0, this.activeSteeringRequests - 1);
     }
-    if (this.activeTurnId !== expectedTurnId) {
-      throw new Error("Pi turn ended before steering was accepted");
+  }
+
+  private forgetSteeringCorrelation(correlation: { text: string }): void {
+    const index = this.pendingSteeringCorrelations.findIndex((entry) => entry === correlation);
+    if (index >= 0) this.pendingSteeringCorrelations.splice(index, 1);
+  }
+
+  /**
+   * Pi refuses input during a manual /compact, and takes it during an automatic one. A message also
+   * waits for the ones sent before it.
+   */
+  private mustHoldSteer(): boolean {
+    return (
+      this.isManuallyCompacting() ||
+      this.deferredPromptWhileCompacting !== null ||
+      this.heldSteers.length > 0 ||
+      this.releasingHeldSteers
+    );
+  }
+
+  private isManuallyCompacting(): boolean {
+    return this.outOfBandCompactionEmit !== null || this.openCompaction?.trigger === "manual";
+  }
+
+  /** Passes the held messages on one by one, once Pi has the turn's own prompt. */
+  private async releaseHeldSteers(): Promise<void> {
+    if (this.releasingHeldSteers || this.turnPromptUnanswered) return;
+    this.releasingHeldSteers = true;
+    try {
+      while (this.heldSteers.length > 0 && !this.isManuallyCompacting()) {
+        const { payload, clientMessageId } = this.heldSteers.shift()!;
+        try {
+          await this.sendSteer(payload, clientMessageId);
+        } catch (error) {
+          this.reportUndeliveredSteer(payload.text, error);
+        }
+      }
+    } finally {
+      this.releasingHeldSteers = false;
     }
-    return { turnId: expectedTurnId };
+  }
+
+  /** The sender was told the message is accepted, so a refusal has to show in the conversation. */
+  private reportUndeliveredSteer(text: string, error: unknown): void {
+    if (this.closed || this.runtimeExited) return;
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId: this.currentTurnIdForEvent(),
+      item: {
+        type: "error",
+        message: `Pi did not take the message "${text.slice(0, 80)}": ${toDiagnosticErrorMessage(error)}`,
+      },
+    });
+  }
+
+  /** The turn's prompt was a command that starts no run: the next held message becomes its prompt. */
+  private promptWithNextHeldSteer(turnId: string): boolean {
+    const held = this.heldSteers.shift();
+    if (!held) return false;
+    this.activeClientMessageId = held.clientMessageId;
+    this.awaitingInitialUserMessage = true;
+    this.activePromptText = held.payload.text;
+    this.activeNoTurnPromptText = held.payload.text;
+    const isCommand = this.parseSlashCommandInput(held.payload.text) !== null;
+    this.sendTurnPrompt(turnId, held.payload, isCommand);
+    return true;
+  }
+
+  private dropHeldPrompts(): void {
+    this.deferredPromptWhileCompacting = null;
+    this.heldSteers.splice(0);
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -2261,7 +2353,7 @@ export class PiRpcAgentSession implements AgentSession {
         const terminalError = this.interruptedTerminalError;
         this.interruptedTerminalError = null;
         this.activeTurnId = null;
-        this.deferredPromptWhileCompacting = null;
+        this.dropHeldPrompts();
         this.clearTurnInputCorrelations();
         this.clearPendingSettlement();
         this.activeTurnStarted = false;
@@ -2278,7 +2370,7 @@ export class PiRpcAgentSession implements AgentSession {
     }
     if (turnId && this.activeTurnId === turnId) {
       this.activeTurnId = null;
-      this.deferredPromptWhileCompacting = null;
+      this.dropHeldPrompts();
       this.clearTurnInputCorrelations();
       this.clearPendingSettlement();
       this.activeTurnStarted = false;
@@ -2567,7 +2659,9 @@ export class PiRpcAgentSession implements AgentSession {
     if (this.activeTurnId !== turnId || this.activeTurnStarted) {
       return;
     }
+    if (this.turnPromptUnanswered) return;
     this.emitBufferedNoTurnOutputs(turnId);
+    if (this.promptWithNextHeldSteer(turnId)) return;
     this.completeTurn(turnId, []);
   }
 
@@ -2591,7 +2685,9 @@ export class PiRpcAgentSession implements AgentSession {
       return;
     }
 
+    if (this.turnPromptUnanswered) return;
     this.emitBufferedNoTurnOutputs(turnId);
+    if (this.promptWithNextHeldSteer(turnId)) return;
     this.completeTurn(turnId, []);
   }
 
@@ -2840,7 +2936,7 @@ export class PiRpcAgentSession implements AgentSession {
       }
       // A compaction that never reported an end still leaves Pi idle, so a
       // prompt parked behind it must not be stranded here.
-      this.sendDeferredPromptAfterCompaction();
+      this.sendHeldPromptsAfterCompaction();
     }
   }
 
@@ -3002,6 +3098,17 @@ export class PiRpcAgentSession implements AgentSession {
     return queue.shift()?.clientMessageId ?? null;
   }
 
+  /**
+   * A wake (or another system notice) that started a run just before the turn's own prompt arrived.
+   * It used to take the prompt's identity: its row vanished into the user's, and the user's entry,
+   * then unknown, was recorded a second time below (2026-12-23).
+   */
+  private isForeignInitialEntry(text: string): boolean {
+    const prompt = this.activePromptText;
+    if (prompt === null || text === prompt || !PI_WAIT_ENVELOPE_PATTERN.test(text)) return false;
+    return readPiWaitEnvelope(text) !== null || !PI_WAIT_ENVELOPE_PATTERN.test(prompt);
+  }
+
   private handleSubmittedUserEntryMarker(message: string): boolean {
     const payload = parseExtensionMarkerPayload(message, PASEO_PI_SUBMITTED_USER_ENTRY_MARKER);
     if (!payload) {
@@ -3020,7 +3127,7 @@ export class PiRpcAgentSession implements AgentSession {
     }
     let clientMessageId: string | null;
     let steering = false;
-    if (this.awaitingInitialUserMessage) {
+    if (this.awaitingInitialUserMessage && !this.isForeignInitialEntry(entry.text)) {
       clientMessageId = this.activeClientMessageId;
       this.activeClientMessageId = null;
       this.awaitingInitialUserMessage = false;
@@ -3280,6 +3387,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string): void {
+    this.dropHeldPrompts();
     this.rejectAllExtensionResults(new Error(error));
     this.reportedWaitProgress = null;
     if (this.closed) {
@@ -3301,7 +3409,6 @@ export class PiRpcAgentSession implements AgentSession {
     const turnId = this.activeTurnId;
     this.terminalizeOpenCompaction("failed", error);
     this.activeTurnId = null;
-    this.deferredPromptWhileCompacting = null;
     this.clearTurnInputCorrelations();
     this.clearPendingSettlement();
     this.activeTurnStarted = false;
@@ -3530,7 +3637,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.settlementCompactionTurnId = null;
       this.scheduleSettlementProbe();
     }
-    this.sendDeferredPromptAfterCompaction();
+    this.sendHeldPromptsAfterCompaction();
   }
 
   /**

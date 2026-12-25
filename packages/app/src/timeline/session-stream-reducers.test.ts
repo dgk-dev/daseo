@@ -1219,11 +1219,11 @@ describe("processTimelineResponse", () => {
     });
 
     expect(result.tail).toEqual([
+      local,
       expect.objectContaining({
         kind: "assistant_message",
         text: "another client's response",
       }),
-      local,
     ]);
   });
 
@@ -1305,7 +1305,7 @@ describe("processTimelineResponse", () => {
     expect(result.head).toEqual([local]);
   });
 
-  it("keeps an unmatched submission after the canonical replacement range", () => {
+  it("keeps an unmatched submission where it was sent among the canonical rows", () => {
     const unmatched = makeSubmittedUserMessage("first submission", "client-first");
     const acknowledged: StreamItem[] = [
       {
@@ -1371,6 +1371,7 @@ describe("processTimelineResponse", () => {
         text: "text" in item ? item.text : undefined,
       })),
     ).toEqual([
+      { kind: "user_message", id: "client-first", text: "first submission" },
       { kind: "user_message", id: "provider-second", text: "second submission" },
       { kind: "user_message", id: "provider-third", text: "third submission" },
       {
@@ -1378,7 +1379,6 @@ describe("processTimelineResponse", () => {
         id: "assistant-response",
         text: "response to canonical submissions",
       },
-      { kind: "user_message", id: "client-first", text: "first submission" },
     ]);
   });
 
@@ -3021,7 +3021,10 @@ describe("processTimelineResponse", () => {
   });
 
   it("does not reconcile an active submitted user message from a before-page response", () => {
-    const submitted = makeSubmittedUserMessage("active prompt", "submitted-active");
+    const submitted = {
+      ...makeSubmittedUserMessage("active prompt", "submitted-active"),
+      timestamp: new Date(1010),
+    };
     const existingCursor: TimelineCursor = {
       epoch: "epoch-1",
       startSeq: 3,
@@ -3055,6 +3058,110 @@ describe("processTimelineResponse", () => {
     expect(userMessages).toHaveLength(2);
     expect(userMessages.map((item) => item.id)).toEqual(["canonical-before", "submitted-active"]);
     expect(userMessages[1]?.clientMessageId).toBe("submitted-active");
+  });
+
+  it.each(["tail", "head"] as const)(
+    "ends the pending state of a message in the %s when an older page holds its row",
+    (lane) => {
+      const submitted = makeSubmittedUserMessage("waiting", "client-waiting");
+      const newer = { ...makeAssistantItem("newer"), timelineCursor: { epoch: "epoch-1", seq: 3 } };
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: lane === "tail" ? [submitted, newer] : [newer],
+        currentHead: lane === "head" ? [submitted] : [],
+        currentCursor: { epoch: "epoch-1", startSeq: 3, endSeq: 3 },
+        sendingClientMessageIds: ["client-waiting"],
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "before",
+          startCursor: { seq: 1 },
+          endCursor: { seq: 2 },
+          entries: [
+            makeTimelineEntry(1, "older"),
+            {
+              ...makeTimelineEntry(2, "waiting", "user_message"),
+              item: {
+                type: "user_message",
+                text: "waiting",
+                messageId: "provider-waiting",
+                clientMessageId: "client-waiting",
+              },
+            },
+          ],
+        },
+      });
+
+      expect(result.acknowledgedClientMessageIds).toEqual(["client-waiting"]);
+      expect(result.tail.map((item) => ("text" in item ? item.text : item.kind))).toEqual([
+        "older",
+        "waiting",
+        "newer",
+      ]);
+      expect(result.head).toEqual([]);
+    },
+  );
+
+  it("puts an unconfirmed message back by the time it was sent after a forced reload", () => {
+    const waiting = {
+      ...makeSubmittedUserMessage("waiting", "client-waiting"),
+      timestamp: new Date(1101),
+    };
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [
+        { ...makeAssistantItem("old"), timelineCursor: { epoch: "epoch-1", seq: 1 } },
+        waiting,
+      ],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      sendingClientMessageIds: ["client-waiting"],
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: true,
+        startCursor: { seq: 100 },
+        endCursor: { seq: 103 },
+        entries: [100, 101, 102, 103].map((seq) =>
+          Object.assign(makeTimelineEntry(seq, `row ${seq}`), {
+            item: { type: "assistant_message", text: `row ${seq}`, messageId: `m${seq}` },
+          }),
+        ),
+      },
+    });
+
+    expect(
+      [...result.tail, ...result.head].map((item) => ("text" in item ? item.text : item.kind)),
+    ).toEqual(["row 100", "row 101", "waiting", "row 102", "row 103"]);
+  });
+
+  it("keeps a caught-up message below the tool call that was running when it was sent", () => {
+    const waiting = makeSubmittedUserMessage("waiting", "client-waiting");
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [waiting],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 4 },
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 5 },
+        endCursor: { seq: 7 },
+        entries: [
+          {
+            ...makeToolCallTimelineEntry(5, "long", "completed", { type: "read", filePath: "a" }),
+            seqEnd: 7,
+          },
+          {
+            ...makeTimelineEntry(6, "waiting", "user_message"),
+            item: {
+              type: "user_message",
+              text: "waiting",
+              messageId: "provider-waiting",
+              clientMessageId: "client-waiting",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(result.tail.map((item) => item.kind)).toEqual(["tool_call", "user_message"]);
   });
 
   it("leaves the cursor alone when a before page makes no progress", () => {
@@ -3133,6 +3240,32 @@ describe("processTimelineResponse", () => {
       startSeq: 1,
       endSeq: 5,
     });
+  });
+
+  it("keeps two different answers apart when they meet at the older-page boundary", () => {
+    const answer = (seq: number, text: string) => ({
+      ...makeTimelineEntry(seq, text),
+      item: { type: "assistant_message", text, messageId: `message-${seq}` },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [
+        {
+          ...makeAssistantItem("newer answer"),
+          messageId: "message-2",
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      currentCursor: { epoch: "epoch-1", startSeq: 2, endSeq: 2 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 1 },
+        entries: [answer(1, "older answer")],
+      },
+    });
+    expect(getAssistantTexts(result.tail)).toEqual(["older answer", "newer answer"]);
   });
 
   it("coalesces tool call lifecycle rows across the older-page prepend boundary", () => {

@@ -4,9 +4,9 @@ import type { Agent, useSessionStore } from "@/stores/session-store";
 type SessionStoreSnapshot = ReturnType<typeof useSessionStore.getState>;
 
 /**
- * The background waits a finished turn still has to show: pending ones while the agent is idle,
- * and lost ones until its next turn (a wait can die with the agent's process, which then is not
- * idle). Undefined while a turn runs or nothing waits.
+ * The background waits a finished turn still has to show, also when it ended in an error: pending
+ * ones, which will still wake the agent, and lost ones until its next turn. Undefined while a turn
+ * runs or nothing waits.
  */
 export function selectAgentBackgroundWaits(
   state: SessionStoreSnapshot,
@@ -21,7 +21,7 @@ export function selectAgentBackgroundWaits(
 function hasWaitsToShow(agent: Pick<Agent, "status" | "backgroundWaits">): boolean {
   const waits = agent.backgroundWaits;
   if (!waits) return false;
-  if (agent.status === "idle" && waits.pending > 0) return true;
+  if ((agent.status === "idle" || agent.status === "error") && waits.pending > 0) return true;
   const inTurn = agent.status === "running" || agent.status === "initializing";
   return !inTurn && (waits.lost?.length ?? 0) > 0;
 }

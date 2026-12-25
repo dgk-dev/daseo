@@ -1,6 +1,7 @@
 import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { StreamItem } from "@/types/stream";
+import { startsTurn } from "./turn-rows";
 import type { StreamHistoryBoundary, StreamRenderSegments } from "./model";
 import type {
   BottomAnchorLocalRequest,
@@ -175,7 +176,7 @@ export function createStreamStrategy(config: StreamStrategyConfig): StreamStrate
         index += config.assistantTurnTraversalStep
       ) {
         const currentItem = items[index];
-        if (currentItem.kind === "user_message") {
+        if (startsTurn(currentItem)) {
           break;
         }
         if (currentItem.kind === "assistant_message") {

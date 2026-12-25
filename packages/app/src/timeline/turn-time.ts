@@ -1,3 +1,4 @@
+import { startsTurn } from "@/agent-stream/turn-rows";
 import type { StreamItem } from "@/types/stream";
 
 export interface TurnTiming {
@@ -38,6 +39,10 @@ export function deriveStreamTurnTiming(params: {
   };
 
   const visitItem = (item: StreamItem) => {
+    if (item.kind === "user_message" && !startsTurn(item)) {
+      // A wake, or a message sent into the running turn, neither restarts the clock nor ends it.
+      return;
+    }
     if (item.kind === "user_message") {
       flushCompletedTurn();
       currentUserAt = item.timestamp;

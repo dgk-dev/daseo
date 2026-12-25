@@ -179,11 +179,13 @@ export async function clickToolCallBesideScrollToBottomButton(page: Page): Promi
   expect(buttonBounds, "Expected visible scroll-to-bottom button bounds").not.toBeNull();
   const visibleButtonBounds = buttonBounds!;
 
-  const toolCalls = page.locator('[data-testid="tool-call-badge"] [role="button"]');
+  // Counted by row: a hovered row shows a second button, which would shift an index of buttons.
+  const toolCallRows = page.getByTestId("tool-call-badge");
+  const getToolCall = (index: number) => toolCallRows.nth(index).getByRole("button").first();
   const toolCallBounds = await Promise.all(
-    Array.from({ length: await toolCalls.count() }, async (_, index) => ({
+    Array.from({ length: await toolCallRows.count() }, async (_, index) => ({
       index,
-      bounds: await toolCalls.nth(index).boundingBox(),
+      bounds: await getToolCall(index).boundingBox(),
     })),
   );
   const buttonCenterY = visibleButtonBounds.y + visibleButtonBounds.height / 2;
@@ -211,7 +213,7 @@ export async function clickToolCallBesideScrollToBottomButton(page: Page): Promi
     (scroll as HTMLElement).scrollTop += deltaY;
   }, initialToolCallCenterY - buttonCenterY);
 
-  const alignedToolCall = toolCalls.nth(visibleToolCall.index);
+  const alignedToolCall = getToolCall(visibleToolCall.index);
   await expect
     .poll(async () => {
       const [currentButtonBounds, currentToolCallBounds] = await Promise.all([

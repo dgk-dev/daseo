@@ -1027,6 +1027,7 @@ export async function createPaseoDaemon(
     agentManager.recordLostBackgroundWaits(agentId, lost),
   );
   setFinishWatcherJournal(recoveryJournal);
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   const recoveryDeps = { journal: recoveryJournal, agentManager, agentStorage, logger };
   const detachRecoveryJournal = agentManager.subscribe(
     (event) => {
@@ -1975,11 +1976,12 @@ export async function createPaseoDaemon(
       scriptHealthMonitor.start();
       if (previousRecoveryJournal) {
         // Providers finish discovery after listen; give them a moment before relaunching agents.
-        setTimeout(() => {
+        recoveryTimer = setTimeout(() => {
           void runRestartRecovery({ ...recoveryDeps, previous: previousRecoveryJournal }).catch(
             (error) => logger.error({ err: error }, "restart_recovery.failed"),
           );
-        }, 5_000).unref?.();
+        }, 5_000);
+        recoveryTimer.unref?.();
       }
     } catch (error) {
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
@@ -1993,6 +1995,8 @@ export async function createPaseoDaemon(
   };
 
   const stop = async () => {
+    // Left undone, it stays in the journal for the next start.
+    clearTimeout(recoveryTimer);
     stopUploadSweeper();
     browserToolsBroker.stopHostAbsenceWatch();
     await pluginRuntime.stopAllPlugins();

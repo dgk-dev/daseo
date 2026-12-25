@@ -11,6 +11,9 @@ import type { StreamItem } from "@/types/stream";
 import type { StreamRenderInput, StreamSegmentRenderers, StreamViewportHandle } from "./strategy";
 import { createWebStreamStrategy } from "./strategy-web";
 
+vi.stubGlobal("React", React);
+vi.stubGlobal("CSS", { escape: (value: string) => value });
+
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -35,6 +38,7 @@ vi.mock("react-native-unistyles", () => ({
         ? (factory as (theme: unknown) => unknown)({
             spacing: { 2: 8, 4: 16 },
             fontSize: { xs: 12 },
+            fontFamily: { mono: "monospace" },
             colors: { foreground: "#fff", foregroundMuted: "#999" },
           })
         : factory,
@@ -71,6 +75,7 @@ describe("createWebStreamStrategy", () => {
   let container: HTMLDivElement | null = null;
   let originalScrollTo: HTMLElement["scrollTo"] | undefined;
   let originalOffsetHeight: PropertyDescriptor | undefined;
+  let originalClientHeight: PropertyDescriptor | undefined;
 
   beforeEach(() => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
@@ -94,6 +99,14 @@ describe("createWebStreamStrategy", () => {
         return 24;
       },
     });
+    // The virtualizer reads the viewport from clientHeight, which jsdom leaves at 0.
+    originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
+    Object.defineProperty(Element.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return 100;
+      },
+    });
   });
 
   afterEach(() => {
@@ -114,6 +127,9 @@ describe("createWebStreamStrategy", () => {
       Object.defineProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
     } else {
       Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+    }
+    if (originalClientHeight) {
+      Object.defineProperty(Element.prototype, "clientHeight", originalClientHeight);
     }
     vi.restoreAllMocks();
   });
@@ -1377,5 +1393,185 @@ describe("createWebStreamStrategy", () => {
     });
     expect(container.querySelector('[data-testid="agent-chat-scroll"]')).toBe(scrollContainer);
     expect(scrollTo).toHaveBeenCalledWith({ top: 2200, behavior: "auto" });
+  });
+
+  const LONG_HISTORY = Array.from({ length: 40 }, (_, index) => userMessage(index));
+
+  function createRenderInput(overrides: Partial<StreamRenderInput> = {}): StreamRenderInput {
+    return {
+      agentId: "agent",
+      segments: { historyVirtualized: LONG_HISTORY, historyMounted: [], liveHead: [] },
+      boundary: { hasVirtualizedHistory: true, hasMountedHistory: false, hasLiveHead: false },
+      renderers: createRenderers(vi.fn()),
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: vi.fn(),
+      onNearHistoryStart: vi.fn().mockReturnValue(true),
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      ...overrides,
+    };
+  }
+
+  function mountStream(input: StreamRenderInput) {
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
+    const render = (active: boolean, next: StreamRenderInput = input) =>
+      act(() =>
+        root?.render(
+          <RetainedPanelActivity active={active}>{strategy.render(next)}</RetainedPanelActivity>,
+        ),
+      );
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    return render;
+  }
+
+  function getScroller(): HTMLElement {
+    const scroller = container?.querySelector('[data-testid="agent-chat-scroll"]');
+    if (!(scroller instanceof HTMLElement)) throw new Error("Expected agent chat scroll container");
+    return scroller;
+  }
+
+  const runFrames = (count: number) =>
+    act(async () => {
+      for (let frame = 0; frame < count; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    });
+
+  it("follows new output again after a jump that ends at the bottom", async () => {
+    const rows = [userMessage(1), userMessage(2)];
+    const input = createRenderInput({
+      segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
+      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+    });
+    const render = mountStream(input);
+    render(true);
+    const scroller = getScroller();
+    let scrollTop = 1000;
+    let scrollHeight = 1500;
+    const clamp = (value: number) => Math.max(0, Math.min(value, scrollHeight - 500));
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, get: () => scrollHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = clamp(value);
+        },
+      },
+    });
+    const scrollTo = vi.fn((options?: ScrollToOptions | number) => {
+      scrollTop = clamp(typeof options === "object" ? (options.top ?? 0) : 0);
+    });
+    scroller.scrollTo = scrollTo as unknown as HTMLElement["scrollTo"];
+    // The last message begins 200 px below the top of the last screenful.
+    const last = container!.querySelector<HTMLElement>('[data-history-row-id="message-2"]')!;
+    last.getBoundingClientRect = () => ({ top: 1200 - scrollTop }) as DOMRect;
+    await runFrames(3);
+
+    act(() => input.viewportRef.current?.scrollToMessage?.("message-2"));
+    await runFrames(4);
+    scrollTo.mockClear();
+    scrollHeight = 1900;
+    render(true, { ...input, segments: { ...input.segments, liveHead: [userMessage(3)] } });
+    await runFrames(3);
+
+    expect(scrollTo).toHaveBeenCalled();
+    expect(scrollTop).toBe(1400);
+  });
+
+  it("moves the reading place only for a row that begins above the view", async () => {
+    const resize = new Map<Element, (height: number) => void>();
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      value: class ResizeObserver {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          resize.set(target, (height) =>
+            this.callback(
+              [
+                {
+                  target,
+                  borderBoxSize: [{ blockSize: height, inlineSize: 800 }],
+                } as unknown as ResizeObserverEntry,
+              ],
+              this as unknown as globalThis.ResizeObserver,
+            ),
+          );
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+    const render = mountStream(createRenderInput());
+    render(true);
+    await runFrames(2);
+    const scroller = getScroller();
+    const writes: number[] = [];
+    scroller.scrollTo = ((options: ScrollToOptions) => {
+      writes.push(options.top ?? 0);
+    }) as HTMLElement["scrollTo"];
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 4000 });
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 3900,
+    });
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    scroller.scrollTop = 300;
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await runFrames(12);
+    writes.length = 0;
+
+    const rows = [...container!.querySelectorAll<HTMLElement>("[data-index]")];
+    const topOf = (row: HTMLElement) =>
+      Number(/translateY\((.*)px\)/.exec(row.style.transform)?.[1]);
+    const below = rows.findLast((row) => topOf(row) > 300)!;
+    const above = rows.find((row) => topOf(row) < 200)!;
+    if (!resize.has(below) || !resize.has(above)) throw new Error("Expected measured rows");
+    act(() => resize.get(below)!(400));
+    await runFrames(2);
+    expect(writes).toEqual([]);
+    act(() => resize.get(above)!(400));
+    await runFrames(2);
+    expect(writes.length).toBeGreaterThan(0);
+  });
+
+  it("measures rows again that were mounted while the pane was inactive", async () => {
+    const observed = new Set<Element>();
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      value: class ResizeObserver {
+        observe(target: Element) {
+          observed.add(target);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+    const render = mountStream(createRenderInput());
+    render(false);
+    await runFrames(2);
+    const rows = [...container!.querySelectorAll("[data-index]")];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.some((row) => observed.has(row))).toBe(false);
+
+    render(true);
+    await runFrames(2);
+    expect(rows.every((row) => observed.has(row))).toBe(true);
   });
 });

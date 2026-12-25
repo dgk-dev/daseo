@@ -416,25 +416,51 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
   },
+  // Centred on the trailing row, which is hidden until delivery.
+  pendingInTrailingRow: {
+    position: "absolute",
+    top: theme.spacing[2],
+    marginTop: 0,
+    lineHeight: 24,
+  },
+  pendingInGap: {
+    position: "absolute",
+    top: 0,
+    marginTop: 0,
+    lineHeight: theme.spacing[4],
+  },
 }));
 
 /**
  * Delivery is not instant while a turn is running or compacting, so an unmarked
  * row looks identical to one the agent already has.
+ *
+ * The label must not change the height of the message when it goes, or every row
+ * around it moves on delivery. A message sent into a running turn keeps a label,
+ * so "pending" stands in its place on the band. Any other message loses it, so
+ * there it is drawn over space that is empty until delivery: the trailing row, or
+ * the gap below a message without text.
  */
 const UserMessageDeliveryLabel = memo(function UserMessageDeliveryLabel({
   isPending,
   isSteering,
+  placement,
 }: {
   isPending: boolean;
   isSteering: boolean;
+  placement: "band" | "trailing-row" | "gap";
 }) {
   const { t } = useTranslation();
+  if (isSteering !== (placement === "band")) return null;
   if (isPending) {
     return (
       <Text
         accessibilityLabel={t("message.pending")}
-        style={userMessageStylesheet.steeringLabel}
+        style={[
+          userMessageStylesheet.steeringLabel,
+          placement === "trailing-row" ? userMessageStylesheet.pendingInTrailingRow : null,
+          placement === "gap" ? userMessageStylesheet.pendingInGap : null,
+        ]}
         testID="user-message-pending"
       >
         {t("message.pending")}
@@ -680,8 +706,19 @@ export const UserMessage = memo(function UserMessage({
           {hasText ? (
             <UserMessageText message={message} prompt={hasPromptLine ? null : prompt} />
           ) : null}
-          <UserMessageDeliveryLabel isPending={isPending} isSteering={isSteering} />
+          <UserMessageDeliveryLabel
+            isPending={isPending}
+            isSteering={isSteering}
+            placement="band"
+          />
         </View>
+      </View>
+      <View>
+        <UserMessageDeliveryLabel
+          isPending={isPending}
+          isSteering={isSteering}
+          placement={hasText ? "trailing-row" : "gap"}
+        />
       </View>
       {hasText ? (
         <View

@@ -9,6 +9,7 @@ import {
 } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
 import type { SubagentRow } from "./select";
+import { groupAgentsByParent, hasUnfinishedSubagent } from "./unfinished-work";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
@@ -32,7 +33,13 @@ export function useArchiveFinishedSubagents({
     () =>
       createArchiveFinishedSubagents([], {
         parentAgentId,
-        getManagedSubagent: (id) => useSessionStore.getState().sessions[serverId]?.agents.get(id),
+        getManagedSubagent: (id) => {
+          const agents = useSessionStore.getState().sessions[serverId]?.agents;
+          const agent = agents?.get(id);
+          if (!agents || !agent) return undefined;
+          const children = groupAgentsByParent(agents.values());
+          return { ...agent, hasUnfinishedSubagent: hasUnfinishedSubagent(agent, children) };
+        },
         archiveManagedSubagent: (id) => archiveAgent({ serverId, agentId: id }),
         dismissProviderSubagents: (ids) => {
           useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);

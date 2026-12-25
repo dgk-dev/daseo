@@ -92,6 +92,12 @@ export class FakePi implements PiRuntime {
   }
 }
 
+interface FakePiHeldPrompt {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
 export class FakePiSession implements PiRuntimeSession {
   readonly prompts: Array<{ message: string; imageCount: number }> = [];
   readonly steers: Array<{ message: string; imageCount: number }> = [];
@@ -138,9 +144,8 @@ export class FakePiSession implements PiRuntimeSession {
 
   private readonly subscribers = new Set<(event: PiRuntimeEvent) => void>();
   private readonly subagentMessageResults = new Map<string, FakePiSubagentMessagesResult[]>();
-  private nextHeldPrompt: { promise: Promise<void>; reject: (error: Error) => void } | null = null;
-  private activeHeldPrompt: { promise: Promise<void>; reject: (error: Error) => void } | null =
-    null;
+  private nextHeldPrompt: FakePiHeldPrompt | null = null;
+  private activeHeldPrompt: FakePiHeldPrompt | null = null;
   private nextHeldSteer: { promise: Promise<void>; resolve: () => void } | null = null;
   private activeHeldSteer: { promise: Promise<void>; resolve: () => void } | null = null;
 
@@ -243,11 +248,22 @@ export class FakePiSession implements PiRuntimeSession {
     if (this.nextHeldPrompt || this.activeHeldPrompt) {
       throw new Error("FakePi already has a held prompt");
     }
+    let resolve!: () => void;
     let reject!: (error: Error) => void;
-    const promise = new Promise<void>((_resolve, rejectPromise) => {
+    const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
       reject = rejectPromise;
     });
-    this.nextHeldPrompt = { promise, reject };
+    this.nextHeldPrompt = { promise, resolve, reject };
+  }
+
+  async releaseHeldPrompt(): Promise<void> {
+    const heldPrompt = this.activeHeldPrompt ?? this.nextHeldPrompt;
+    if (!heldPrompt) {
+      throw new Error("FakePi has no held prompt");
+    }
+    heldPrompt.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 
   async failHeldPrompt(error: Error): Promise<void> {

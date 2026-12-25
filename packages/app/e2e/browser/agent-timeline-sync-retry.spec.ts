@@ -35,7 +35,8 @@ test.describe("Agent timeline sync retry", () => {
       await retry.click();
       await gate.waitForHeldTimelineResponse();
       await expect(retry).toBeDisabled();
-      await expect(retry).toHaveText("Retrying…");
+      // Buttons are drawn in brackets (delta 116).
+      await expect(retry).toHaveText("[Retrying…]");
       await page.screenshot({ path: testInfo.outputPath("2-retry-pending.png"), fullPage: true });
 
       gate.releaseHeldTimelineResponses();

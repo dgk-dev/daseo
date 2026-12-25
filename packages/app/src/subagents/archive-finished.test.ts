@@ -451,6 +451,36 @@ describe("createArchiveFinishedSubagents", () => {
     expect(archived).toEqual(["done"]);
   });
 
+  it.each<[string, Partial<PaseoSubagentRow>, Partial<ManagedSubagentSnapshot>]>([
+    [
+      "failed its last turn while a wait will still wake it",
+      { status: "error", backgroundWaits: { pending: 1, labels: ["build"] } },
+      { status: "error", backgroundWaits: { pending: 1, labels: ["build"] } },
+    ],
+    ["asks the user something", { needsInput: true }, { attentionReason: "permission" }],
+    [
+      "has a working subagent of its own",
+      { hasUnfinishedSubagent: true },
+      { hasUnfinishedSubagent: true },
+    ],
+  ])("never counts or archives a subagent that %s", async (_name, rowFacts, agentFacts) => {
+    const archived: string[] = [];
+    const deps = {
+      parentAgentId: "parent",
+      getManagedSubagent: (id: string) => managed(id, "idle", agentFacts),
+      archiveManagedSubagent: async (id: string) => {
+        archived.push(id);
+      },
+      dismissProviderSubagents: () => undefined,
+    };
+    const counted = createArchiveFinishedSubagents([{ ...paseo("busy"), ...rowFacts }], deps);
+    expect(counted.getState().eligibleCount).toBe(0);
+
+    // The row can be older than the agent; the agent decides.
+    await createArchiveFinishedSubagents([paseo("busy")], deps).archiveFinished();
+    expect(archived).toEqual([]);
+  });
+
   it("skips a subagent that started waiting after the archive set was taken", async () => {
     const current = new Map([
       ["late", managed("late", "idle", { backgroundWaits: { pending: 2, labels: ["a", "b"] } })],

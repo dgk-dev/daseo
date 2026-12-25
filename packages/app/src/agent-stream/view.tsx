@@ -91,7 +91,7 @@ import {
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
-import { layoutStream, type StreamLayoutItem } from "./layout";
+import { getResponseText, layoutStream, type StreamLayoutItem } from "./layout";
 import {
   type BottomAnchorLocalRequest,
   type BottomAnchorRouteRequest,
@@ -635,17 +635,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return {
         getWorkCount: (key) => collapsedStream.workCountByTurnKey.get(resolveTurnKey(key)) ?? 0,
         getWorkActivity: (key) => collapsedStream.workActivityByTurnKey.get(resolveTurnKey(key)),
-        getDurationMs: (key) => {
-          const turnKey = resolveTurnKey(key);
-          const turnEndAssistantId =
-            collapsedStream.turnEndAssistantIdByTurnKey.get(turnKey) ?? key;
-          // A hidden-prompt turn has no known duration (null); the folded row then
-          // shows only its work count, like a turn without timing.
-          return (
-            baseRenderModel.turnTiming.byAssistantId.get(turnEndAssistantId)?.durationMs ??
-            undefined
-          );
-        },
+        getDurationMs: (key) => collapsedStream.workDurationMsByTurnKey.get(resolveTurnKey(key)),
         isExpanded: (turnKey) => expandedWorkTurnKeys.has(turnKey),
         toggle: (turnKey) => {
           setExpandedWorkTurnKeys((previous) => {
@@ -660,11 +650,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         },
       };
     }, [
-      baseRenderModel.turnTiming.byAssistantId,
-      collapsedStream.turnEndAssistantIdByTurnKey,
       collapsedStream.turnKeyByTurnEndAssistantId,
       collapsedStream.workCountByTurnKey,
       collapsedStream.workActivityByTurnKey,
+      collapsedStream.workDurationMsByTurnKey,
       expandedWorkTurnKeys,
     ]);
     const streamLayout = useMemo(
@@ -675,8 +664,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           history: baseRenderModel.history,
           liveHead: baseRenderModel.segments.liveHead,
           timingByAssistantId: baseRenderModel.turnTiming.byAssistantId,
+          workRowBelowItemIds: collapsedStream.summaryTurnKeyBelowItemId,
         }),
       [
+        collapsedStream.summaryTurnKeyBelowItemId,
         baseRenderModel.history,
         baseRenderModel.segments.liveHead,
         baseRenderModel.turnTiming.byAssistantId,
@@ -837,7 +828,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
-        const collapsedWorkTurnKey = collapsedStream.summaryTurnKeyByAssistantId.get(item.id);
         const body = (
           <AssistantFileLinkResolverProvider
             client={client}
@@ -860,26 +850,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             />
           </AssistantFileLinkResolverProvider>
         );
-        return (
-          <>
-            {collapsedWorkTurnKey ? <CollapsedWorkRow turnKey={collapsedWorkTurnKey} /> : null}
-            {layoutItem.responseFooter ? (
-              <AssistantResponseBlock content={item.text} timestamp={item.timestamp.getTime()}>
-                {body}
-              </AssistantResponseBlock>
-            ) : (
-              body
-            )}
-          </>
+        return layoutItem.responseFooter ? (
+          <AssistantResponseBlock
+            content={getResponseText(layoutItem, streamRenderStrategy)}
+            timestamp={item.timestamp.getTime()}
+          >
+            {body}
+          </AssistantResponseBlock>
+        ) : (
+          body
         );
       },
       [
         agentId,
         client,
-        collapsedStream.summaryTurnKeyByAssistantId,
         handleInlinePathPress,
         openFileExternally,
         resolvedServerId,
+        streamRenderStrategy,
         supportsPathResolve,
         toast,
         workspaceRoot,
@@ -1054,8 +1042,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback(
       (layoutItem: StreamLayoutItem) => {
         const content = renderStreamItemContent(layoutItem);
+        const rowAbove = collapsedStream.summaryTurnKeyByAssistantId.get(layoutItem.item.id);
+        const rowBelow = collapsedStream.summaryTurnKeyBelowItemId.get(layoutItem.item.id);
         return renderStreamItemWithTurnFooter({
-          content,
+          content: content ? (
+            <>
+              {rowAbove ? <CollapsedWorkRow turnKey={rowAbove} /> : null}
+              {content}
+              {rowBelow ? <CollapsedWorkRow turnKey={rowBelow} side="below" /> : null}
+            </>
+          ) : null,
           layoutItem,
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
@@ -1063,6 +1059,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         });
       },
       [
+        collapsedStream.summaryTurnKeyBelowItemId,
+        collapsedStream.summaryTurnKeyByAssistantId,
         handleForkAssistantTurn,
         readOnly,
         renderStreamItemContent,

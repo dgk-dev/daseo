@@ -1,13 +1,23 @@
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
-import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
+import type {
+  AssistantMessageItem,
+  IncomingTimelinePosition,
+  StreamItem,
+  TodoEntry,
+  UserMessageItem,
+} from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { isLiveTaskListFirstAppearance } from "@/task-sidebar/auto-open";
 import {
+  advanceTo,
   applyStreamEvent,
   flushHeadToTail,
+  getRowOrder,
   hydrateStreamState,
+  insertUnconfirmedUserMessages,
   isAgentToolCallItem,
+  isUnreconciledLocalUserMessage,
   mergeAgentToolCallItem,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
@@ -186,6 +196,15 @@ interface TimelinePathResult {
   older: "available" | "none" | "unchanged";
   sideEffects: TimelineReducerSideEffect[];
   acknowledgedClientMessageIds: string[];
+}
+
+/** A projected entry covers a range: it began at `seq`, and `seqEnd` is its last update. */
+function getUnitPosition(unit: TimelineUnit, epoch: string): IncomingTimelinePosition {
+  return { epoch, seq: unit.seqEnd, firstSeq: unit.seq };
+}
+
+function isUnconfirmedMessage(item: StreamItem): item is UserMessageItem {
+  return item.kind === "user_message" && isUnreconciledLocalUserMessage(item);
 }
 
 function matchesProjectedRow(existing: StreamItem, incoming: StreamItem): boolean {
@@ -386,7 +405,7 @@ function mergeTimelineWindow(args: {
   toHydratedEvents: (units: TimelineUnit[]) => Array<{
     event: AgentStreamEventPayload;
     timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
+    timelineCursor: IncomingTimelinePosition;
   }>;
 }): TimelinePathResult {
   const { timelineUnits, payload, currentTail, currentHead, currentCursor, toHydratedEvents } =
@@ -433,14 +452,16 @@ function mergeTimelineWindow(args: {
     tail: retainedTail,
     head: retainedHead,
   });
-  const tail = [...reconciled.tail, ...reconciled.page]
-    .map((item, order) => ({ item, order }))
-    .sort((left, right) => {
-      const leftSeq = left.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      const rightSeq = right.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      return leftSeq - rightSeq || left.order - right.order;
-    })
-    .map(({ item }) => item);
+  const { tail } = insertUnconfirmedUserMessages({
+    tail: [
+      ...reconciled.tail.filter((item) => !isUnconfirmedMessage(item)),
+      ...reconciled.page,
+    ].sort((left, right) => compareRowOrder(getRowOrder(left), getRowOrder(right))),
+    head: [],
+    unconfirmed: reconciled.tail.filter(isUnconfirmedMessage),
+    previousTail: currentTail,
+    previousHead: [],
+  });
   const cursor = mergeTimelineCoverage(currentCursor, {
     startSeq,
     endSeq,
@@ -464,6 +485,10 @@ function mergeTimelineWindow(args: {
     sideEffects: [],
     acknowledgedClientMessageIds: reconciled.acknowledgedClientMessageIds,
   };
+}
+
+function compareRowOrder(left: number, right: number): number {
+  return left === right ? 0 : left - right;
 }
 
 function shouldResolveTimelineInit({
@@ -646,6 +671,49 @@ function acceptOlderTimelineUnits(args: {
   };
 }
 
+/** Takes the recorded twin of a message still shown as pending out of the loaded rows. */
+function reconcileOlderPage(input: {
+  page: StreamItem[];
+  tail: StreamItem[];
+  head: StreamItem[];
+}): {
+  page: StreamItem[];
+  tail: StreamItem[];
+  head: StreamItem[];
+  acknowledgedClientMessageIds: string[];
+} {
+  let { tail, head } = input;
+  const page: StreamItem[] = [];
+  const acknowledgedClientMessageIds: string[] = [];
+  for (const item of input.page) {
+    if (item.kind !== "user_message") {
+      page.push(item);
+      continue;
+    }
+    const { location } = upsertUserMessageAcrossStream({
+      tail,
+      head,
+      message: item,
+      insert: "none",
+      presentation: "existing",
+    });
+    if (!location) {
+      page.push(item);
+      continue;
+    }
+    page.push(location.message);
+    if (location.message.clientMessageId) {
+      acknowledgedClientMessageIds.push(location.message.clientMessageId);
+    }
+    if (location.lane === "tail") {
+      tail = [...tail.slice(0, location.index), ...tail.slice(location.index + 1)];
+    } else {
+      head = [...head.slice(0, location.index), ...head.slice(location.index + 1)];
+    }
+  }
+  return { page, tail, head, acknowledgedClientMessageIds };
+}
+
 function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: StreamItem[]) {
   if (olderTail.length === 0) {
     return currentTail;
@@ -653,34 +721,6 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (currentTail.length === 0) {
     return olderTail;
   }
-
-  const remainingOlder: StreamItem[] = [];
-  let reconciledCurrent = currentTail;
-  for (const item of olderTail) {
-    if (item.kind !== "user_message") {
-      remainingOlder.push(item);
-      continue;
-    }
-    const result = upsertUserMessageAcrossStream({
-      tail: reconciledCurrent,
-      head: [],
-      message: item,
-      insert: "prepend-tail",
-      presentation: "existing",
-    });
-    if (result.location?.matched) {
-      remainingOlder.push(result.location.message);
-      reconciledCurrent = [
-        ...result.tail.slice(0, result.location.index),
-        ...result.tail.slice(result.location.index + 1),
-      ];
-    } else {
-      remainingOlder.push(item);
-    }
-  }
-  olderTail = remainingOlder;
-  currentTail = reconciledCurrent;
-  if (olderTail.length === 0) return currentTail;
 
   const olderLast = olderTail.at(-1);
   const currentFirst = currentTail[0];
@@ -702,9 +742,17 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
     return [...olderTail, ...currentTail];
   }
+  if (
+    olderLast.messageId !== undefined &&
+    currentFirst.messageId !== undefined &&
+    olderLast.messageId !== currentFirst.messageId
+  ) {
+    return [...olderTail, ...currentTail];
+  }
 
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
+    ...advanceTo(olderLast, currentFirst.timelineCursor),
     text: `${olderLast.text}${currentFirst.text}`,
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
@@ -717,10 +765,11 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
 function mergeOlderTimelinePage(input: {
   page: StreamItem[];
   currentTail: StreamItem[];
+  currentHead: StreamItem[];
   epoch: string;
   startSeq: number;
   endSeq: number;
-}): StreamItem[] {
+}): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
   const retainedBefore: StreamItem[] = [];
   const currentAtOrAfterPage: StreamItem[] = [];
   for (const item of input.currentTail) {
@@ -733,7 +782,30 @@ function mergeOlderTimelinePage(input: {
       currentAtOrAfterPage.push(item);
     }
   }
-  return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
+  const reconciled = reconcileOlderPage({
+    page: input.page,
+    tail: currentAtOrAfterPage,
+    head: input.currentHead,
+  });
+  // A message still waiting for its row may have been sent before the rows of this page.
+  const { tail } = insertUnconfirmedUserMessages({
+    tail: [
+      ...retainedBefore,
+      ...mergePrependedCanonicalTail(
+        reconciled.page,
+        reconciled.tail.filter((item) => !isUnconfirmedMessage(item)),
+      ),
+    ],
+    head: [],
+    unconfirmed: reconciled.tail.filter(isUnconfirmedMessage),
+    previousTail: input.currentTail,
+    previousHead: [],
+  });
+  return {
+    tail,
+    head: reconciled.head,
+    acknowledgedClientMessageIds: reconciled.acknowledgedClientMessageIds,
+  };
 }
 
 function replaceLiveAssistantWithProjectedText(params: {
@@ -759,7 +831,7 @@ function replaceLiveAssistantWithProjectedText(params: {
     ...current,
     text: event.item.text,
     timestamp,
-    timelineCursor,
+    ...advanceTo(current, timelineCursor),
   };
   return next;
 }
@@ -810,7 +882,7 @@ function reconcileOverlappingProjectedAssistant(params: {
     ...(messageId !== undefined ? { messageId } : {}),
     text: projectedText,
     timestamp: unit.timestamp,
-    timelineCursor: { epoch: params.epoch, seq: unit.seqEnd },
+    ...advanceTo(match.current, { epoch: params.epoch, seq: unit.seqEnd }),
   };
   const belongsToBlockGroup = (item: StreamItem) =>
     blockGroupId !== undefined &&
@@ -934,8 +1006,8 @@ function applyCanonicalForwardUnit(params: {
   unit: TimelineUnit;
   epoch: string;
 }): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
-  const { event, timestamp, seqEnd } = params.unit;
-  const timelineCursor = { epoch: params.epoch, seq: seqEnd };
+  const { event, timestamp } = params.unit;
+  const timelineCursor = getUnitPosition(params.unit, params.epoch);
   if (event.type === "timeline" && event.item.type === "user_message") {
     const applied = applyStreamEvent({
       tail: params.tail,
@@ -1129,10 +1201,10 @@ function applyAcceptedTimelinePage(input: {
     });
   }
   const olderTail = hydrateStreamState(
-    acceptedUnits.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
+    acceptedUnits.map((unit) => ({
+      event: unit.event,
+      timestamp: unit.timestamp,
+      timelineCursor: getUnitPosition(unit, payload.epoch),
     })),
     {
       source: "canonical",
@@ -1145,17 +1217,14 @@ function applyAcceptedTimelinePage(input: {
       ),
     },
   );
-  return {
-    tail: mergeOlderTimelinePage({
-      page: olderTail,
-      currentTail,
-      epoch: payload.epoch,
-      startSeq: payload.startCursor?.seq ?? acceptedUnits[0]?.seq ?? 0,
-      endSeq: payload.endCursor?.seq ?? acceptedUnits.at(-1)?.seqEnd ?? 0,
-    }),
-    head: currentHead,
-    acknowledgedClientMessageIds: [],
-  };
+  return mergeOlderTimelinePage({
+    page: olderTail,
+    currentTail,
+    currentHead,
+    epoch: payload.epoch,
+    startSeq: payload.startCursor?.seq ?? acceptedUnits[0]?.seq ?? 0,
+    endSeq: payload.endCursor?.seq ?? acceptedUnits.at(-1)?.seqEnd ?? 0,
+  });
 }
 
 function applyTimelineIncrementalPath(args: {
@@ -1279,12 +1348,12 @@ export function processTimelineResponse(
   ): Array<{
     event: AgentStreamEventPayload;
     timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
+    timelineCursor: IncomingTimelinePosition;
   }> =>
-    units.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
+    units.map((unit) => ({
+      event: unit.event,
+      timestamp: unit.timestamp,
+      timelineCursor: getUnitPosition(unit, payload.epoch),
     }));
 
   // ------------------------------------------------------------------

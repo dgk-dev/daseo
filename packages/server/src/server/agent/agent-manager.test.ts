@@ -4112,6 +4112,23 @@ test("a background-wait hold older than the maximum expires and the idle counts 
   expect(attentionReasons).toEqual(["finished"]);
 });
 
+test("a hold whose wake never came ends by itself and releases the finish", async () => {
+  const { manager, client, attentionReasons, agentId } = await createBackgroundWaitScenario("06");
+  client.session!.backgroundWaits = {
+    pending: 1,
+    raisedAt: Date.now() - BACKGROUND_WAIT_HOLD_MAX_MS + 300,
+    labels: ["lost wake"],
+  };
+  await manager.runAgent(agentId, "wait");
+  await manager.flush();
+  expect(manager.getAgent(agentId)?.pendingBackgroundWaits).toBe(1);
+  expect(attentionReasons).toEqual([]);
+
+  // Nothing else happens to the agent.
+  await vi.waitFor(() => expect(attentionReasons).toEqual(["finished"]), { timeout: 3_000 });
+  expect(manager.getAgent(agentId)?.pendingBackgroundWaits).toBe(0);
+});
+
 test("the snapshot carries pending background waits with their labels, and drops them at zero", async () => {
   const { manager, client, agentId } = await createBackgroundWaitScenario("04");
   client.session!.backgroundWaits = {

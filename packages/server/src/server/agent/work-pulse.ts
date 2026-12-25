@@ -6,10 +6,13 @@ import type { AgentWorkPulsePayload } from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 
 import type { AgentStreamEvent, AgentTaskItem, AgentTimelineItem } from "./agent-sdk-types.js";
+import { isSystemInjectedEnvelope } from "./agent-prompt.js";
+import { hideSecrets } from "./display-secrets.js";
 import {
   defaultPlansRoot,
   parsePlanReference,
   PlanStepsReader,
+  type PlanReference,
   type StepCount,
 } from "./plan-steps.js";
 
@@ -42,9 +45,15 @@ function mainArgument(item: ToolCallItem, cwd: string): string {
     detail.type === "unknown"
       ? readMainArgument(detail.input)
       : buildToolCallDisplayModel({ ...item, cwd }).summary;
-  const text = (argument ?? "").slice(0, ARGUMENT_SCAN_LENGTH).trim();
+  const text = scannedPart(argument ?? "").trim();
   // Nearly every command starts by entering a folder; the command after it is the news.
   return detail.type === "shell" ? text.replace(LEADING_CD_PATTERN, "") : text;
+}
+
+/** A word the cut ran through goes too: half a token no longer looks like a secret. */
+function scannedPart(argument: string): string {
+  if (argument.length <= ARGUMENT_SCAN_LENGTH) return argument;
+  return argument.slice(0, ARGUMENT_SCAN_LENGTH).replace(/[\w\-+/=.%~]+$/, "");
 }
 
 function toolLeafName(name: string): string {
@@ -52,9 +61,15 @@ function toolLeafName(name: string): string {
   return parts.at(-1) ?? name;
 }
 
-/** `bash npm run typecheck`: the tool and its main argument on one short line, never its output. */
+/**
+ * `bash npm run typecheck`: the tool and its main argument on one short line, never its output and
+ * never a credential in it.
+ */
 export function describeToolCall(item: ToolCallItem, cwd: string): string {
-  const line = `${toolLeafName(item.name)} ${mainArgument(item, cwd)}`.replace(/\s+/g, " ").trim();
+  // Secrets go before the cut, for the same reason.
+  const line = hideSecrets(`${toolLeafName(item.name)} ${mainArgument(item, cwd)}`)
+    .replace(/\s+/g, " ")
+    .trim();
   const characters = Array.from(line);
   if (characters.length <= MAX_TEXT_LENGTH) return line;
   return `${characters
@@ -70,8 +85,8 @@ export function countTaskSteps(tasks: readonly AgentTaskItem[]): StepCount | nul
 }
 
 export interface WorkPulseTrackerOptions {
-  /** The agent's first prompt, or null while none is recorded. */
-  readFirstPrompt: (agentId: string) => string | null;
+  /** The agent's recorded prompts, oldest first. */
+  readPrompts: (agentId: string) => string[];
   /** The agent's newest recorded task list, or null. */
   readTasks: (agentId: string) => AgentTaskItem[] | null;
   /** Broadcast the agent; the broadcast reads the pulse through `take`. */
@@ -81,11 +96,18 @@ export interface WorkPulseTrackerOptions {
 
 interface PulseEntry {
   at: number;
+  /** The last tool call of the current turn. */
   text?: string;
+  /** Tool calls that still run, oldest first. */
+  openCalls: Map<string, { since: number; text: string }>;
+  turn: { id: string | undefined; open: boolean } | null;
   steps: StepCount | null;
   tasks: AgentTaskItem[] | null;
-  /** Undefined until the first prompt is known; null when it names no plan. */
-  plan: PlanStepsReader | null | undefined;
+  /** The task list of the turn before, until it is known whether this turn goes on with it. */
+  previousTasks: AgentTaskItem[] | null;
+  plan: { reference: PlanReference; reader: PlanStepsReader } | null;
+  /** A prompt may have arrived since `plan` was read from them. */
+  promptsChanged: boolean;
   /** The pulse clients last received. */
   published: string | null;
   lastFlushAt: number;
@@ -109,9 +131,13 @@ export class WorkPulseTracker {
     if (!entry) {
       entry = {
         at: 0,
+        openCalls: new Map(),
+        turn: null,
         steps: null,
         tasks: this.options.readTasks(agent.id),
-        plan: undefined,
+        previousTasks: null,
+        plan: null,
+        promptsChanged: true,
         published: null,
         lastFlushAt: Number.NEGATIVE_INFINITY,
         timer: null,
@@ -121,19 +147,65 @@ export class WorkPulseTracker {
       this.entries.set(agent.id, entry);
     }
     entry.at = Date.now();
-    if (event.type === "timeline") {
-      if (event.item.type === "tool_call") entry.text = describeToolCall(event.item, agent.cwd);
-      if (event.item.type === "todo") entry.tasks = event.item.items;
+    if (event.type === "timeline") this.noteItem(entry, event.item, agent.cwd);
+    if (event.type === "turn_started") this.noteTurnStart(entry, event.turnId);
+    if (
+      event.type === "turn_completed" ||
+      event.type === "turn_failed" ||
+      event.type === "turn_canceled"
+    ) {
+      entry.openCalls.clear();
+      entry.turn = { id: event.turnId, open: false };
     }
     this.schedule(agent.id, entry);
+  }
+
+  private noteItem(entry: PulseEntry, item: AgentTimelineItem, cwd: string): void {
+    if (item.type === "tool_call") {
+      const text = describeToolCall(item, cwd);
+      entry.text = text;
+      if (item.status === "running") {
+        const since = entry.openCalls.get(item.callId)?.since ?? Date.now();
+        entry.openCalls.set(item.callId, { since, text });
+      } else {
+        entry.openCalls.delete(item.callId);
+      }
+    }
+    if (item.type === "todo") {
+      entry.tasks = item.items;
+      entry.previousTasks = null;
+    }
+    if (item.type === "user_message") {
+      entry.promptsChanged = true;
+      // A wake or a sub-agent's notice goes on with the work at hand; a prompt is new work.
+      if (isSystemInjectedEnvelope(item.text)) entry.tasks ??= entry.previousTasks;
+      entry.previousTasks = null;
+    }
+  }
+
+  /** Pi reports `turn_started` for every model round of a turn; only the first one counts. */
+  private noteTurnStart(entry: PulseEntry, turnId: string | undefined): void {
+    const isNewTurn = !entry.turn?.open || entry.turn.id !== turnId;
+    entry.turn = { id: turnId, open: true };
+    if (!isNewTurn) return;
+    entry.text = undefined;
+    entry.openCalls.clear();
+    entry.steps = null;
+    entry.previousTasks = entry.tasks ?? entry.previousTasks;
+    entry.tasks = null;
+    entry.promptsChanged = true;
   }
 
   get(agentId: string): AgentWorkPulsePayload | undefined {
     const entry = this.entries.get(agentId);
     if (!entry) return undefined;
+    // With several calls at once the oldest is the one that may hang.
+    const [running] = entry.openCalls.values();
+    const text = running?.text ?? entry.text;
     return {
       at: entry.at,
-      ...(entry.text ? { text: entry.text } : {}),
+      ...(text ? { text } : {}),
+      ...(running ? { runningSince: running.since } : {}),
       ...entry.steps,
     };
   }
@@ -185,16 +257,23 @@ export class WorkPulseTracker {
   }
 
   private async readSteps(agentId: string, entry: PulseEntry): Promise<StepCount | null> {
-    if (entry.plan === undefined) {
-      const prompt = this.options.readFirstPrompt(agentId);
-      if (prompt !== null) {
-        const reference = parsePlanReference(prompt);
-        entry.plan = reference ? new PlanStepsReader(reference, this.plansRoot) : null;
+    if (entry.promptsChanged) this.findPlan(agentId, entry);
+    const planned = await entry.plan?.reader.read();
+    return planned ?? (entry.tasks ? countTaskSteps(entry.tasks) : null);
+  }
+
+  /** The newest plan a prompt named; a later prompt without one is about the same plan. */
+  private findPlan(agentId: string, entry: PulseEntry): void {
+    const prompts = this.options.readPrompts(agentId);
+    entry.promptsChanged = prompts.length === 0;
+    for (const prompt of prompts.toReversed()) {
+      const reference = parsePlanReference(prompt);
+      if (!reference) continue;
+      const current = entry.plan?.reference;
+      if (current?.planPath !== reference.planPath || current.lane !== reference.lane) {
+        entry.plan = { reference, reader: new PlanStepsReader(reference, this.plansRoot) };
       }
+      return;
     }
-    const result = entry.plan ? await entry.plan.read() : ({ kind: "no_plan" } as const);
-    if (result.kind === "steps") return result.steps;
-    if (result.kind === "no_steps") return null;
-    return entry.tasks ? countTaskSteps(entry.tasks) : null;
   }
 }

@@ -825,6 +825,8 @@ export class AgentManager {
     AgentLostBackgroundWaitPayload[]
   >();
   private readonly workPulses: WorkPulseTracker;
+  /** Local fork: ends each agent's background-wait hold when nothing else happens to the agent. */
+  private readonly waitHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
@@ -873,7 +875,7 @@ export class AgentManager {
       },
     });
     this.workPulses = new WorkPulseTracker({
-      readFirstPrompt: (agentId) => this.readFirstPrompt(agentId),
+      readPrompts: (agentId) => this.readPrompts(agentId),
       readTasks: (agentId) =>
         this.timelineStore.has(agentId)
           ? this.timelineStore.getLatestTasks(agentId, Number.POSITIVE_INFINITY)
@@ -1024,10 +1026,11 @@ export class AgentManager {
     this.workPulses.forget(agentId);
   }
 
-  private readFirstPrompt(agentId: string): string | null {
-    if (!this.timelineStore.has(agentId)) return null;
-    const first = this.timelineStore.getItems(agentId).find((item) => item.type === "user_message");
-    return first?.type === "user_message" ? first.text : null;
+  private readPrompts(agentId: string): string[] {
+    if (!this.timelineStore.has(agentId)) return [];
+    return this.timelineStore
+      .getItems(agentId)
+      .flatMap((item) => (item.type === "user_message" ? [item.text] : []));
   }
 
   private publishWorkPulse(agentId: string): void {
@@ -2822,6 +2825,8 @@ export class AgentManager {
     if (!activeTurnId) return false;
 
     const result = await agent.session.steerTurn(prompt, activeTurnId, options);
+    // What the provider reported before it accepted the message still waits in the event queue.
+    await this.sessionEventTails.get(agentId);
     if (result.turnId !== activeTurnId) {
       throw new Error(`Agent ${agentId} accepted steering into an unexpected turn`);
     }
@@ -5001,6 +5006,9 @@ export class AgentManager {
     if (this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId)) {
       return;
     }
+    // Text and tool calls the coalescer still holds were there before the message, so they are
+    // recorded above it. An image cut in half stays whole and goes below.
+    this.agentStreamCoalescer.flushFor(agent.id, { holdUnfinishedImage: true });
     this.touchUpdatedAt(agent);
     agent.lastUserMessageAt = new Date();
     const presentation = submittedPromptPresentation(prompt);
@@ -5341,9 +5349,27 @@ export class AgentManager {
       }
       pending = 0;
     }
+    this.scheduleWaitHoldEnd(agent.id, pending > 0 ? (reported?.raisedAt ?? null) : null);
     agent.pendingBackgroundWaits = pending;
     agent.backgroundWaitLabels = pending > 0 ? [...(reported?.labels ?? [])] : [];
     agent.backgroundWaitProgress = pending > 0 ? reported?.progress : undefined;
+  }
+
+  /** The state broadcast at the end of the hold drops the count and releases the held finish. */
+  private scheduleWaitHoldEnd(agentId: string, raisedAt: number | null): void {
+    clearTimeout(this.waitHoldTimers.get(agentId));
+    this.waitHoldTimers.delete(agentId);
+    if (raisedAt === null) return;
+    const timer = setTimeout(
+      () => {
+        this.waitHoldTimers.delete(agentId);
+        const agent = this.agents.get(agentId);
+        if (agent) this.emitState(agent);
+      },
+      Math.max(1, raisedAt + BACKGROUND_WAIT_HOLD_MAX_MS - Date.now()),
+    );
+    timer.unref?.();
+    this.waitHoldTimers.set(agentId, timer);
   }
 
   private checkAndSetAttention(agent: ManagedAgent): void {

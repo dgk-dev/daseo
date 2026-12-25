@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createPromptJumpSettleController,
   type PromptJumpSettleViewport,
@@ -102,9 +102,14 @@ function createFakeViewport(input?: {
   };
 }
 
-function createController(viewport: FakeViewport, frames: FakeFrameScheduler) {
+function createController(
+  viewport: FakeViewport,
+  frames: FakeFrameScheduler,
+  onSettled: () => void = () => {},
+) {
   return createPromptJumpSettleController({
     viewport,
+    onSettled,
     requestFrame: frames.requestFrame,
     cancelFrame: frames.cancelFrame,
   });
@@ -189,5 +194,21 @@ describe("prompt jump settle", () => {
     frames.runNextFrame();
 
     expect(viewport.requestedTargets()).toEqual(["new"]);
+  });
+
+  it("reports a jump that came to rest, not one the reader took over", () => {
+    const frames = createFakeFrameScheduler();
+    const viewport = createFakeViewport({ clientHeight: 100, scrollHeight: 220, scrollTop: 100 });
+    const onSettled = vi.fn();
+    const controller = createController(viewport, frames, onSettled);
+    viewport.setTargetTop("target", 50);
+
+    controller.start("target");
+    viewport.emitUserIntent();
+    expect(onSettled).not.toHaveBeenCalled();
+
+    controller.start("target");
+    frames.runNextFrame();
+    expect(onSettled).toHaveBeenCalledOnce();
   });
 });

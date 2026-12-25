@@ -18,6 +18,7 @@ import {
   SUBAGENT_STATE_GLYPH,
   SUBAGENT_STATE_WORD,
   type SubagentRowState,
+  type TrackStillCounts,
 } from "./track-presentation";
 
 /** A running subagent without a stream event for this long is quiet. */
@@ -28,10 +29,13 @@ export const NOT_PICKED_UP_AFTER_MS = 2 * 60_000;
 /** What the host reports about a managed subagent beyond its lifecycle. Absent from older hosts. */
 export interface SubagentProgressFacts {
   backgroundWaits?: AgentBackgroundWaitsPayload;
-  workPulse?: AgentWorkPulsePayload;
+  workPulse?: WorkPulse;
 }
 
-type StillState = Extract<WaitState, "same" | "quiet" | "unchecked" | "lost">;
+/** `runningSince`: when the tool call in `text` began, while it still runs; absent on older hosts. */
+type WorkPulse = AgentWorkPulsePayload & { runningSince?: number };
+
+type StillState = Extract<WaitState, "same" | "quiet" | "silent" | "unchecked" | "lost">;
 /** The row's own state, or what its times say about work that should be moving. */
 export type SubagentRowMark = SubagentRowState | StillState;
 
@@ -55,7 +59,13 @@ export function subagentMarkWord(mark: SubagentRowMark): string {
 }
 
 function isStillState(mark: SubagentRowMark): mark is StillState {
-  return mark === "same" || mark === "quiet" || mark === "unchecked" || mark === "lost";
+  return (
+    mark === "same" ||
+    mark === "quiet" ||
+    mark === "silent" ||
+    mark === "unchecked" ||
+    mark === "lost"
+  );
 }
 
 /** Whether the host reports anything the plain row does not already show. */
@@ -88,10 +98,11 @@ export function deriveSubagentRowProgress(input: {
     const waiting = describeSubagentWaits({ facts, hostConnected, now });
     if (waiting) return { ...plain, ...waiting };
   }
-  if (state === "error" && facts?.backgroundWaits?.lost?.length) {
-    // The error keeps its own word; the detail tells which wait died with the agent.
-    const lost = describeSubagentWaits({ facts, hostConnected, now, hasOwnWord: true });
-    if (lost) return { ...plain, detail: lost.detail, detailTone: lost.detailTone };
+  if (state === "error") {
+    // The error keeps its own word; the detail tells which wait died with the agent, or will
+    // still wake it.
+    const waiting = describeSubagentWaits({ facts, hostConnected, now, hasOwnWord: true });
+    return waiting ? { ...plain, detail: waiting.detail, detailTone: waiting.detailTone } : plain;
   }
   if (state === "done") {
     const notPickedUp = describeNotPickedUp({ endedAt: row.endedAt, leadIdleSince, now });
@@ -126,7 +137,7 @@ function describeSubagentWaits(input: {
   const label = more > 0 ? `${wait.label} +${more}` : wait.label;
   const { state } = wait;
   // The row's state word already says `Lost`, or `Running` for a wait that works.
-  const isSaidByWord = (state === "lost" && !hasOwnWord) || wait.status === "working";
+  const isSaidByWord = !hasOwnWord && (state === "lost" || wait.status === "working");
   const detail = [isSaidByWord ? null : wait.status, wait.note, label].filter(Boolean).join(" · ");
   if (state === "moving" || state === "working" || state === "timer") {
     return { mark: "running", detail, detailTone: "muted" };
@@ -135,7 +146,7 @@ function describeSubagentWaits(input: {
 }
 
 function describePulse(input: {
-  pulse: AgentWorkPulsePayload;
+  pulse: WorkPulse;
   hostConnected: boolean;
   now: number;
 }): ProgressDescription {
@@ -144,6 +155,11 @@ function describePulse(input: {
   const withText = (words: string) => [words, pulse.text].filter(Boolean).join(" · ");
   if (!hostConnected) return describeStill("unchecked", `not checked · last seen ${since} ago`);
   if (now - pulse.at >= SUBAGENT_QUIET_AFTER_MS) {
+    if (pulse.runningSince !== undefined) {
+      // One long command reports nothing until it ends; that alone does not say it is stuck.
+      const runningFor = formatCoarseDuration(now - pulse.runningSince);
+      return describeStill("silent", withText(`on this for ${runningFor}`));
+    }
     return describeStill("quiet", withText(`no change for ${since}`));
   }
   return { mark: "running", detail: withText(`${since} ago`), detailTone: "muted" };
@@ -168,12 +184,6 @@ function describeNotPickedUp(input: {
   return `finished ${formatCoarseDuration(sinceEnd)} ago · lead has not picked it up`;
 }
 
-export interface TrackStillCounts {
-  quiet: number;
-  unchecked: number;
-  lost: number;
-}
-
 /** The rows that do not move, for the header that stands for them while the track is collapsed. */
 export function countStillSubagents(input: {
   rows: readonly SubagentRow[];
@@ -181,7 +191,7 @@ export function countStillSubagents(input: {
   hostConnected: boolean;
   now: number;
 }): TrackStillCounts {
-  const counts: TrackStillCounts = { quiet: 0, unchecked: 0, lost: 0 };
+  const counts: TrackStillCounts = { quiet: 0, same: 0, lost: 0, lostEnded: 0, still: 0 };
   for (const row of input.rows) {
     const { mark } = deriveSubagentRowProgress({
       row,
@@ -190,7 +200,11 @@ export function countStillSubagents(input: {
       leadIdleSince: null,
       now: input.now,
     });
-    if (mark === "quiet" || mark === "unchecked" || mark === "lost") counts[mark] += 1;
+    if (!isStillState(mark)) continue;
+    const isRunning = resolveSubagentRowState(row) === "running";
+    if (isRunning) counts.still += 1;
+    if (mark === "quiet" || mark === "same" || mark === "lost") counts[mark] += 1;
+    if (mark === "lost" && !isRunning) counts.lostEnded += 1;
   }
   return counts;
 }

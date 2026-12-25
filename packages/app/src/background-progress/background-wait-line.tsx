@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useState, type ReactElement } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import React, { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentBackgroundWaitsPayload } from "@getpaseo/protocol/messages";
 import { formatTerminalDuration } from "@/agent-stream/terminal-duration";
@@ -13,11 +13,21 @@ import { useSessionStore } from "@/stores/session-store";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import { useHeldWaits } from "./held-waits";
-import { WORK_LIST_STACKED_BELOW } from "./list-layout";
+import {
+  fitListHeight,
+  WAIT_LINE_GAP,
+  WAIT_LINE_GLYPH_WIDTH,
+  WAIT_LINE_HEIGHT,
+  WAIT_LINE_TAIL_MIN_WIDTH,
+  WORK_LIST_MAX_HEIGHT,
+  WORK_LIST_STACKED_BELOW,
+  WORK_LIST_STACKED_MAX_HEIGHT,
+} from "./list-layout";
 import { selectAgentBackgroundWaits } from "./select";
 import {
   countMoreWaits,
   deriveBackgroundWaits,
+  fitProgressColumn,
   fitWaitLine,
   formatCoarseDuration,
   formatUnobservedWaits,
@@ -91,7 +101,10 @@ export function BackgroundWaits({
 
   const [leading, ...others] = view.rows;
   const stacked = width < WORK_LIST_STACKED_BELOW;
-  const hasProgressColumn = view.rows.some((row) => row.count || row.stage);
+  const hasProgressColumn = !stacked && view.rows.some((row) => row.count || row.stage);
+  const progressColumnWidth = hasProgressColumn
+    ? fitProgressColumn({ width, fontSize: STREAM_METADATA_FONT_SIZE, rows: view.rows })
+    : null;
   return (
     <View style={styles.root} onLayout={handleLayout} testID="turn-background-wait-indicator">
       <Pressable
@@ -104,34 +117,88 @@ export function BackgroundWaits({
         testID="turn-background-wait-toggle"
       >
         {expanded ? (
-          <WaitListRow row={leading} stacked={stacked} hasProgressColumn={hasProgressColumn} />
+          <WaitListRow row={leading} stacked={stacked} progressColumnWidth={progressColumnWidth} />
         ) : (
           <CollapsedWaitLine view={view} width={width} />
         )}
       </Pressable>
       {expanded && (others.length > 0 || view.unlistedCount > 0) ? (
-        // The conversation around it scrolls, so every row stays in reach without a scroll of its own.
-        <View testID="turn-background-wait-list">
-          {others.map((row) => (
-            <WaitListRow
-              key={row.key}
-              row={row}
-              stacked={stacked}
-              hasProgressColumn={hasProgressColumn}
-            />
-          ))}
-          {view.unlistedCount > 0 ? (
-            <View style={styles.line}>
-              <View style={styles.glyphCell} />
-              <Text style={styles.toneMuted} dataSet={CODE_SURFACE_DATASET}>
-                +{view.unlistedCount} more
-              </Text>
-            </View>
-          ) : null}
-        </View>
+        <WaitList
+          rows={others}
+          unlistedCount={view.unlistedCount}
+          stacked={stacked}
+          progressColumnWidth={progressColumnWidth}
+        />
       ) : null}
     </View>
   );
+}
+
+const UNLISTED_ROW_KEY = "unlisted";
+
+/** Capped: a long list must not push the conversation and the pressed line out of view. */
+function WaitList({
+  rows,
+  unlistedCount,
+  stacked,
+  progressColumnWidth,
+}: {
+  rows: readonly WaitRow[];
+  unlistedCount: number;
+  stacked: boolean;
+  progressColumnWidth: number | null;
+}): ReactElement {
+  // A stacked row has one or two lines of facts, so only the drawn rows tell where the cap cuts.
+  const [heights, setHeights] = useState<Readonly<Record<string, number>>>({});
+  const reportHeight = useCallback((key: string, height: number) => {
+    setHeights((current) => (current[key] === height ? current : { ...current, [key]: height }));
+  }, []);
+  const keys = rows.map((row) => row.key);
+  if (unlistedCount > 0) keys.push(UNLISTED_ROW_KEY);
+  const maxHeight = fitListHeight(
+    keys.map((key) => heights[key] ?? WAIT_LINE_HEIGHT),
+    stacked ? WORK_LIST_STACKED_MAX_HEIGHT : WORK_LIST_MAX_HEIGHT,
+  );
+  const listSize = useMemo(() => ({ maxHeight }), [maxHeight]);
+  return (
+    <ScrollView style={listSize} nestedScrollEnabled testID="turn-background-wait-list">
+      {rows.map((row) => (
+        <MeasuredRow key={row.key} rowKey={row.key} onHeight={reportHeight}>
+          <WaitListRow row={row} stacked={stacked} progressColumnWidth={progressColumnWidth} />
+        </MeasuredRow>
+      ))}
+      {unlistedCount > 0 ? (
+        <MeasuredRow rowKey={UNLISTED_ROW_KEY} onHeight={reportHeight}>
+          <View style={styles.line}>
+            <View style={styles.glyphCell} />
+            <Text style={styles.toneMuted} dataSet={CODE_SURFACE_DATASET}>
+              +{unlistedCount} more
+            </Text>
+          </View>
+        </MeasuredRow>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function MeasuredRow({
+  rowKey,
+  onHeight,
+  children,
+}: {
+  rowKey: string;
+  onHeight: (key: string, height: number) => void;
+  children: ReactNode;
+}): ReactElement {
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      // A retained tab reports 0 while hidden; the last real height still holds.
+      const { height } = event.nativeEvent.layout;
+      if (height > 0) onHeight(rowKey, height);
+    },
+    [onHeight, rowKey],
+  );
+  return <View onLayout={handleLayout}>{children}</View>;
 }
 
 /** `⠹ push check 4/7 · 3min 12s · 8s ago office-typecheck passed in 41s +2` */
@@ -202,12 +269,17 @@ function CollapsedWaitLine({
 function WaitListRow({
   row,
   stacked,
-  hasProgressColumn,
+  progressColumnWidth,
 }: {
   row: WaitRow;
   stacked: boolean;
-  hasProgressColumn: boolean;
+  /** Null without a column: stacked rows, or no wait that reports a count or stage. */
+  progressColumnWidth: number | null;
 }): ReactElement {
+  const progressColumnSize = useMemo(
+    () => ({ width: progressColumnWidth ?? 0 }),
+    [progressColumnWidth],
+  );
   const detail = (
     <Text
       style={[
@@ -225,11 +297,15 @@ function WaitListRow({
     <View testID={`background-wait-row-${row.state}`}>
       <View style={styles.line}>
         <WaitGlyph state={row.state} />
-        <Text style={[styles.label, styles.labelColumn]} numberOfLines={1}>
+        <Text
+          style={[styles.label, stacked ? styles.labelStacked : styles.labelColumn]}
+          numberOfLines={1}
+          testID="background-wait-name"
+        >
           {row.label}
         </Text>
-        {hasProgressColumn && !stacked ? (
-          <View style={styles.progressColumn}>
+        {progressColumnWidth !== null ? (
+          <View style={[styles.progressColumn, progressColumnSize]}>
             <WaitProgress row={row} />
           </View>
         ) : null}
@@ -295,14 +371,14 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
     },
     line: {
-      minHeight: 24,
+      minHeight: WAIT_LINE_HEIGHT,
       flexDirection: "row",
       alignItems: "center",
-      gap: theme.spacing[2],
+      gap: WAIT_LINE_GAP,
     },
     // One cell for the spinner and every still glyph, so a change of state moves nothing.
     glyphCell: {
-      width: 14,
+      width: WAIT_LINE_GLYPH_WIDTH,
       flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",
@@ -316,6 +392,13 @@ const styles = StyleSheet.create((theme) => {
     labelColumn: {
       flexGrow: 2,
       flexBasis: 0,
+      maxWidth: 280,
+    },
+    // A long stage beside it gives way before the name does.
+    labelStacked: {
+      flexGrow: 2,
+      flexBasis: 0,
+      minWidth: "40%",
       maxWidth: 280,
     },
     unobserved: {
@@ -336,7 +419,6 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.foreground,
     },
     progressColumn: {
-      width: 92,
       flexShrink: 0,
       flexDirection: "row",
     },
@@ -359,8 +441,7 @@ const styles = StyleSheet.create((theme) => {
       flexGrow: 1,
       flexShrink: 1,
       flexBasis: 0,
-      // The count of further waits never gives way to the output line.
-      minWidth: 24,
+      minWidth: WAIT_LINE_TAIL_MIN_WIDTH,
       flexDirection: "row",
       gap: theme.spacing[2],
     },
@@ -371,7 +452,7 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
     },
     detailStacked: {
-      marginLeft: 14 + theme.spacing[2],
+      marginLeft: WAIT_LINE_GLYPH_WIDTH + WAIT_LINE_GAP,
       marginBottom: theme.spacing[1],
     },
     toneMuted: {

@@ -17,12 +17,6 @@ export interface PlanReference {
   lane: string | null;
 }
 
-/** What the plan says: counted steps, a plan without usable steps, or no readable plan file. */
-export type PlanStepsResult =
-  | { kind: "steps"; steps: StepCount }
-  | { kind: "no_steps" }
-  | { kind: "no_plan" };
-
 /** Fewer boxes than this are not a step list. */
 const MIN_STEPS = 3;
 const MAX_PLAN_BYTES = 1024 * 1024;
@@ -81,9 +75,14 @@ export function countSteps(markdown: string): StepCount | null {
   return countStepLines(proseLines(markdown));
 }
 
-/** The steps under the plan's own `### X` (or `### Lane X`) heading. */
+/**
+ * The steps under the plan's own `### Lane X` or `### X` heading. A lane that is only a number needs
+ * the word: `## 1. Goals` is a numbered heading.
+ */
 export function countLaneSteps(markdown: string, lane: string): StepCount | null {
-  const laneTitle = new RegExp(`^(?:lane\\s+)?${lane}(?=$|[\\s.:,(\\u2013\\u2014])`, "i");
+  const end = "(?=$|[\\s.:,(\\u2013\\u2014])";
+  const word = /^\d+$/.test(lane) ? "lane\\s+" : "(?:lane\\s+)?";
+  const laneTitle = new RegExp(`^${word}${lane}${end}`, "i");
   let level: number | null = null;
   const section: string[] = [];
   for (const line of proseLines(markdown)) {
@@ -116,19 +115,20 @@ export class PlanStepsReader {
     private readonly plansRoot: string,
   ) {}
 
-  async read(): Promise<PlanStepsResult> {
+  /** Null when neither the lane's progress file nor the plan has a step list. */
+  async read(): Promise<StepCount | null> {
     const { planPath, lane } = this.reference;
     if (lane) {
       const progress = await this.countFile(
         path.join(path.dirname(planPath), `progress-${lane}.md`),
         countSteps,
       );
-      if (progress) return toResult(progress.steps);
+      if (progress?.steps) return progress.steps;
     }
     const plan = await this.countFile(planPath, (markdown) =>
       lane ? countLaneSteps(markdown, lane) : countSteps(markdown),
     );
-    return plan ? toResult(plan.steps) : { kind: "no_plan" };
+    return plan?.steps ?? null;
   }
 
   /** Null when the file is missing, unreadable, or outside the plans folder. */
@@ -154,8 +154,4 @@ export class PlanStepsReader {
       return null;
     }
   }
-}
-
-function toResult(steps: StepCount | null): PlanStepsResult {
-  return steps ? { kind: "steps", steps } : { kind: "no_steps" };
 }

@@ -141,8 +141,8 @@ export class AgentStreamCoalescer {
     return true;
   }
 
-  flushFor(agentId: string): void {
-    this.flushBuffer(agentId);
+  flushFor(agentId: string, options?: { holdUnfinishedImage?: boolean }): void {
+    this.flushBuffer(agentId, undefined, options);
   }
 
   flushAll(): void {

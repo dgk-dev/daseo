@@ -2,6 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import { selectProviderSubagentsForParent, selectSubagentsForParent } from "./select";
 import { useProviderSubagentStore } from "./provider-store";
+import { selectUnfinishedWork } from "./unfinished-work";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 
 const SERVER_ID = "server-1";
@@ -67,7 +68,49 @@ afterEach(() => {
   });
 });
 
+describe("selectUnfinishedWork", () => {
+  it("reads an agent the host lists, and one only its open tab knows", () => {
+    const backgroundWaits = { pending: 1, labels: ["push"] };
+    setAgents([makeAgent({ id: "listed", backgroundWaits }), makeAgent({ id: "done" })]);
+    const state = useSessionStore.getState();
+    const session = state.sessions[SERVER_ID];
+    if (!session) throw new Error("expected a session");
+    const agentDetails = new Map([["opened", makeAgent({ id: "opened", status: "running" })]]);
+    const withDetails = { ...state, sessions: { [SERVER_ID]: { ...session, agentDetails } } };
+    const read = (id: string) => selectUnfinishedWork(withDetails, SERVER_ID, id);
+    expect(read("listed")).toMatchObject({ isRunning: false, pendingWaits: 1 });
+    expect(read("opened")).toMatchObject({ isRunning: true });
+    expect(read("done")).toBeNull();
+    expect(selectUnfinishedWork(withDetails, "unknown", "listed")).toBeNull();
+  });
+});
+
 describe("selectSubagentsForParent", () => {
+  it("tells which child still has a working subagent, and since when a child asks", () => {
+    const askedAt = new Date("2026-03-08T11:00:00.000Z");
+    setAgents([
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      makeAgent({ id: "grandchild", parentAgentId: "child" }),
+      makeAgent({ id: "deep", parentAgentId: "grandchild", status: "running" }),
+      makeAgent({ id: "plain", parentAgentId: "parent" }),
+      makeAgent({
+        id: "asking",
+        parentAgentId: "parent",
+        attentionReason: "permission",
+        attentionTimestamp: askedAt,
+      }),
+    ]);
+    const rows = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    const byId = Object.fromEntries(rows.map((entry) => [entry.id, entry]));
+    expect(byId.child).toMatchObject({ hasUnfinishedSubagent: true });
+    expect(byId.plain).not.toHaveProperty("hasUnfinishedSubagent");
+    expect(byId.asking).toMatchObject({ needsInput: true, needsInputSince: askedAt });
+  });
+
   it("hides cached provider children when the host does not support them", () => {
     useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
       kind: "upsert",

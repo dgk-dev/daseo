@@ -98,6 +98,21 @@ describe("a running subagent", () => {
     expect([subagentMarkGlyph(quiet.mark), subagentMarkWord(quiet.mark)]).toEqual(["!", "Running"]);
   });
 
+  it("names one long command and its time instead of calling it unchanged", () => {
+    const text = "bash npm run typecheck";
+    const pulse = { at: ago(12 * MINUTE), text, runningSince: ago(13 * MINUTE) };
+    const long = derive(row(), { workPulse: pulse });
+    expect(long).toMatchObject({
+      mark: "silent",
+      detail: "on this for 13min · bash npm run typecheck",
+      detailTone: "muted",
+    });
+    expect([subagentMarkGlyph(long.mark), subagentMarkWord(long.mark)]).toEqual(["-", "Running"]);
+    expect(derive(row(), { workPulse: { ...pulse, at: ago(9 * MINUTE) } }).detail).toBe(
+      "9min ago · bash npm run typecheck",
+    );
+  });
+
   it("is not checked while the host is disconnected", () => {
     const facts = { workPulse: { at: ago(2 * MINUTE), text: "bash" } };
     expect(derive(row(), facts, { hostConnected: false })).toMatchObject({
@@ -154,6 +169,15 @@ describe("a subagent that waits in the background", () => {
 
   it("counts its other waits", () => {
     expect(waiting(item(), 3).detail).toBe("8s ago · phone screen off +2");
+  });
+
+  it("shows the wait that will still wake it after a turn that failed", () => {
+    const backgroundWaits = { pending: 1, labels: ["push"], items: [item()], observedAt: NOW };
+    expect(derive(row({ status: "error", backgroundWaits }), { backgroundWaits })).toMatchObject({
+      mark: "error",
+      detail: "8s ago · phone screen off",
+      detailTone: "muted",
+    });
   });
 
   it("does not read as done when its wait died", () => {
@@ -228,6 +252,52 @@ describe("track header with progress", () => {
       tone: "muted",
       isMark: true,
     });
+  });
+
+  const headerOf = (track: SubagentRow[], facts: Record<string, SubagentProgressFacts>) => {
+    const factsById = new Map(Object.entries(facts));
+    const still = countStillSubagents({ rows: track, factsById, hostConnected: true, now: NOW });
+    return buildTrackHeader(summarizeSubagentTrack(track), null, still);
+  };
+  const waits = (overrides: Partial<AgentBackgroundWaitItemPayload>) => ({
+    pending: 1,
+    labels: ["w"],
+    items: [item(overrides)],
+    observedAt: NOW,
+  });
+
+  it("warns about a row whose output only repeats", () => {
+    const backgroundWaits = waits({ changedAt: ago(6 * MINUTE), outputAt: ago(SECOND) });
+    const segments = headerOf([row({ id: "a", status: "idle", backgroundWaits })], {
+      a: { backgroundWaits },
+    });
+    expect(segments[0]).toMatchObject({ text: "[!]", tone: "warning" });
+    expect(formatTrackHeaderText(segments)).toBe("Running 1/1 · 1 repeating");
+  });
+
+  it("does not spin over one long command, and does not warn about it either", () => {
+    const workPulse = { at: ago(12 * MINUTE), text: "bash", runningSince: ago(12 * MINUTE) };
+    const segments = headerOf([row({ id: "a" })], { a: { workPulse } });
+    expect(segments[0]).toMatchObject({ text: "[-]" });
+    expect(formatTrackHeaderText(segments)).toBe("Running 1/1");
+  });
+
+  it("does not call a row done whose wait died, and stops the spinner over a running one", () => {
+    const lost = [{ label: "deploy", at: ago(MINUTE), cause: "reload" }];
+    const died = { pending: 0, labels: [], lost };
+    const ended = row({ id: "a", status: "idle", backgroundWaits: died });
+    expect(
+      formatTrackHeaderText(
+        headerOf([ended, row({ id: "b", status: "idle" })], { a: { backgroundWaits: died } }),
+      ),
+    ).toBe("[+] 2 subagents · 1 lost · 1 done");
+
+    const both = { ...waits({}), lost };
+    const running = headerOf([row({ id: "a", status: "idle", backgroundWaits: both })], {
+      a: { backgroundWaits: both },
+    });
+    expect(running[0]).toMatchObject({ text: "[!]" });
+    expect(formatTrackHeaderText(running)).toBe("Running 1/1 · 1 lost");
   });
 
   it("keeps today's header without progress", () => {

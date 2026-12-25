@@ -423,25 +423,42 @@ export function upsertUserMessageAcrossStream(
   };
 }
 
-function findCanonicalUserInsertIndex(
-  items: readonly StreamItem[],
+function isUnconfirmed(item: StreamItem): item is UserMessageItem {
+  return item.kind === "user_message" && isUnreconciledLocalUserMessage(item);
+}
+
+/**
+ * Puts a recorded message behind every row that began before it was recorded. A message still
+ * waiting for its own row has no seq, so only the time it was sent counts: one sent earlier stays
+ * above however long it has been waiting, one sent later goes below.
+ */
+function placeCanonicalUserMessage(
+  others: readonly StreamItem[],
   message: UserMessageItem,
-): number {
+  previousIndex: number,
+): StreamItem[] {
   const position = message.timelineCursor;
-  if (!position) return items.length;
-  for (let index = 0; index < items.length; index += 1) {
-    const candidate = items[index];
-    if (
-      candidate?.timelineCursor?.epoch === position.epoch &&
-      candidate.timelineCursor.seq > position.seq
-    ) {
-      return index;
+  const firstNewer = position
+    ? others.findIndex((item) => (getStartSeq(item, position.epoch) ?? -1) > position.seq)
+    : -1;
+  const insertAt = firstNewer < 0 ? others.length : firstNewer;
+  const sentAt = message.timestamp.getTime();
+  const above: StreamItem[] = [];
+  const sentEarlier: StreamItem[] = [];
+  const sentLater: StreamItem[] = [];
+  const below: StreamItem[] = [];
+  others.forEach((item, index) => {
+    const isAbove = index < insertAt;
+    if (!isUnconfirmed(item)) {
+      (isAbove ? above : below).push(item);
+      return;
     }
-  }
-  const unresolvedIndex = items.findIndex(
-    (item) => item.kind === "user_message" && isUnreconciledLocalUserMessage(item),
-  );
-  return unresolvedIndex >= 0 ? unresolvedIndex : items.length;
+    const delta = item.timestamp.getTime() - sentAt;
+    const wasSentLater = delta > 0 || (delta === 0 && index >= previousIndex);
+    if (wasSentLater) (isAbove ? sentLater : below).push(item);
+    else (isAbove ? above : sentEarlier).push(item);
+  });
+  return [...above, ...sentEarlier, message, ...sentLater, ...below];
 }
 
 function upsertCanonicalUserMessageInTail(
@@ -454,21 +471,86 @@ function upsertCanonicalUserMessageInTail(
   if (!insertWhenUnmatched) return produced;
   if (!produced.matched) {
     return {
-      items: [...produced.items, produced.message],
+      items: placeCanonicalUserMessage(tail, produced.message, tail.length),
       message: produced.message,
       matched: false,
     };
   }
   if (placement === "preserve-existing" && !message.timelineCursor) return produced;
-  const preceding = produced.matched
-    ? [...produced.items.slice(0, produced.index), ...produced.items.slice(produced.index + 1)]
-    : produced.items;
-  const insertIndex = findCanonicalUserInsertIndex(preceding, produced.message);
+  const others = [
+    ...produced.items.slice(0, produced.index),
+    ...produced.items.slice(produced.index + 1),
+  ];
   return {
-    items: [...preceding.slice(0, insertIndex), produced.message, ...preceding.slice(insertIndex)],
+    items: placeCanonicalUserMessage(others, produced.message, produced.index),
     message: produced.message,
-    matched: produced.matched,
+    matched: true,
   };
+}
+
+/** Which freshly loaded rows stood above, and which below, a message that is still unconfirmed. */
+function createSentPositionTest(
+  message: UserMessageItem,
+  previous: readonly StreamItem[],
+): (item: StreamItem) => boolean {
+  const messageIndex = previous.findIndex((item) => item.id === message.id);
+  const above = new Set<string>();
+  const below = new Set<string>();
+  const lastSeqAbove = new Map<string, number>();
+  const firstSeqBelow = new Map<string, number>();
+  previous.forEach((item, index) => {
+    if (messageIndex < 0 || index === messageIndex || isUnconfirmed(item)) return;
+    const isAbove = index < messageIndex;
+    (isAbove ? above : below).add(item.id);
+    const epoch = item.timelineCursor?.epoch;
+    const seq = epoch === undefined ? null : getStartSeq(item, epoch);
+    if (epoch === undefined || seq === null) return;
+    if (isAbove) lastSeqAbove.set(epoch, Math.max(lastSeqAbove.get(epoch) ?? seq, seq));
+    else firstSeqBelow.set(epoch, Math.min(firstSeqBelow.get(epoch) ?? seq, seq));
+  });
+  return (item) => {
+    if (above.has(item.id)) return true;
+    if (below.has(item.id)) return false;
+    const epoch = item.timelineCursor?.epoch;
+    const seq = epoch === undefined ? null : getStartSeq(item, epoch);
+    if (epoch !== undefined && seq !== null) {
+      if (seq <= (lastSeqAbove.get(epoch) ?? -1)) return true;
+      if (seq >= (firstSeqBelow.get(epoch) ?? Number.POSITIVE_INFINITY)) return false;
+    }
+    return item.timestamp.getTime() <= message.timestamp.getTime();
+  };
+}
+
+/**
+ * Puts messages the daemon has not recorded back among freshly loaded rows, in the order they
+ * were sent. Rows that already stood above or below a message stay on their side; a row this app
+ * had not loaded goes by time.
+ */
+export function insertUnconfirmedUserMessages(input: {
+  tail: StreamItem[];
+  head: StreamItem[];
+  unconfirmed: readonly UserMessageItem[];
+  previousTail: readonly StreamItem[];
+  previousHead: readonly StreamItem[];
+}): { tail: StreamItem[]; head: StreamItem[] } {
+  let { tail, head } = input;
+  if (input.unconfirmed.length === 0) return { tail, head };
+  const previous = [...input.previousTail, ...input.previousHead];
+  const inSentOrder = [...input.unconfirmed].sort(
+    (left, right) => left.timestamp.getTime() - right.timestamp.getTime(),
+  );
+  for (const message of inSentOrder) {
+    const loaded = [...tail, ...head];
+    const insertAt = loaded.findLastIndex(createSentPositionTest(message, previous)) + 1;
+    const wasInHead = input.previousHead.some((item) => item.id === message.id);
+    if (insertAt > tail.length || (insertAt === loaded.length && wasInHead)) {
+      const headIndex = insertAt - tail.length;
+      head = [...head.slice(0, headIndex), message, ...head.slice(headIndex)];
+    } else {
+      tail = [...tail.slice(0, insertAt), message, ...tail.slice(insertAt)];
+    }
+  }
+  return { tail, head };
 }
 
 export interface CanonicalStreamReplacementInput {
@@ -528,7 +610,7 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     const next = [...tail];
     next[tailIndex] = {
       ...existing,
-      timelineCursor: retained.timelineCursor,
+      ...advanceTo(existing, retained.timelineCursor),
       timestamp: retained.timestamp,
       items: retained.items,
     };
@@ -560,7 +642,7 @@ function mergeRetainedCompaction(
   const next = [...tail];
   next[tailIndex] = {
     ...existing,
-    timelineCursor: retained.timelineCursor,
+    ...advanceTo(existing, retained.timelineCursor),
     timestamp: retained.timestamp,
     startedAt: existing.startedAt ?? existing.timestamp,
     status: "completed",
@@ -877,12 +959,15 @@ export function replaceWithCanonicalStream(
   }
 
   const retainedTailMessages: UserMessageItem[] = [];
+  const unconfirmed: UserMessageItem[] = [];
+  const isStillSending = (message: UserMessageItem) =>
+    message.clientMessageId !== undefined && sendingClientMessageIds.has(message.clientMessageId);
   for (const local of unmatchedTailMessages) {
     const preserveLocal = input.preserveContinuity
       ? isUnreconciledLocalUserMessage(local)
-      : local.clientMessageId !== undefined && sendingClientMessageIds.has(local.clientMessageId);
+      : isStillSending(local);
     if (preserveLocal) {
-      nextTail.push(local);
+      unconfirmed.push(local);
     } else if (
       input.preserveContinuity &&
       local.timelineCursor &&
@@ -891,7 +976,11 @@ export function replaceWithCanonicalStream(
       retainedTailMessages.push(local);
     }
   }
-  nextHead = [...retainedTailMessages, ...nextHead];
+  const unconfirmedHead = nextHead.filter(isUnconfirmed);
+  unconfirmed.push(
+    ...unconfirmedHead.filter((item) => input.preserveContinuity || isStillSending(item)),
+  );
+  nextHead = [...retainedTailMessages, ...nextHead.filter((item) => !isUnconfirmed(item))];
 
   const outcomePreservedTail = preserveAssistantTurnOutcomes(
     [...input.previousTail, ...input.previousHead],
@@ -905,7 +994,12 @@ export function replaceWithCanonicalStream(
     input.canonicalCoverage,
   );
   return {
-    ...replacement,
+    ...insertUnconfirmedUserMessages({
+      ...replacement,
+      unconfirmed,
+      previousTail: input.previousTail,
+      previousHead: input.previousHead,
+    }),
     acknowledgedClientMessageIds: [...acknowledgedClientMessageIds],
   };
 }
@@ -917,6 +1011,7 @@ export interface AssistantMessageItem {
   id: string;
   messageId?: string;
   timelineCursor?: TimelinePosition;
+  firstSeq?: number;
   text: string;
   timestamp: Date;
   blockGroupId?: string;
@@ -932,12 +1027,59 @@ export interface TimelinePosition {
   seq: number;
 }
 
+/** The position of an incoming row; a projected row can cover a range that ends at `seq`. */
+export interface IncomingTimelinePosition extends TimelinePosition {
+  firstSeq?: number;
+}
+
+/**
+ * `timelineCursor` moves with every update of a row (a further text chunk, a tool result), while
+ * the row keeps the place where it began. `firstSeq` remembers that beginning, and it alone
+ * decides which rows stand above a message. It is absent on a row that was never updated.
+ */
+interface TimelineRowPosition {
+  timelineCursor?: TimelinePosition;
+  firstSeq?: number;
+}
+
+function startAt(cursor: IncomingTimelinePosition | undefined): TimelineRowPosition {
+  if (!cursor) return {};
+  const { epoch, seq, firstSeq } = cursor;
+  return {
+    timelineCursor: { epoch, seq },
+    ...(firstSeq !== undefined && firstSeq < seq ? { firstSeq } : {}),
+  };
+}
+
+/** Moves a row's cursor to an update of it and keeps the seq where the row began. */
+export function advanceTo(
+  existing: TimelineRowPosition,
+  cursor: TimelinePosition | undefined,
+): TimelineRowPosition {
+  if (!cursor) return {};
+  const previous = existing.timelineCursor;
+  const began = previous?.epoch === cursor.epoch ? (existing.firstSeq ?? previous.seq) : undefined;
+  return startAt({ epoch: cursor.epoch, seq: cursor.seq, firstSeq: began });
+}
+
+function getStartSeq(item: StreamItem, epoch: string): number | null {
+  if (item.timelineCursor?.epoch !== epoch) return null;
+  return ("firstSeq" in item ? item.firstSeq : undefined) ?? item.timelineCursor.seq;
+}
+
+/** Sort key of a loaded row: where it began, and last for a row the daemon has not recorded. */
+export function getRowOrder(item: StreamItem): number {
+  const cursor = item.timelineCursor;
+  return cursor ? (getStartSeq(item, cursor.epoch) ?? cursor.seq) : Number.POSITIVE_INFINITY;
+}
+
 export type ThoughtStatus = "loading" | "ready";
 
 export interface ThoughtItem {
   kind: "thought";
   id: string;
   timelineCursor?: TimelinePosition;
+  firstSeq?: number;
   text: string;
   timestamp: Date;
   status: ThoughtStatus;
@@ -973,6 +1115,7 @@ export interface ToolCallItem {
   kind: "tool_call";
   id: string;
   timelineCursor?: TimelinePosition;
+  firstSeq?: number;
   timestamp: Date;
   payload: ToolCallPayload;
 }
@@ -1001,6 +1144,7 @@ export interface CompactionItem {
   kind: "compaction";
   id: string;
   timelineCursor?: TimelinePosition;
+  firstSeq?: number;
   timestamp: Date;
   status: "loading" | "completed";
   trigger?: "auto" | "manual";
@@ -1038,6 +1182,7 @@ export interface TodoListItem {
   kind: "todo_list";
   id: string;
   timelineCursor?: TimelinePosition;
+  firstSeq?: number;
   timestamp: Date;
   provider: AgentProvider;
   items: TodoEntry[];
@@ -1049,7 +1194,7 @@ export type StreamUpdateSource = "live" | "canonical";
 interface StreamUpdateOptions {
   source?: StreamUpdateSource;
   reservedItemIds?: ReadonlySet<string>;
-  timelineCursor?: TimelinePosition;
+  timelineCursor?: IncomingTimelinePosition;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1186,6 +1331,16 @@ function isSameAssistantStream(
   return existing.messageId === messageId && phaseCompatible && outcomeCompatible;
 }
 
+/** The row a further chunk belongs to: the last one, seen past messages not yet recorded. */
+function findRowToExtend(state: readonly StreamItem[], source: StreamUpdateSource): number {
+  let index = state.length - 1;
+  if (source !== "live") return index;
+  while (index >= 0 && state[index]?.kind === "user_message" && !state[index]?.timelineCursor) {
+    index -= 1;
+  }
+  return index;
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1195,7 +1350,7 @@ function appendAssistantMessage(
   phase?: AssistantMessagePhase,
   turnOutcome?: AssistantTurnOutcome,
   reservedItemIds?: ReadonlySet<string>,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
@@ -1203,41 +1358,23 @@ function appendAssistantMessage(
     return turnOutcome ? markLastTurnAssistantOutcome(phased, turnOutcome) : phased;
   }
 
-  const last = state[state.length - 1];
-  const shouldAppendToLast =
-    last &&
-    last.kind === "assistant_message" &&
-    isSameAssistantStream(last, messageId, phase, turnOutcome);
-  if (shouldAppendToLast) {
-    const updated: AssistantMessageItem = {
-      ...last,
-      text: `${last.text}${chunk}`,
-      timestamp,
-      ...assistantPhaseFields(phase),
-      ...assistantOutcomeFields(turnOutcome),
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
-    return [...state.slice(0, -1), updated];
-  }
-
-  // A submitted user row can follow the streaming assistant during interrupt.
-  // In that case, look one row further back for the assistant to extend.
-  const secondLast = state[state.length - 2];
+  // Messages he sent while this text streams stand below it until the daemon records them, so
+  // the text they interrupt goes on above them.
+  const extendIndex = findRowToExtend(state, source);
+  const extended = state[extendIndex];
   if (
-    source === "live" &&
-    last?.kind === "user_message" &&
-    secondLast?.kind === "assistant_message" &&
-    isSameAssistantStream(secondLast, messageId, phase, turnOutcome)
+    extended?.kind === "assistant_message" &&
+    isSameAssistantStream(extended, messageId, phase, turnOutcome)
   ) {
     const updated: AssistantMessageItem = {
-      ...secondLast,
-      text: `${secondLast.text}${chunk}`,
+      ...extended,
+      text: `${extended.text}${chunk}`,
       timestamp,
       ...assistantPhaseFields(phase),
       ...assistantOutcomeFields(turnOutcome),
-      ...(timelineCursor ? { timelineCursor } : {}),
+      ...advanceTo(extended, timelineCursor),
     };
-    return [...state.slice(0, -2), updated, last];
+    return [...state.slice(0, extendIndex), updated, ...state.slice(extendIndex + 1)];
   }
 
   if (!hasContent) {
@@ -1252,7 +1389,7 @@ function appendAssistantMessage(
     ...(messageId ? { messageId } : {}),
     ...assistantPhaseFields(phase),
     ...assistantOutcomeFields(turnOutcome),
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...startAt(timelineCursor),
     text: chunk,
     timestamp,
   };
@@ -1263,23 +1400,25 @@ function appendThought(
   state: StreamItem[],
   text: string,
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
+  source: StreamUpdateSource,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
 
-  const last = state[state.length - 1];
-  if (last && last.kind === "thought") {
+  const extendIndex = findRowToExtend(state, source);
+  const extended = state[extendIndex];
+  if (extended?.kind === "thought") {
     const updated: ThoughtItem = {
-      ...last,
-      ...(timelineCursor ? { timelineCursor } : {}),
-      text: `${last.text}${chunk}`,
+      ...extended,
+      ...advanceTo(extended, timelineCursor),
+      text: `${extended.text}${chunk}`,
       timestamp,
       status: "loading",
     };
-    return [...state.slice(0, -1), updated];
+    return [...state.slice(0, extendIndex), updated, ...state.slice(extendIndex + 1)];
   }
 
   if (!hasContent) {
@@ -1290,7 +1429,7 @@ function appendThought(
   const item: ThoughtItem = {
     kind: "thought",
     id: createUniqueTimelineId(state, "thought", idSeed, timestamp),
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...startAt(timelineCursor),
     text: chunk,
     timestamp,
     status: "loading",
@@ -1469,7 +1608,7 @@ export function mergeAgentToolCallItem(
 
   return {
     ...existing,
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...advanceTo(existing, timelineCursor),
     timestamp,
     payload: {
       source: "agent",
@@ -1489,7 +1628,7 @@ function appendAgentToolCall(
   state: StreamItem[],
   data: AgentToolCallData,
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const existingIndex = findExistingAgentToolCallIndex(state, data.callId);
 
@@ -1521,7 +1660,7 @@ function appendAgentToolCall(
   const item: ToolCallItem = {
     kind: "tool_call",
     id: `agent_tool_${data.callId}`,
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...startAt(timelineCursor),
     timestamp,
     payload: {
       source: "agent",
@@ -1573,7 +1712,7 @@ function appendTodoList(
   provider: AgentProvider,
   items: TodoEntry[],
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const normalizedItems = items.map((item) => ({
     text: item.text,
@@ -1597,7 +1736,7 @@ function appendTodoList(
     const next = [...state];
     next[previousIndex] = {
       ...previous,
-      ...(timelineCursor ? { timelineCursor } : {}),
+      ...advanceTo(previous, timelineCursor),
       items: normalizedItems,
       timestamp,
     };
@@ -1616,7 +1755,7 @@ function appendTodoList(
     const next = [...state];
     next[next.length - 1] = {
       ...lastItem,
-      ...(timelineCursor ? { timelineCursor } : {}),
+      ...advanceTo(lastItem, timelineCursor),
       items: normalizedItems,
       activity: { type: "created", count: normalizedItems.length },
       timestamp,
@@ -1630,7 +1769,7 @@ function appendTodoList(
     next.push({
       kind: "todo_list",
       id: createUniqueTimelineId(next, "todo", idSeed, timestamp),
-      ...(timelineCursor ? { timelineCursor } : {}),
+      ...startAt(timelineCursor),
       timestamp,
       provider,
       items: normalizedItems,
@@ -1685,7 +1824,7 @@ function reduceTimelineToolCall(
     { type: "tool_call" }
   >,
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const normalizedToolName = item.name
     .trim()
@@ -1766,7 +1905,7 @@ function reduceTimelineCompaction(
   >,
   timestamp: Date,
   turnId?: string,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const outcome = readCompactionOutcome(item.outcome);
   const error = readCompactionError(item.error);
@@ -1783,7 +1922,7 @@ function reduceTimelineCompaction(
       // anchor.
       const updated: CompactionItem = {
         ...existing,
-        ...(timelineCursor ? { timelineCursor } : {}),
+        ...advanceTo(existing, timelineCursor),
         timestamp,
         startedAt: existing.startedAt ?? existing.timestamp,
         status: "completed",
@@ -1798,7 +1937,7 @@ function reduceTimelineCompaction(
   const compaction: CompactionItem = {
     kind: "compaction",
     id: createTimelineId("compaction", item.status, timestamp),
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...startAt(timelineCursor),
     timestamp,
     status: item.status,
     trigger: item.trigger,
@@ -1817,9 +1956,11 @@ function reduceTimelineEvent(
   timestamp: Date,
   source: StreamUpdateSource,
   reservedItemIds?: ReadonlySet<string>,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): StreamItem[] {
   const item = event.item;
+  // A message or a marker is one row that is never updated, so it has no range to remember.
+  const { timelineCursor: position } = startAt(timelineCursor);
   switch (item.type) {
     case "user_message":
       return finalizeActiveThoughts(
@@ -1831,7 +1972,7 @@ function reduceTimelineEvent(
           item.messageId,
           item.clientMessageId,
           item.steering,
-          timelineCursor,
+          position,
           item.imageCount,
           item.attachments,
           item.origin,
@@ -1840,7 +1981,7 @@ function reduceTimelineEvent(
     case "assistant_message":
       if (item.interrupt) {
         return finalizeActiveThoughts(
-          appendInterruptMarker(state, item.interrupt.source, timestamp, timelineCursor),
+          appendInterruptMarker(state, item.interrupt.source, timestamp, position),
         );
       }
       return finalizeActiveThoughts(
@@ -1857,7 +1998,7 @@ function reduceTimelineEvent(
         ),
       );
     case "reasoning":
-      return appendThought(state, item.text, timestamp, timelineCursor);
+      return appendThought(state, item.text, timestamp, source, timelineCursor);
     case "tool_call":
       return finalizeActiveThoughts(
         reduceTimelineToolCall(state, event, item, timestamp, timelineCursor),
@@ -1880,7 +2021,7 @@ function reduceTimelineEvent(
       const activity: ActivityLogItem = {
         kind: "activity_log",
         id: createTimelineId("error", item.message ?? "", timestamp),
-        ...(timelineCursor ? { timelineCursor } : {}),
+        ...(position ? { timelineCursor: position } : {}),
         timestamp,
         activityType: "error",
         message: item.message ?? "Unknown error",
@@ -1949,7 +2090,7 @@ export function hydrateStreamState(
   events: Array<{
     event: AgentStreamEventPayload;
     timestamp: Date;
-    timelineCursor?: TimelinePosition;
+    timelineCursor?: IncomingTimelinePosition;
   }>,
   options?: { source?: StreamUpdateSource; reservedItemIds?: ReadonlySet<string> },
 ): StreamItem[] {
@@ -1985,8 +2126,8 @@ function markLastTurnAssistantOutcome(
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
     // A terminal event for a turn that produced no assistant output must not
-    // annotate the previous turn's answer.
-    if (item.kind === "user_message") return items;
+    // annotate the previous turn's answer. A message sent into the running turn is no new turn.
+    if (item.kind === "user_message" && !item.steering) return items;
     if (item.kind !== "assistant_message") continue;
     if (item.turnOutcome === turnOutcome) return items;
     const next = [...items];
@@ -2257,6 +2398,7 @@ function applyCanonicalUserMessageEvent(params: {
     messageId: event.item.messageId,
     clientMessageId: event.item.clientMessageId,
     timelineCursor,
+    steering: event.item.steering,
     origin: event.item.origin,
     imageCount: event.item.imageCount,
     text: normalized.chunk,
@@ -2347,7 +2489,7 @@ export function applyStreamEvent(params: {
   event: AgentStreamEventPayload;
   timestamp: Date;
   source?: StreamUpdateSource;
-  timelineCursor?: TimelinePosition;
+  timelineCursor?: IncomingTimelinePosition;
   unmatchedUserMessageInsert?: "tail" | "head";
 }): ApplyStreamEventResult {
   const { tail, head, event, timestamp } = params;

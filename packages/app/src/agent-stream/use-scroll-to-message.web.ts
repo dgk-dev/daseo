@@ -11,6 +11,8 @@ interface UseScrollToMessageInput {
   cancelPendingStickToBottom: () => void;
   setFollowOutput: (value: boolean) => boolean;
   onNearBottomChange: (value: boolean) => void;
+  /** The jump came to rest at its target, or at the bottom when the content ends before it. */
+  onSettled: () => void;
 }
 
 const SCROLL_AFFECTING_KEYS = new Set([
@@ -31,6 +33,7 @@ export function useScrollToMessage({
   cancelPendingStickToBottom,
   setFollowOutput,
   onNearBottomChange,
+  onSettled,
 }: UseScrollToMessageInput) {
   const settleController = useMemo(
     () =>
@@ -74,10 +77,11 @@ export function useScrollToMessage({
             };
           },
         },
+        onSettled,
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
       }),
-    [scrollContainerRef],
+    [onSettled, scrollContainerRef],
   );
 
   useEffect(() => () => settleController.cancel(), [settleController]);

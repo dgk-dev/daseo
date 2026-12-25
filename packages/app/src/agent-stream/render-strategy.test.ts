@@ -196,6 +196,21 @@ describe("neighbor and traversal semantics", () => {
     ).toBe("assistant-1\n\nassistant-2");
   });
 
+  it("copies the whole turn across a message he sent into it", () => {
+    const items: StreamItem[] = [
+      userMessage("u0", "earlier", 1),
+      assistantMessage("a0", "earlier answer", 2),
+      userMessage("u1", "prompt", 3),
+      assistantMessage("a1", "first", 4),
+      { ...userMessage("u2", "steer", 5), steering: true } as StreamItem,
+      assistantMessage("a2", "second", 6),
+    ];
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    expect(
+      collectAssistantTurnContentForStreamRenderStrategy({ strategy, items, startIndex: 5 }),
+    ).toBe("first\n\nsecond");
+  });
+
   it("returns undefined neighbor when index would be out of bounds", () => {
     const forward = resolveStreamRenderStrategy({
       platform: "web",

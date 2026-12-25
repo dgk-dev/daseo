@@ -104,6 +104,33 @@ describe("resolveArchiveSubagentDialog", () => {
     });
   });
 
+  it("says what is lost with a subagent that is not finished", () => {
+    const unfinished = {
+      isRunning: false,
+      pendingWaits: 1,
+      waitLabels: ["web build"],
+      hasQuestion: false,
+      archivedSubagents: 0,
+      leftSubagents: 0,
+    };
+    expect(
+      resolveArchiveSubagentDialog({ title: "Review branch", status: "idle", unfinished }),
+    ).toMatchObject({
+      title: "Archive unfinished subagent?",
+      message:
+        "Review branch is not finished. Archiving it will remove it from the track. Its background wait will be stopped and will not wake it: web build.",
+    });
+    expect(
+      resolveArchiveSubagentDialog({
+        title: "Review branch",
+        status: "running",
+        unfinished: { ...unfinished, isRunning: true, pendingWaits: 0, archivedSubagents: 2 },
+      }).message,
+    ).toBe(
+      "Review branch is still running. Archiving it will stop the subagent and remove it from the track. 2 working subagents will be stopped and archived with it.",
+    );
+  });
+
   it("falls back to this subagent when the title is not displayable", () => {
     expect(
       resolveArchiveSubagentDialog({
@@ -169,6 +196,22 @@ describe("requestArchiveSubagent", () => {
     expect(env.recordedConfirmInputs).toEqual([
       resolveArchiveSubagentDialog({ title: "Review branch", status: "running" }),
     ]);
+  });
+
+  it("passes on what the subagent still has going", async () => {
+    const unfinished = {
+      isRunning: false,
+      pendingWaits: 2,
+      waitLabels: [],
+      hasQuestion: true,
+      archivedSubagents: 0,
+      leftSubagents: 0,
+    };
+    const env = createFakeEnv({
+      initialSubagents: [{ id: "child", snapshot: { title: "Fix", status: "idle", unfinished } }],
+    });
+    await requestArchiveSubagent({ serverId: "server-1", subagentId: "child" }, env.deps);
+    expect(env.recordedConfirmInputs[0]?.title).toBe("Archive unfinished subagent?");
   });
 
   it("asks with the missing-subagent dialog when the snapshot is unknown", async () => {

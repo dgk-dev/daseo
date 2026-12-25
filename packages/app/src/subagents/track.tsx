@@ -41,6 +41,7 @@ import {
   buildSubagentRowPresentationData,
   buildTrackHeader,
   countFinishedSubagents,
+  formatTrackElapsed,
   formatTrackHeaderText,
   resolveSubagentRowDurationMs,
   resolveSubagentRowState,
@@ -104,6 +105,7 @@ const STATE_STYLE = {
   canceled: "stateMuted",
   same: "stateWaiting",
   quiet: "stateWaiting",
+  silent: "stateMuted",
   unchecked: "stateMuted",
   lost: "stateError",
 } as const satisfies Record<SubagentRowMark, string>;
@@ -116,6 +118,7 @@ const GLYPH_STYLE = {
   canceled: "glyphMuted",
   same: "glyphWaiting",
   quiet: "glyphWaiting",
+  silent: "glyphMuted",
   unchecked: "glyphMuted",
   lost: "glyphError",
 } as const satisfies Record<Exclude<SubagentRowMark, "running">, string>;
@@ -129,6 +132,7 @@ const STATE_TONE_STYLE = {
   canceled: "toneMuted",
   same: "toneWarning",
   quiet: "toneWarning",
+  silent: "toneMuted",
   unchecked: "toneMuted",
   lost: "toneDestructive",
 } as const satisfies Record<SubagentRowMark, string>;
@@ -172,10 +176,10 @@ function TrackHeaderToggle({
   const startedAt = summary.oldestRunningStartedAt;
   const now = useClockNow(panelActive && startedAt !== null);
   const still = countStillSubagents({ rows, factsById, hostConnected, now });
-  // On a phone the seconds give way to the counts of rows that need a look.
-  const formatElapsed =
-    isNarrow && still.quiet + still.lost > 0 ? formatCoarseDuration : formatTerminalDuration;
-  const elapsedLabel = startedAt === null ? null : formatElapsed(Math.max(0, now - startedAt));
+  const elapsedLabel =
+    startedAt === null
+      ? null
+      : formatTrackElapsed({ elapsedMs: now - startedAt, isNarrow, summary, still });
   const segments = buildTrackHeader(summary, elapsedLabel, still);
   const [first, ...rest] = segments;
   const spinnerFirst = first?.tone === "spinner";
@@ -249,19 +253,22 @@ function SubagentStateGlyph({ mark }: { mark: SubagentRowMark }): ReactElement {
   );
 }
 
-/** Live elapsed time while the row works, its total once it ended; nothing without real times. */
+/**
+ * Live elapsed time while the row works, its total once it ended. Without real times the column
+ * stays empty but keeps its width, so the words before it stay on one column.
+ */
 function SubagentRowTime({
   row,
   state,
 }: {
   row: SubagentRow;
   state: SubagentRowState;
-}): ReactElement | null {
+}): ReactElement {
   const panelActive = useRetainedPanelActive();
   const live = state === "running" || state === "waiting";
   const now = useClockNow(live && panelActive);
   const durationMs = resolveSubagentRowDurationMs(row, now);
-  if (durationMs === null) return null;
+  if (durationMs === null) return <Text style={styles.rowTime} />;
   return (
     <Text
       style={styles.rowTime}

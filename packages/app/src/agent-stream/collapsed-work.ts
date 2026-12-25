@@ -1,6 +1,6 @@
 import { isWaitNotedReply } from "@getpaseo/protocol/wait-noted";
 import type { StreamItem } from "@/types/stream";
-import { isWaitWakeNotificationText } from "./system-notification";
+import { isMidTurnMessage, isMidTurnNotice, startsTurn } from "./turn-rows";
 
 /**
  * Provider-neutral completed-turn projection. The canonical stream remains
@@ -8,6 +8,10 @@ import { isWaitWakeNotificationText } from "./system-notification";
  * behind one summary row, while explicit final answers stay visible. Messages
  * without phase metadata retain the legacy positional fallback. Expanding a row
  * therefore restores the exact original item order.
+ *
+ * A message he sends into a running turn starts a new segment of that turn: the
+ * work before it and the work after it fold separately, each on its own side of
+ * the message, and the last answer before it stays beside it.
  */
 
 const WORK_KINDS = new Set<StreamItem["kind"]>([
@@ -77,31 +81,38 @@ export function formatWorkActivity(counts: WorkActivityCounts): string[] {
   return parts;
 }
 
-export interface CollapsedWorkResult {
-  items: StreamItem[];
-  /** Folded-detail count per stable completed-turn key, including expanded turns. */
+/**
+ * The summary rows of the folded work. A row's key is the provider identity of the answer that
+ * ends its work, so an opened row stays open while the transcript reconciles.
+ */
+interface WorkSummaries {
+  /** Folded-detail count per row key, including opened rows. */
   workCountByTurnKey: Map<string, number>;
-  /** Folded tool calls by kind per stable completed-turn key, including expanded turns. */
+  /** Folded tool calls by kind per row key, including opened rows. */
   workActivityByTurnKey: Map<string, WorkActivityCounts>;
-  /** Final-answer anchor item id -> stable completed-turn key. */
+  /** How long the work of a row took, answer included. */
+  workDurationMsByTurnKey: Map<string, number>;
+  /** Answer the row stands above -> row key. */
   summaryTurnKeyByAssistantId: Map<string, string>;
-  /** Stable completed-turn key -> final rendered assistant item id. */
-  turnEndAssistantIdByTurnKey: Map<string, string>;
-  /** Final rendered assistant item id -> stable completed-turn key. */
+  /** Message or answer the row stands below, when no answer follows the work -> row key. */
+  summaryTurnKeyBelowItemId: Map<string, string>;
+  /** Last answer of a row's work -> row key. */
   turnKeyByTurnEndAssistantId: Map<string, string>;
 }
 
-/**
- * A background-wait wake (pi-local `wait_for`, Daseo delta 30) is a system
- * user row that reports back to work already in progress. It is not a new
- * request, so it neither starts a turn nor stays visible once the turn is done.
- */
-function isWaitWakeRow(item: StreamItem): boolean {
-  return (
-    item.kind === "user_message" &&
-    item.origin === "system" &&
-    isWaitWakeNotificationText(item.text)
-  );
+function createWorkSummaries(): WorkSummaries {
+  return {
+    workCountByTurnKey: new Map(),
+    workActivityByTurnKey: new Map(),
+    workDurationMsByTurnKey: new Map(),
+    summaryTurnKeyByAssistantId: new Map(),
+    summaryTurnKeyBelowItemId: new Map(),
+    turnKeyByTurnEndAssistantId: new Map(),
+  };
+}
+
+export interface CollapsedWorkResult extends WorkSummaries {
+  items: StreamItem[];
 }
 
 /**
@@ -117,51 +128,48 @@ function withoutWaitNotedReplies(items: StreamItem[]): StreamItem[] {
 }
 
 export function isCollapsibleWorkItem(item: StreamItem): boolean {
-  return WORK_KINDS.has(item.kind) || isWaitWakeRow(item);
+  return WORK_KINDS.has(item.kind) || isMidTurnNotice(item);
 }
 
 interface Turn {
   start: number;
   end: number; // exclusive
-  hasUserMessage: boolean;
+  segments: Segment[];
 }
 
-interface TurnProjection {
-  turnKey: string;
-  turnEndAssistantId: string;
-  summaryAnchorId: string;
-  hideableDetails: StreamItem[];
+/** The part of a turn that begins at one of his messages and ends before the next. */
+interface Segment {
+  start: number;
+  end: number; // exclusive
+  /** False for a page that begins mid-turn: what came before is unknown, so it never folds. */
+  hasStart: boolean;
+}
+
+/** One summary row: the work it folds and where it stands. */
+interface WorkRow {
+  key: string;
+  details: StreamItem[];
+  durationMs: number;
+  anchorId: string;
+  side: "above" | "below";
+  lastAnswerId: string | null;
 }
 
 function splitTurns(items: readonly StreamItem[]): Turn[] {
   const turns: Turn[] = [];
-  let current: Turn | null = null;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    if (item.kind === "user_message" && !isWaitWakeRow(item)) {
-      if (current && item.steering) {
-        // Codex and Pi persist steering as another user item inside the same
-        // provider turn. Keep it visible without inventing a new turn boundary.
-        continue;
-      }
-      if (current) {
-        current.end = index;
-        turns.push(current);
-      }
-      current = {
-        start: index,
-        end: items.length,
-        hasUserMessage: item.steering !== true,
-      };
-      continue;
+  items.forEach((item, index) => {
+    const isTurnStart = startsTurn(item);
+    if (isTurnStart || turns.length === 0) {
+      turns.push({ start: index, end: items.length, segments: [] });
     }
-    if (!current) {
-      // A page can begin mid-turn. Without its user boundary, completion is
-      // ambiguous, so this leading slice is never auto-folded.
-      current = { start: index, end: items.length, hasUserMessage: false };
+    const turn = turns.at(-1)!;
+    const isSegmentStart = isTurnStart || isMidTurnMessage(item);
+    if (isSegmentStart || turn.segments.length === 0) {
+      turn.segments.push({ start: index, end: items.length, hasStart: isSegmentStart });
     }
-  }
-  if (current) turns.push(current);
+    turn.end = index + 1;
+    turn.segments.at(-1)!.end = index + 1;
+  });
   return turns;
 }
 
@@ -183,9 +191,12 @@ function mustRemainVisible(item: StreamItem): boolean {
   );
 }
 
-function getAssistantIndices(items: readonly StreamItem[], turn: Turn): number[] {
+function getAssistantIndices(
+  items: readonly StreamItem[],
+  range: { start: number; end: number },
+): number[] {
   const assistantIndices: number[] = [];
-  for (let index = turn.start; index < turn.end; index += 1) {
+  for (let index = range.start; index < range.end; index += 1) {
     if (items[index]?.kind === "assistant_message") assistantIndices.push(index);
   }
   return assistantIndices;
@@ -363,31 +374,137 @@ function revealOverweightHiddenAnswers(
   }
 }
 
-function getTurnDetails(
-  items: readonly StreamItem[],
-  turn: Turn,
-  finalGroupIndices: ReadonlySet<number>,
-): StreamItem[] {
-  const details: StreamItem[] = [];
-  const lastFinalAssistantIndex = Math.max(...finalGroupIndices);
-  for (let index = turn.start; index < turn.end; index += 1) {
-    const item = items[index]!;
-    const isIntermediateAssistant =
-      item.kind === "assistant_message" && !finalGroupIndices.has(index);
-    const isWorkBeforeFinal = isCollapsibleWorkItem(item) && index < lastFinalAssistantIndex;
-    if (isIntermediateAssistant || isWorkBeforeFinal) details.push(item);
-  }
-  return details;
+/** Folded work and the answers it led to; the next part begins after a long answer. */
+interface SegmentPart {
+  start: number;
+  end: number; // exclusive
+  details: StreamItem[];
+  answerIndices: number[];
 }
 
-function projectTurn(items: readonly StreamItem[], turn: Turn): TurnProjection | null {
-  if (!turn.hasUserMessage) return null;
+/**
+ * A long answer closes its part, so work done after it is never counted in a row above it. The
+ * short answers of one part share its row.
+ */
+function splitSegmentParts(
+  items: readonly StreamItem[],
+  segment: Segment,
+  visibleIndices: ReadonlySet<number>,
+  isLastOfTurn: boolean,
+): SegmentPart[] {
+  const lastVisibleIndex = Math.max(-1, ...visibleIndices);
+  // What the last segment does after its answer (a compaction, a wake nobody answered) is the
+  // end of the conversation as it stands, so it stays on screen.
+  const workEnd = isLastOfTurn && lastVisibleIndex >= 0 ? lastVisibleIndex : segment.end;
+  const createPart = (start: number): SegmentPart => ({
+    start,
+    end: segment.end,
+    details: [],
+    answerIndices: [],
+  });
+  let part = createPart(segment.start);
+  const parts = [part];
+  let answerLength = 0;
+  for (let index = segment.start; index < segment.end; index += 1) {
+    const item = items[index]!;
+    if (visibleIndices.has(index)) {
+      part.answerIndices.push(index);
+      answerLength += assistantTextLength(item);
+      if (!visibleIndices.has(index + 1)) {
+        if (answerLength >= SUBSTANTIVE_ANSWER_CHARS && index + 1 < segment.end) {
+          part.end = index + 1;
+          part = createPart(index + 1);
+          parts.push(part);
+        }
+        answerLength = 0;
+      }
+      continue;
+    }
+    if (item.kind === "assistant_message" || (isCollapsibleWorkItem(item) && index < workEnd)) {
+      part.details.push(item);
+    }
+  }
+  return parts;
+}
 
-  const assistantIndices = getAssistantIndices(items, turn);
+function getUserIdentity(item: StreamItem): string {
+  return item.kind === "user_message"
+    ? (item.clientMessageId ?? item.messageId ?? item.id)
+    : item.id;
+}
+
+function getAnswerIdentity(item: StreamItem): string {
+  // Provider message identity survives block promotion and canonical
+  // hydration more reliably than a renderer-row id, preserving manual
+  // expansion state while the transcript reconciles.
+  return item.kind === "assistant_message"
+    ? (item.messageId ?? item.blockGroupId ?? item.id)
+    : item.id;
+}
+
+function getPartDurationMs(
+  items: readonly StreamItem[],
+  segment: Segment,
+  part: SegmentPart,
+): number {
+  // A later part's work begins when the answer before it was complete.
+  const startedAt = part.start === segment.start ? part.start : part.start - 1;
+  let endedAt = part.end - 1;
+  // The turn clock ignores a wake that led to nothing; see deriveStreamTurnTiming.
+  while (endedAt > startedAt && items[endedAt]!.kind === "user_message") endedAt -= 1;
+  return Math.max(0, items[endedAt]!.timestamp.getTime() - items[startedAt]!.timestamp.getTime());
+}
+
+function createWorkRow(
+  items: readonly StreamItem[],
+  segment: Segment,
+  part: SegmentPart,
+): WorkRow | null {
+  const details = part.details.filter((item) => !mustRemainVisible(item));
+  if (details.length === 0) return null;
+  const row = { details, durationMs: getPartDurationMs(items, segment, part) };
+  const firstAnswer = items[part.answerIndices[0] ?? -1];
+  const lastAnswer = items[part.answerIndices.at(-1) ?? -1];
+  if (firstAnswer && lastAnswer) {
+    return {
+      ...row,
+      key: getAnswerIdentity(lastAnswer),
+      anchorId: firstAnswer.id,
+      side: "above",
+      lastAnswerId: lastAnswer.id,
+    };
+  }
+  const anchor = items[part.start === segment.start ? segment.start : part.start - 1]!;
+  return {
+    ...row,
+    key: `${anchor.kind === "user_message" ? getUserIdentity(anchor) : getAnswerIdentity(anchor)}:work`,
+    anchorId: anchor.id,
+    side: "below",
+    lastAnswerId: null,
+  };
+}
+
+function projectSegment(
+  items: readonly StreamItem[],
+  segment: Segment,
+  isLastOfTurn: boolean,
+): { parts: SegmentPart[]; rows: WorkRow[] } {
+  if (!segment.hasStart) return { parts: [], rows: [] };
+  const assistantIndices = getAssistantIndices(items, segment);
   const lastAssistantIndex = assistantIndices.at(-1);
-  if (lastAssistantIndex === undefined) return null;
-  const lastAssistant = items[lastAssistantIndex];
-  if (!lastAssistant || lastAssistant.kind !== "assistant_message") return null;
+  let visibleIndices = new Set<number>();
+  if (lastAssistantIndex !== undefined) {
+    visibleIndices = getFinalGroupIndices(items, assistantIndices, lastAssistantIndex);
+    revealOverweightHiddenAnswers(items, assistantIndices, visibleIndices);
+  }
+  const parts = splitSegmentParts(items, segment, visibleIndices, isLastOfTurn);
+  const rows = parts.flatMap((part) => createWorkRow(items, segment, part) ?? []);
+  return { parts, rows };
+}
+
+function projectTurn(items: readonly StreamItem[], turn: Turn): WorkRow[] {
+  const assistantIndices = getAssistantIndices(items, turn);
+  if (assistantIndices.length === 0) return [];
   const hasExceptionalOutcome = assistantIndices.some((index) => {
     const assistant = items[index];
     return (
@@ -395,44 +512,23 @@ function projectTurn(items: readonly StreamItem[], turn: Turn): TurnProjection |
       (assistant.turnOutcome === "failed" || assistant.turnOutcome === "canceled")
     );
   });
-  if (hasExceptionalOutcome) return null;
+  if (hasExceptionalOutcome) return [];
 
-  const finalGroupIndices = getFinalGroupIndices(items, assistantIndices, lastAssistantIndex);
-  // Resolved before the reveal below, so the turn key stays anchored to the
-  // message that actually ended the turn and manual expansion survives.
-  const turnEndAssistantIndex = Math.max(...finalGroupIndices);
-  const turnEndAssistant = items[turnEndAssistantIndex];
-  if (!turnEndAssistant || turnEndAssistant.kind !== "assistant_message") return null;
-  revealOverweightHiddenAnswers(items, assistantIndices, finalGroupIndices);
-  const details = getTurnDetails(items, turn, finalGroupIndices);
+  const lastSegment = turn.segments.at(-1);
+  const segments = turn.segments.map((segment) =>
+    projectSegment(items, segment, segment === lastSegment),
+  );
   // Loading thoughts, running tools, and loading compaction markers indicate a
   // partial projection even if agent liveness briefly reports idle.
-  if (details.some(isIncompleteDetail)) return null;
-
-  const hideableDetails = details.filter((item) => !mustRemainVisible(item));
-  if (hideableDetails.length === 0) return null;
-
-  const summaryAnchor = items[Math.min(...finalGroupIndices)];
-  if (!summaryAnchor || summaryAnchor.kind !== "assistant_message") return null;
-  return {
-    // Provider message identity survives block promotion and canonical
-    // hydration more reliably than a renderer-row id, preserving manual
-    // expansion state while the transcript reconciles.
-    turnKey: turnEndAssistant.messageId ?? turnEndAssistant.blockGroupId ?? turnEndAssistant.id,
-    turnEndAssistantId: turnEndAssistant.id,
-    summaryAnchorId: summaryAnchor.id,
-    hideableDetails,
-  };
+  if (segments.some(({ parts }) => parts.some((part) => part.details.some(isIncompleteDetail)))) {
+    return [];
+  }
+  return segments.flatMap(({ rows }) => rows);
 }
 
-export interface CollapsedStreamResult {
+export interface CollapsedStreamResult extends WorkSummaries {
   tail: StreamItem[];
   head: StreamItem[];
-  workCountByTurnKey: Map<string, number>;
-  workActivityByTurnKey: Map<string, WorkActivityCounts>;
-  summaryTurnKeyByAssistantId: Map<string, string>;
-  turnEndAssistantIdByTurnKey: Map<string, string>;
-  turnKeyByTurnEndAssistantId: Map<string, string>;
 }
 
 /**
@@ -449,58 +545,26 @@ export function collapseCompletedWorkStream(input: {
   const { expandedTurnKeys, isTurnActive } = input;
   const tail = withoutWaitNotedReplies(input.tail);
   const head = withoutWaitNotedReplies(input.head);
-  if (isTurnActive) {
-    const collapsedTail = collapseCompletedWork({
+  if (isTurnActive || head.length === 0) {
+    const { items, ...summaries } = collapseCompletedWork({
       items: tail,
       expandedTurnKeys,
-      keepLastTurnExpanded: true,
+      keepLastTurnExpanded: isTurnActive,
     });
-    return {
-      tail: collapsedTail.items,
-      head,
-      workCountByTurnKey: collapsedTail.workCountByTurnKey,
-      workActivityByTurnKey: collapsedTail.workActivityByTurnKey,
-      summaryTurnKeyByAssistantId: collapsedTail.summaryTurnKeyByAssistantId,
-      turnEndAssistantIdByTurnKey: collapsedTail.turnEndAssistantIdByTurnKey,
-      turnKeyByTurnEndAssistantId: collapsedTail.turnKeyByTurnEndAssistantId,
-    };
-  }
-  if (head.length === 0) {
-    const collapsedTail = collapseCompletedWork({
-      items: tail,
-      expandedTurnKeys,
-      keepLastTurnExpanded: false,
-    });
-    return {
-      tail: collapsedTail.items,
-      head,
-      workCountByTurnKey: collapsedTail.workCountByTurnKey,
-      workActivityByTurnKey: collapsedTail.workActivityByTurnKey,
-      summaryTurnKeyByAssistantId: collapsedTail.summaryTurnKeyByAssistantId,
-      turnEndAssistantIdByTurnKey: collapsedTail.turnEndAssistantIdByTurnKey,
-      turnKeyByTurnEndAssistantId: collapsedTail.turnKeyByTurnEndAssistantId,
-    };
+    return { tail: items, head, ...summaries };
   }
   const headItems = new Set(head);
-  const combined = collapseCompletedWork({
+  const { items, ...summaries } = collapseCompletedWork({
     items: [...tail, ...head],
     expandedTurnKeys,
     keepLastTurnExpanded: false,
   });
   const tailOut: StreamItem[] = [];
   const headOut: StreamItem[] = [];
-  for (const item of combined.items) {
+  for (const item of items) {
     (headItems.has(item) ? headOut : tailOut).push(item);
   }
-  return {
-    tail: tailOut,
-    head: headOut,
-    workCountByTurnKey: combined.workCountByTurnKey,
-    workActivityByTurnKey: combined.workActivityByTurnKey,
-    summaryTurnKeyByAssistantId: combined.summaryTurnKeyByAssistantId,
-    turnEndAssistantIdByTurnKey: combined.turnEndAssistantIdByTurnKey,
-    turnKeyByTurnEndAssistantId: combined.turnKeyByTurnEndAssistantId,
-  };
+  return { tail: tailOut, head: headOut, ...summaries };
 }
 
 export function collapseCompletedWork(input: {
@@ -510,57 +574,30 @@ export function collapseCompletedWork(input: {
   keepLastTurnExpanded: boolean;
 }): CollapsedWorkResult {
   const { items, expandedTurnKeys, keepLastTurnExpanded } = input;
-  const workCountByTurnKey = new Map<string, number>();
-  const workActivityByTurnKey = new Map<string, WorkActivityCounts>();
-  const summaryTurnKeyByAssistantId = new Map<string, string>();
-  const turnEndAssistantIdByTurnKey = new Map<string, string>();
-  const turnKeyByTurnEndAssistantId = new Map<string, string>();
-  if (items.length === 0) {
-    return {
-      items,
-      workCountByTurnKey,
-      workActivityByTurnKey,
-      summaryTurnKeyByAssistantId,
-      turnEndAssistantIdByTurnKey,
-      turnKeyByTurnEndAssistantId,
-    };
-  }
-
+  const summaries = createWorkSummaries();
   const turns = splitTurns(items);
   const hidden = new Set<StreamItem>();
-  for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
-    if (keepLastTurnExpanded && turnIndex === turns.length - 1) continue;
-    const projection = projectTurn(items, turns[turnIndex]!);
-    if (!projection) continue;
-
-    workCountByTurnKey.set(projection.turnKey, projection.hideableDetails.length);
-    workActivityByTurnKey.set(
-      projection.turnKey,
-      summarizeWorkActivity(projection.hideableDetails),
-    );
-    summaryTurnKeyByAssistantId.set(projection.summaryAnchorId, projection.turnKey);
-    turnEndAssistantIdByTurnKey.set(projection.turnKey, projection.turnEndAssistantId);
-    turnKeyByTurnEndAssistantId.set(projection.turnEndAssistantId, projection.turnKey);
-    if (expandedTurnKeys.has(projection.turnKey)) continue;
-    for (const item of projection.hideableDetails) hidden.add(item);
-  }
-
-  if (hidden.size === 0) {
-    return {
-      items,
-      workCountByTurnKey,
-      workActivityByTurnKey,
-      summaryTurnKeyByAssistantId,
-      turnEndAssistantIdByTurnKey,
-      turnKeyByTurnEndAssistantId,
-    };
+  for (const turn of keepLastTurnExpanded ? turns.slice(0, -1) : turns) {
+    for (const row of projectTurn(items, turn)) {
+      // A provider can reuse one message id before and after tool activity.
+      let key = row.key;
+      for (let copy = 2; summaries.workCountByTurnKey.has(key); copy += 1) {
+        key = `${row.key}:${copy}`;
+      }
+      summaries.workCountByTurnKey.set(key, row.details.length);
+      summaries.workActivityByTurnKey.set(key, summarizeWorkActivity(row.details));
+      summaries.workDurationMsByTurnKey.set(key, row.durationMs);
+      (row.side === "above"
+        ? summaries.summaryTurnKeyByAssistantId
+        : summaries.summaryTurnKeyBelowItemId
+      ).set(row.anchorId, key);
+      if (row.lastAnswerId) summaries.turnKeyByTurnEndAssistantId.set(row.lastAnswerId, key);
+      if (expandedTurnKeys.has(key)) continue;
+      for (const item of row.details) hidden.add(item);
+    }
   }
   return {
-    items: items.filter((item) => !hidden.has(item)),
-    workCountByTurnKey,
-    workActivityByTurnKey,
-    summaryTurnKeyByAssistantId,
-    turnEndAssistantIdByTurnKey,
-    turnKeyByTurnEndAssistantId,
+    items: hidden.size === 0 ? items : items.filter((item) => !hidden.has(item)),
+    ...summaries,
   };
 }

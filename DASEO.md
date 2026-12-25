@@ -129,6 +129,7 @@ exception: it uses `sh.paseo.dgk` for parallel install.
    `packages/server/src/server/agent/providers/{codex-app-server-agent,pi/agent}.ts`,
    `packages/app/src/agent-stream/collapsed-work.ts`, `view.tsx`, `collapsed-work-row.tsx`, and
    `packages/app/src/types/stream.ts`.
+   Since delta 183 a message sent into the turn starts a part of its own, with its own row.
 6. **Independent Android push notifications** — the personal Android variant gets a native
    FCM device token instead of depending on upstream's Expo project; the Mac daemon sends
    agent-finished and permission-request notifications through FCM HTTP v1. Key files:
@@ -505,7 +506,7 @@ exception: it uses `sh.paseo.dgk` for parallel install.
     footer reads `Worked for 12s · 3:45 PM` with both parts on screen, and keeps the time when the
     folded "Worked for …" row above the answer already shows the duration; (b) a completed response
     that another visible response follows in the same turn (a wait wake, a steer, a long answer
-    kept visible beside its sign-off) closes with its own row — copy this message plus its arrival
+    kept visible beside its sign-off; since delta 183 also before a message sent into the turn) closes with its own row — copy this message plus its arrival
     time — which is what separates the two (`StreamLayoutItem.responseFooter`, never set between
     blocks of one streamed message or across a tool row); (c) the user prompt's row (time,
     rewind/fork, copy) is on screen once the prompt is delivered. All three rows stay visible on
@@ -5173,6 +5174,201 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `e2e/browser/composer-image-order.spec.ts` (compares image bytes).
      - **Key files:** `packages/app/src/composer/attachments/{image-order,tray.web,tray-sensors.web,tray.native,tray-geometry,use-image-imports}`,
        `packages/app/src/components/attachment-pill.tsx`.
+
+179. **Browser commands stop waiting for what will not come, and work while the window is hidden**
+     (delta 182) — the 2026-12-26 study of agents' browser time: a click that opened a confirm took 10
+     s, screenshots failed after 5 s with the display asleep, and HYM's board never settled.
+     - **Confirm.** An action sent with `snapshot` ended by awaiting `Network.disable`, which a page
+       blocked by its own dialog does not answer, so it sat out the CDP queue's 10 s slot. Nothing
+       awaits the release now. While a dialog is open the watch stays, so the `browser_handle_dialog`
+       that answers it sees the requests the page sends at that moment; arming on a page a dialog holds
+       waits 50 ms, not 1 s.
+     - **Hidden window.** macOS hides the app window when the display sleeps and also when another
+       window covers it completely. Its page then stops drawing: a tab opened meanwhile has no surface
+       to copy, and a new size never reaches the tab although the resize said success. CSS transitions
+       stand still as well: the search panel of m.hdex.co.kr stayed off screen, so its field could not
+       be used. Every command on a tab, captures and resizes included, now holds the app page drawing
+       until a second after it answered (`host-paint-hold.ts`): overlapping one-pixel captures with
+       `stayHidden`. That is Chromium's "hidden but painting" state, so the app's own `visibilityState`
+       and focus do not change. Turning the window's background throttling off, and focus emulation,
+       draw too, but the app then believes it is on screen. `browser_resize` answers after the page has
+       the size and fails when it does not take it (`settleTabSize` on the desktop bridge).
+     - **Capture queue.** One per tab instead of one for all of them.
+     - **Pressable rows.** A row, grid cell, list item, or an element without a role gets a ref when it
+       carries `data-react-aria-pressable` or `data-href`, or is focusable with a press handler,
+       `aria-expanded`, or `aria-selected`. Its text is its name up to 80 characters, except for a data
+       row of several cells. Plain tables carry none of the marks and are unchanged.
+     - **Settle.** Not waited for: streams, beacons, and requests the page sends in the background (a
+       prefetch, a `fetch` with low priority: Next.js loads a menu's pages that way for seconds after a
+       load) unless the action itself sent them, or the click showed no effect and they were already
+       open (a menu press can show a page whose prefetch is under way, sending nothing). A request open
+       for 10 s is no longer waited for, and the text says so. Text rewritten with the same value, and
+       a style returning to a value the element had, are no change. A click or key that showed no
+       effect or only a submit, and an accepted confirm, are watched up to 1.5 s for a first sign (new
+       content, a load, a request not in the background) before the two quiet windows count. The report
+       that decides is one the page gave after its requests had been quiet, and a page that has not
+       drawn for 150 ms gets up to 0.5 s more. Before that, a page too busy to handle its last answer
+       could settle on an older report.
+     - **Shop pages.** HDEX, FOLNUA, and SEY pages never settled: "9 requests in flight" were eight
+       tracker iframes of other sites, answered within milliseconds, and an ad fetch. The rest of such
+       a frame's request is reported to the frame's own process only, so a document counts as done once
+       it is answered and the tab's loading state covers the frame. Pictures, media, fonts, and answers
+       the page cannot read (a no-cors fetch, a fetch answered with a picture) bring no text and are
+       not waited for. A document parsed 1.5 s ago whose scripts, style sheets, and frames have all
+       come counts as loaded while pictures are still open (sooner would miss what a page such as SEY
+       adds in its load event); the page itself tells, from its resource entries, unless it has 250 of
+       them, the browser's limit. A script, frame, XHR, or readable fetch still holds the page and is
+       still named. What a frame of another site draws after its own load, an embedded player for one,
+       is not watched.
+     - **Quiet windows stay 200 ms.** Shorter ones save at most the difference per action, and a page
+       whose click sends its request 150 ms later would be read too early.
+     - **Enter.** `browser_keypress` and the phone sent Enter's key down and up but not its character,
+       and Chromium submits a form, presses the focused button, and breaks a line on the character, so
+       nothing happened outside another site's frame. One resolver (`resolveKeyPress`) now says for the
+       tab and for a frame what a key types: Enter and NumpadEnter (an empty key before) send `\r`
+       once. A key can carry `Shift+`, `Control+`, `Alt+`, or `Meta+`; with any but Shift it types
+       nothing. Enter or Space without a ref reports its effect too and answers once a page it opened
+       is in. In the tab a NumpadEnter has `location` 3 but `code` "Enter": Electron's `sendInputEvent`
+       has no way to name the other one.
+     - **Checks.** `host-paint-hold.test.ts`, `page-settle.test.ts`, `network-capture.test.ts`,
+       `service.test.ts`, `aria-snapshot-script.test.ts`, `trusted-input.test.ts`, `handler.test.ts`.
+     - **Key files:**
+       `packages/desktop/src/features/browser-automation/{host-paint-hold,trusted-input,page-settle,network-capture,page-dialogs,aria-snapshot-script,service,ipc}.ts`,
+       `packages/app/src/desktop/browser/automation/handler.ts`,
+       `packages/server/src/server/browser-tools/tools.ts`.
+180. **A message he sends keeps its place, and what was answered stays beside it** (delta 183)
+     — reported 2026-11-27 and 2026-12-26: messages went up, stuck together at the top of a turn,
+     or stood above text written before them. The causes were in the app and in the daemon.
+     - **Folding.** A finished turn drew one "worked" row above its last answer, so messages
+       sent into the turn stacked under the prompt with their answers hidden. A message with
+       `steering` now starts a segment: the work before and after it folds separately, each row
+       with its own time, and the last answer of a segment stays. A segment without an answer
+       shows its row below the message. A visible answer of 500 characters or more closes its
+       row, so later work gets a row below it. Wakes and steered system notices fold as work and
+       never split. An unfinished, failed or canceled turn still stays fully open. The turn
+       keeps one footer, one copy and one clock: an answer in the middle closes with delta 32's
+       response row, and the footer gives the total time when no single work row covers the
+       whole turn. `agent-stream/turn-rows.ts` is the one definition of which user rows start a
+       turn.
+     - **Time.** Every user row restarted the turn clock, so a 45 minute turn read "worked 5s"
+       after a wake. Only a row that starts a turn starts the clock.
+     - **Position.** A confirmed message was inserted before the first unconfirmed row anywhere.
+       It now goes behind every row that began before it was recorded; among unconfirmed
+       messages the time they were sent decides. Rows keep `firstSeq` beside `timelineCursor`,
+       because the cursor moves to a row's last update (a tool result, a further text chunk) and
+       placing by it put a message above the tool that was running when he sent it. `firstSeq`
+       is not stored in the replica cache: its schema is strict. A reload or an older page puts
+       unconfirmed messages back by what stood above and below them, then by time, and an older
+       page that holds the recorded row ends "pending".
+     - **Page edge.** Two different answers that met where an older page was loaded were glued
+       into one; they stay apart when their message ids differ.
+     - **Phone.** `ListHeaderComponent` of the inverted list is drawn upright, so the
+       newest-first live rows appeared upside down: his message above the paragraph still being
+       written. The live rows are now drawn in reading order, each stacked like a cell.
+     - **Mac scrolling.** A jump that ends at the bottom follows output again; a height change
+       moves the scroll position only when the row begins above the view; rows mounted while the
+       pane was inactive are measured on return.
+     - **Sending.** The "Sending..." label made a message 19 px taller and vanished on delivery, so
+       every row around it moved. It is now drawn over the space of the time and copy row, which is
+       empty until delivery (`components/message.tsx`); a message without text shows it in the gap
+       below. A message sent into a running turn keeps it on the band, where "Steering current
+       task" follows.
+     - **Key files:**
+       `packages/app/src/agent-stream/{collapsed-work.ts,turn-rows.ts,layout.ts,view.tsx,strategy-native.tsx,strategy-web.tsx,use-scroll-to-message.web.ts,prompt-jump-settle.ts}`,
+       `packages/app/src/timeline/{turn-time.ts,session-stream-reducers.ts}`,
+       `packages/app/src/types/stream.ts`; tests beside each.
+     - **What was written before a message stands above it.** The coalescer holds text and
+       running tool calls for up to 60 ms, and the session's event queue holds events that
+       arrived just before Pi accepted the message. Both are emptied before the message's row is
+       recorded. An assistant image whose Markdown is half written is the exception: it stays
+       whole and goes below the message.
+     - **A wake that starts the run first no longer takes the prompt's identity.** Delta 152
+       fixed this for messages sent into a run; the first entry of a turn was still paired
+       without looking at its text. On 2026-12-23 (agent c96b8b06) a `wait_for` wake and a
+       prompt met in the same second: the prompt's row took the wake's entry id, the wake had no
+       row, and the prompt was recorded again 16 s later. Now a system envelope that is not the
+       text that was sent is recorded as what it is, and the turn goes on waiting for its
+       prompt. Expanded skills and templates still pair, because only envelopes are refused.
+     - **Several messages during a manual `/compact` are held.** The single slot held only the
+       first; the second reached Pi and was refused. The others now wait in order behind it and
+       go out once Pi has the first one. If the first is a command that starts no run, the next
+       becomes the turn's prompt. A held message counts as accepted, so if Pi refuses it later
+       an error row says so. A stop drops held messages, as it drops the first. During an
+       automatic compaction Pi takes messages itself, so nothing is held.
+     - **A message Pi accepted is never reported as failed.** `steerTurn` threw when the turn
+       ended between sending and Pi's answer; the sender then sent it again and Pi had it twice.
+     - **A run that starts slowly is not a refusal.** A send waits 15 s for the run to start.
+       After that it answered "rejected" while the start went on, so the app gave the text back
+       and a second press sent it twice. Now the receipt stays `in_flight` and is settled when
+       the start ends; the app already asks for it again and shows a later rejection as a queued
+       message with its text and reason. An app without receipts gets the refusal as before.
+     - **Daemon files:** `session.ts` (`handleSendAgentMessageRequest`), `agent-prompt.ts`
+       (`AgentRunStartTimeoutError`), `agent-manager.ts` (`trySteerAgentRun`,
+       `recordSubmittedPrompt`), `agent-stream-coalescer.ts`, `providers/pi/agent.ts`.
+181. **The background line and the subagent rows tell the truth** (delta 184, amends delta 180) —
+     from the 2026-12-26 audit David-Daniel asked for.
+     - **Which waits show.** Waits show also when the last turn ended in an error: the wake
+       still comes. The leading wait is the one that needs a look (lost, no change, same
+       output), then the newest that printed or counted something, then the newest.
+     - **`silent`** is a wait that never showed anything for 5 min (a silent poll loop, a file
+       wait), or a subagent whose one tool call has reported nothing for 10 min: a still, muted
+       `-`, no spinner and no warning, because nothing tells whether it is stuck. The row says
+       `on this for 12min · bash …`; that needs the pulse's `runningSince`, and an older host
+       still reads `no change for 12min`. A command that prints into /dev/null
+       (`outputDiscarded`) reads `no output to check` with the same still `-`.
+     - **Sleep.** After its end it says `ended 8s ago`, never `ends in 0s`.
+     - **Track header.** It names rows that wait on the user, failed, are lost, quiet or
+       repeating also while others run, in that order, since a phone cuts the end; with two such
+       counts a narrow header drops the elapsed time. With nothing running the counts add up to
+       the total (`1 failed · 2 done`).
+     - **Permission rows** show no time: the host sets no attention mark for a delegated agent,
+       so nobody knows when it asked, and time since creation read like time waited.
+     - **Layout.** The opened list scrolls inside the track's caps (200 px, 280 px stacked) and
+       ends in the middle of a row's name, from the measured row heights, so one sees that it
+       goes on. A stacked name keeps 40% of the line beside a long stage. One stage column width
+       per list, 92 to 240 px, so the columns stay aligned.
+     - **Archiving asks.** An agent with a pending wait, an open question, or a working subagent
+       at any depth is not finished: closing its tab and archiving it ask and name what is lost,
+       and "Archive finished" leaves it. `subagents/unfinished-work.ts` repeats the daemon's
+       cascade rule (`shouldDetachFromArchivedParent`): a subagent with its own tab or in
+       another workspace goes on, the others are archived too. Change both together. The
+       sentences are English in every locale.
+     - **Key files:** `packages/app/src/subagents/unfinished-work.ts`,
+       `packages/app/src/screens/workspace/close-agent-confirmation.ts`; real widths are tested
+       in `background-progress/background-wait-line.browser.test.tsx`.
+     - **Secrets.** Pi's `tool_result` redactor never sees a status message, so a token a waited
+       command printed was shown above the composer and on the phone. Line, label, and stage now
+       pass pi-local `extensions/wait-for/redact.ts`, which uses
+       `extensions/secret-output-redaction.ts` and also hides short passwords, authorization
+       headers, and URL passwords. A subagent's command passes `agent/display-secrets.ts`, a
+       copy of the same rules, because the daemon cannot import from pi-local: change all three
+       together. Order: terminal codes off, secrets out, then cut. A token cut in the middle no
+       longer looks like one. The body of a private key printed line by line is hidden by
+       position.
+     - **Limits.** 16 waits are published and read, not 8. A command that writes one log per
+       pass is followed past the 16th log. An item that does not parse is dropped alone, and a
+       report without one readable item leaves the last facts standing. The end of a session
+       publishes an empty list.
+     - **`outputDiscarded`** (optional protocol field) marks a command whose working process
+       prints to `/dev/null`. `gh run watch … > /dev/null` uses almost no CPU, so it read "no
+       change" while healthy.
+     - **`runningSince`** (optional, on `workPulse`): since when the tool call named in `text`
+       runs. With several calls it is the oldest one.
+     - **A new turn** starts without the last turn's command and steps. Pi reports
+       `turn_started` for every model round, so a turn is new only after the last one ended or
+       under another id. A wake keeps the task list, a prompt does not. The newest prompt that
+       names a plan decides the plan. A progress file without at least three boxes falls through
+       to the plan's section, then to the task list. A lane that is only a number needs the word
+       `Lane` in its heading.
+     - **The 61-minute hold ends by a timer.** Before, it was only checked when the agent's
+       state was broadcast, which never happens for an agent nobody touches.
+     - **A second restart before recovery ran loses nothing.** `restart-recovery.json` is
+       written at once on start with an `unhandled` part; each agent, watcher, and held notice
+       leaves it when recovered. Older than 12 h it is dropped. The cooldown still stops a crash
+       loop from prompting each time.
+     - **Daemon files:**
+       `agent/{work-pulse,plan-steps,display-secrets,restart-recovery,restart-recovery-runner}.ts`,
+       `providers/pi/wait-status.ts`, `bootstrap.ts`, `packages/protocol/src/messages.ts`.
 
 ## Build & ship (Mac mini)
 

@@ -1,3 +1,6 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import {
   awaitAssistantMessage,
@@ -24,10 +27,100 @@ import {
   seedMockAgentWorkspace,
   seedRunningMockAgentWorkspace,
 } from "../support/helpers/mock-agent";
+import { getServerId } from "../support/helpers/server-id";
 
 const SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE = 360;
 
-async function expandLatestCompletedWork(page: import("@playwright/test").Page): Promise<void> {
+/** Set AGENT_STREAM_SHOTS_DIR to also save a screenshot of the folded turn at each width. */
+const SHOTS_DIR = process.env.AGENT_STREAM_SHOTS_DIR;
+
+interface TurnRow {
+  kind: "prompt" | "sent" | "tool" | "answer";
+  text: string;
+}
+
+/**
+ * Puts a finished turn into the app's session store through Metro's dev module registry: the mock
+ * provider takes no messages into a running turn.
+ */
+async function showFinishedTurn(page: Page, agentId: string, rows: TurnRow[]): Promise<void> {
+  const injected = await page.evaluate(
+    ({ serverId, targetId, turn }) => {
+      interface MetroModule {
+        verboseName?: string;
+        isInitialized?: boolean;
+        publicModule?: { exports?: Record<string, unknown> };
+      }
+      interface Store {
+        getState(): {
+          setAgentStreamState(
+            serverId: string,
+            agentId: string,
+            state: { tail: unknown[]; head: unknown[] },
+          ): void;
+        };
+      }
+      const startedAt = Date.now() - turn.length * 60_000;
+      const tail = turn.map((row, index) => {
+        const base = { id: `turn-row-${index}`, timestamp: new Date(startedAt + index * 60_000) };
+        if (row.kind === "answer") {
+          return { ...base, kind: "assistant_message", messageId: base.id, text: row.text };
+        }
+        if (row.kind === "tool") {
+          const data = {
+            provider: "mock",
+            callId: base.id,
+            name: "shell",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: row.text, output: "" },
+          };
+          return { ...base, kind: "tool_call", payload: { source: "agent", data } };
+        }
+        return {
+          ...base,
+          kind: "user_message",
+          messageId: base.id,
+          text: row.text,
+          ...(row.kind === "sent" ? { steering: true } : {}),
+        };
+      });
+      const registry = (globalThis as { __r?: { getModules?: () => Map<number, MetroModule> } })
+        .__r;
+      for (const module of registry?.getModules?.().values() ?? []) {
+        if (!module.isInitialized || !module.verboseName?.endsWith("stores/session-store.ts")) {
+          continue;
+        }
+        const store = module.publicModule?.exports?.useSessionStore as Store | undefined;
+        store?.getState().setAgentStreamState(serverId, targetId, { tail, head: [] });
+        return store !== undefined;
+      }
+      return false;
+    },
+    { serverId: getServerId(), targetId: agentId, turn: rows },
+  );
+  expect(injected).toBe(true);
+}
+
+/** The chat from top to bottom as it is drawn: the known texts, and "work" for a work row. */
+async function readChatFromTop(page: Page, texts: string[]): Promise<string[]> {
+  const rows = await page.getByTestId("agent-chat-scroll").evaluate((chat) => {
+    const nodes = chat.querySelectorAll(
+      '[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="collapsed-work-row"], [data-testid="tool-call-badge"]',
+    );
+    return Array.from(nodes, (node) => ({
+      top: node.getBoundingClientRect().top,
+      text: node.textContent ?? "",
+      isWorkRow: node.getAttribute("data-testid") === "collapsed-work-row",
+    }));
+  });
+  rows.sort((left, right) => left.top - right.top);
+  return rows.map((row) =>
+    row.isWorkRow ? "work" : (texts.find((text) => row.text.includes(text)) ?? row.text),
+  );
+}
+
+async function expandLatestCompletedWork(page: Page): Promise<void> {
   const workSummary = page.getByTestId("collapsed-work-row").last();
   if (!(await workSummary.isVisible({ timeout: 1_000 }).catch(() => false))) return;
   await workSummary.click();
@@ -249,6 +342,9 @@ test.describe("Agent stream UI", () => {
     });
     try {
       await agent.client.waitForFinish(agent.agentId, 30_000);
+      // Only the phone layout floats the button over the chat; on desktop it is a word in the
+      // composer (delta 89).
+      await page.setViewportSize({ width: 390, height: 844 });
       await openAgentRoute(page, {
         workspaceId: agent.workspaceId,
         agentId: agent.agentId,
@@ -306,5 +402,50 @@ test.describe("Agent stream UI", () => {
     await awaitAssistantMessage(page);
     await expectInlineWorkingIndicator(page);
     await page.getByTestId("turn-working-elapsed").waitFor({ state: "visible", timeout: 5_000 });
+  });
+
+  test("keeps each message sent into a turn beside its own answer once the turn folds", async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "stream-sent-into-turn-",
+      title: "Messages sent into a turn",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      const answered: TurnRow[] = [
+        { kind: "prompt", text: "Fix the order of the messages." },
+        { kind: "tool", text: "rg order" },
+        { kind: "answer", text: "The order comes from the reducer." },
+        { kind: "sent", text: "Does the phone have it too?" },
+        { kind: "tool", text: "rg phone" },
+        { kind: "answer", text: "Yes, the phone draws the same rows." },
+        { kind: "sent", text: "Then fix both." },
+        { kind: "tool", text: "npm test" },
+        { kind: "answer", text: "Both are fixed." },
+      ];
+      // The same turn with a message that got no answer of its own before the next one.
+      const unanswered = answered.toSpliced(5, 1);
+
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const [name, turn] of Object.entries({ answered, unanswered })) {
+          await showFinishedTurn(page, agent.agentId, turn);
+          const texts = turn.filter((row) => row.kind !== "tool").map((row) => row.text);
+          // One work row per part: above the answer it led to, or below the message without one.
+          const workRowAt = name === "answered" ? [1, 4, 7] : [1, 4, 6];
+          const expected = [...texts];
+          for (const index of workRowAt) expected.splice(index, 0, "work");
+          await expect.poll(() => readChatFromTop(page, texts)).toEqual(expected);
+          if (SHOTS_DIR) {
+            mkdirSync(SHOTS_DIR, { recursive: true });
+            await page.screenshot({ path: path.join(SHOTS_DIR, `${name}-${width}.png`) });
+          }
+        }
+      }
+    } finally {
+      await agent.cleanup();
+    }
   });
 });

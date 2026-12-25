@@ -7,6 +7,8 @@ import {
   isUserMessageBubble,
 } from "./spacing";
 import type { StreamFrameChildOrder, StreamStrategy } from "./strategy";
+import { startsTurn } from "./turn-rows";
+import { SPACING } from "@/styles/theme";
 
 export type StreamToolSequence = "single" | "first" | "middle" | "last" | "none";
 
@@ -27,10 +29,10 @@ export interface StreamLayoutItem {
   assistantSpacing: "default" | "compactTop" | "compactBottom" | "compactBoth";
   completedFooter: TurnFooterHost | null;
   /**
-   * Daseo delta 32: this completed response is directly followed by another visible response
-   * in the same turn (a wake, a steer, or a long answer kept visible beside its sign-off), so
-   * it closes with its own time row the way the turn footer closes the last one. Without it two
-   * answers run together as one block.
+   * Daseo delta 32: another visible response follows this completed one in the same turn, either
+   * directly (a wake, or a long answer kept visible beside its sign-off) or after a message sent
+   * into the turn. It closes with its own time row the way the turn footer closes the last one.
+   * Without it two answers run together as one block.
    */
   responseFooter: boolean;
   toolSequence: StreamToolSequence;
@@ -53,6 +55,8 @@ export interface StreamLayoutInput {
   history: StreamItem[];
   liveHead: StreamItem[];
   timingByAssistantId: Map<string, TurnTiming>;
+  /** Items a folded-work row is drawn below (see collapsed-work.ts). */
+  workRowBelowItemIds?: { has(id: string): boolean };
 }
 
 interface LayoutSegmentInput {
@@ -67,6 +71,9 @@ interface LayoutSegmentInput {
   boundaryAboveItems: StreamItem[] | null;
   boundaryAboveIndex: number | null;
   phase: "streaming" | "complete";
+  /** The turn at the lower edge of this segment goes on below it, or is still running. */
+  turnContinuesBelow: boolean;
+  workRowBelowItemIds: StreamLayoutInput["workRowBelowItemIds"];
 }
 
 interface AssistantFooterSource {
@@ -198,6 +205,29 @@ function resolveCompletedFooter(input: {
   });
 }
 
+/**
+ * Whether the turn still answers below this row. A message sent into a running turn, or a wake,
+ * does not end the turn, so the answer above it is not the place for the turn's footer unless
+ * nothing was answered afterwards.
+ */
+function hasLaterAnswerInTurn(input: {
+  strategy: StreamStrategy;
+  items: StreamItem[];
+  startIndex: number;
+  turnContinuesBelow: boolean;
+}): boolean {
+  for (
+    let index = input.startIndex;
+    index >= 0 && index < input.items.length;
+    index = input.strategy.getNeighborIndex(index, "below")
+  ) {
+    const item = input.items[index]!;
+    if (startsTurn(item)) return false;
+    if (item.kind === "assistant_message") return true;
+  }
+  return input.turnContinuesBelow;
+}
+
 function isToolSequenceItem(
   item: StreamItem | null,
 ): item is Extract<StreamItem, { kind: "tool_call" | "thought" | "todo_list" }> {
@@ -268,22 +298,38 @@ function layoutSegment(input: LayoutSegmentInput): StreamLayoutItem[] {
       aboveItem,
       belowItem,
     });
-    const completedFooter = resolveCompletedFooter({
-      strategy: input.strategy,
-      items: input.items,
-      index,
-      item,
-      belowItem,
-      timingByAssistantId: input.timingByAssistantId,
-      auxiliaryTurnFooter: input.auxiliaryTurnFooter,
-      boundaryAboveItems: input.boundaryAboveItems,
-      boundaryAboveIndex: input.boundaryAboveIndex,
-    });
+    const isAnsweredFurther =
+      belowItem?.kind === "user_message" &&
+      !startsTurn(belowItem) &&
+      hasLaterAnswerInTurn({
+        strategy: input.strategy,
+        items: input.items,
+        startIndex: input.strategy.getNeighborIndex(index, "below"),
+        turnContinuesBelow: input.turnContinuesBelow,
+      });
+    const completedFooter = isAnsweredFurther
+      ? null
+      : resolveCompletedFooter({
+          strategy: input.strategy,
+          items: input.items,
+          index,
+          item,
+          belowItem,
+          timingByAssistantId: input.timingByAssistantId,
+          auxiliaryTurnFooter: input.auxiliaryTurnFooter,
+          boundaryAboveItems: input.boundaryAboveItems,
+          boundaryAboveIndex: input.boundaryAboveIndex,
+        });
+    const gapBelow =
+      belowItem && input.workRowBelowItemIds?.has(item.id)
+        ? SPACING[4]
+        : getGapBetweenStreamItems(item, belowItem);
 
     const responseFooter =
       item.kind === "assistant_message" &&
-      belowItem?.kind === "assistant_message" &&
-      !isSameAssistantBlockGroup({ item, other: belowItem });
+      (isAnsweredFurther ||
+        (belowItem?.kind === "assistant_message" &&
+          !isSameAssistantBlockGroup({ item, other: belowItem })));
 
     return {
       item,
@@ -291,7 +337,7 @@ function layoutSegment(input: LayoutSegmentInput): StreamLayoutItem[] {
       items: input.items,
       aboveItem,
       belowItem,
-      gapBelow: completedFooter ? 0 : getGapBetweenStreamItems(item, belowItem),
+      gapBelow: completedFooter ? 0 : gapBelow,
       assistantSpacing,
       completedFooter,
       responseFooter,
@@ -319,6 +365,12 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const liveHeadBoundaryItem =
     liveHeadBoundaryIndex === null ? null : (input.liveHead[liveHeadBoundaryIndex] ?? null);
   const frameOrder = input.strategy.getFrameChildOrder();
+  const turnContinuesBelowHistory = hasLaterAnswerInTurn({
+    strategy: input.strategy,
+    items: input.liveHead,
+    startIndex: liveHeadBoundaryIndex ?? -1,
+    turnContinuesBelow: input.isTurnActive,
+  });
 
   let history: StreamLayoutItem[];
   if (input.history.length > 0) {
@@ -330,6 +382,8 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
       historyBoundaryIndex ?? "null",
       liveHeadBoundaryItem?.id ?? "null",
       liveHeadBoundaryItem?.kind ?? "null",
+      liveHeadBoundaryItem ? startsTurn(liveHeadBoundaryItem) : "null",
+      turnContinuesBelowHistory,
       auxiliaryTurnFooter?.itemId ?? "null",
     ].join(":");
     let byKey = historyLayoutCache.get(input.history);
@@ -353,6 +407,8 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
         boundaryAboveItems: null,
         boundaryAboveIndex: null,
         phase: "complete",
+        turnContinuesBelow: turnContinuesBelowHistory,
+        workRowBelowItemIds: input.workRowBelowItemIds,
       });
       byKey.set(historyCacheKey, history);
     }
@@ -372,6 +428,8 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     boundaryAboveItems: input.history,
     boundaryAboveIndex: historyBoundaryIndex,
     phase: input.isTurnActive ? "streaming" : "complete",
+    turnContinuesBelow: input.isTurnActive,
+    workRowBelowItemIds: input.workRowBelowItemIds,
   });
 
   return {
@@ -379,4 +437,23 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     liveHead,
     auxiliaryTurnFooter,
   };
+}
+
+/** The whole response a block belongs to; live text arrives as one row per markdown block. */
+export function getResponseText(
+  layoutItem: Pick<StreamLayoutItem, "item" | "index" | "items">,
+  strategy: StreamStrategy,
+): string {
+  const { item, items } = layoutItem;
+  if (item.kind !== "assistant_message") return "";
+  const texts = [item.text];
+  for (
+    let index = strategy.getNeighborIndex(layoutItem.index, "above");
+    isSameAssistantBlockGroup({ item, other: items[index] });
+    index = strategy.getNeighborIndex(index, "above")
+  ) {
+    const block = items[index];
+    if (block?.kind === "assistant_message") texts.unshift(block.text);
+  }
+  return texts.join("\n\n");
 }

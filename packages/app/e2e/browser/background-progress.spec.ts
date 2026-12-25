@@ -37,13 +37,14 @@ async function shot(page: Page, name: string): Promise<void> {
 }
 
 interface FixtureAgent {
+  attentionReason?: "permission";
   id: string;
   title?: string;
   status?: string;
   createdAt?: number;
   lastActivityAt?: number;
   backgroundWaits?: AgentBackgroundWaitsPayload;
-  workPulse?: AgentWorkPulsePayload;
+  workPulse?: AgentWorkPulsePayload & { runningSince?: number };
 }
 
 /**
@@ -323,11 +324,34 @@ test.describe("Background progress", () => {
         "lost · Daseo restarted",
       );
       const list = page.getByTestId("turn-background-wait-list");
-      // Every wait is there in full: the list neither scrolls by itself nor cuts a row.
+      // A long list scrolls inside its cap, so it cannot push the pressed line out of view.
+      // Its own width decides whether rows are stacked: at 884 the sidebar leaves the pane narrow.
+      const maxHeight = ((await list.boundingBox())?.width ?? 0) < 600 ? 280 : 200;
       await expect(list.locator('[data-testid^="background-wait-row-"]')).toHaveCount(6);
-      expect(await list.evaluate((node) => node.scrollHeight <= node.clientHeight)).toBe(true);
+      expect((await list.boundingBox())?.height).toBeLessThanOrEqual(maxHeight);
+      await expect(toggle).toBeInViewport({ ratio: 1 });
       await expect(list).toBeInViewport({ ratio: 1 });
       await shot(page, `list-${viewport.width}`);
+
+      const { items } = fixtureWaits();
+      const longStage = {
+        ...items.stage,
+        label: "폰 앱 설치 확인",
+        stage: "building android release apk for the fold",
+      };
+      const many = Array.from({ length: 15 }, (_, index) => ({
+        ...(index % 2 === 0 ? items.moving : items.working),
+        id: `many-${index}`,
+        label: `대기 ${index + 1}`,
+      }));
+      await injectAgents(page, agent.agentId, {
+        backgroundWaits: waitsOf([], { pending: 16, items: [longStage, ...many] }),
+      });
+      await expect(list.locator('[data-testid^="background-wait-row-"]')).toHaveCount(15);
+      expect((await list.boundingBox())?.height).toBeLessThanOrEqual(maxHeight);
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expectReadable(page, ["background-wait-name"], viewport.width);
+      await shot(page, `list-long-${viewport.width}`);
       await toggle.click();
       await expect(list).toHaveCount(0);
 
@@ -408,7 +432,7 @@ test.describe("Background progress", () => {
         children,
       );
       const header = page.getByTestId("subagents-track-header");
-      await expect(header).toHaveAccessibleName("Running 3/5 · 1 quiet · 1 lost");
+      await expect(header).toHaveAccessibleName("Running 3/5 · 1 lost · 1 quiet");
       await shot(page, `track-collapsed-${viewport.width}`);
       await header.click();
       await expect(detail("child-moving")).toHaveText(/^\d+s ago · browser_screenshot$/);
@@ -444,6 +468,63 @@ test.describe("Background progress", () => {
       await expect(page.locator('[data-testid^="subagents-track-detail-"]')).toHaveCount(0);
       await expect(page.locator('[data-testid^="subagents-track-count-"]')).toHaveCount(0);
       await shot(page, `track-old-host-${viewport.width}`);
+    }
+  });
+
+  test("the track names the subagents that need a look, and archiving says what is lost", async ({
+    page,
+  }) => {
+    const questions: string[] = [];
+    page.on("dialog", (dialog) => {
+      questions.push(dialog.message());
+      void dialog.dismiss();
+    });
+    for (const viewport of VIEWPORTS) {
+      await open(page, viewport);
+      const { ago } = fixtureWaits();
+      const [, quiet, waiting] = fixtureSubagents();
+      const children: FixtureAgent[] = [
+        {
+          ...quiet,
+          id: "child-long",
+          workPulse: {
+            at: ago(12 * MINUTE),
+            text: "bash npm run typecheck",
+            runningSince: ago(13 * MINUTE),
+          },
+        },
+        waiting,
+        {
+          id: "child-asks",
+          title: "implement: 권한 확인",
+          status: "running",
+          createdAt: ago(16 * MINUTE),
+          attentionReason: "permission",
+        },
+        {
+          id: "child-failed",
+          title: "implement: 배송 조회",
+          status: "error",
+          createdAt: ago(15 * MINUTE),
+          lastActivityAt: ago(5 * MINUTE),
+        },
+      ];
+      await injectAgents(page, agent.agentId, { lastActivityAt: Date.now() }, children);
+      const header = page.getByTestId("subagents-track-header");
+      await expect(header).toHaveAccessibleName("Running 2/4 · 1 waiting · 1 failed");
+      await shot(page, `track-look-collapsed-${viewport.width}`);
+      await header.click();
+      await expect(page.getByTestId("subagents-track-detail-child-long")).toHaveText(
+        "on this for 13min · bash npm run typecheck",
+      );
+      await expect(page.getByTestId("subagents-track-time-child-asks")).toHaveCount(0);
+      await shot(page, `track-look-expanded-${viewport.width}`);
+
+      questions.length = 0;
+      await page.getByTestId("subagents-track-row-child-waiting").hover();
+      await page.getByTestId("subagents-track-archive-child-waiting").click();
+      await expect.poll(() => questions.join()).toContain("will not wake it: 푸시 검사.");
+      await expect(page.getByTestId("subagents-track-row-child-waiting")).toBeVisible();
     }
   });
 

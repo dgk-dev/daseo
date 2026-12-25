@@ -4,6 +4,7 @@ import type {
   AgentLostBackgroundWaitPayload,
 } from "@getpaseo/protocol/messages";
 import { formatTerminalDuration } from "@/agent-stream/terminal-duration";
+import { WAIT_LINE_GAP, WAIT_LINE_GLYPH_WIDTH, WAIT_LINE_TAIL_MIN_WIDTH } from "./list-layout";
 
 /**
  * Daseo delta 180: what one background wait is doing, read from the host's timestamps. The host
@@ -22,8 +23,23 @@ export const WAIT_OBSERVER_STALE_AFTER_MS = 90_000;
 /** A change this recent is what the row shows; later only the signs of life after it are news. */
 export const WAIT_RECENT_CHANGE_MS = 2 * 60_000;
 
-/** `working` is CPU use or repeated output only: alive, but nothing new to show. */
-export type WaitState = "moving" | "working" | "same" | "quiet" | "timer" | "unchecked" | "lost";
+/** `outputDiscarded`: the command prints into /dev/null; absent from an older wait extension. */
+type WaitItem = AgentBackgroundWaitItemPayload & { outputDiscarded?: boolean };
+
+/**
+ * `working` is CPU use or repeated output only: alive, but nothing new to show. `silent` never
+ * showed anything (a poll loop without output, a wait for a file) or prints into /dev/null, so nothing tells whether it
+ * is stuck: it neither spins nor warns.
+ */
+export type WaitState =
+  | "moving"
+  | "working"
+  | "same"
+  | "quiet"
+  | "silent"
+  | "timer"
+  | "unchecked"
+  | "lost";
 
 export type ProgressTone = "muted" | "warning" | "destructive";
 
@@ -35,6 +51,7 @@ export const WAIT_STATE_GLYPH: Record<WaitState, string | null> = {
   same: "=",
   quiet: "!",
   lost: "✘",
+  silent: "-",
   unchecked: "-",
 };
 
@@ -45,6 +62,7 @@ export const WAIT_STATE_TONE: Record<WaitState, ProgressTone> = {
   same: "warning",
   quiet: "warning",
   lost: "destructive",
+  silent: "muted",
   unchecked: "muted",
 };
 
@@ -56,6 +74,7 @@ const WAIT_STATE_ACCESSIBLE_WORD: Record<WaitState, string> = {
   same: "same output",
   quiet: "no change",
   lost: "lost",
+  silent: "no output yet",
   unchecked: "not checked",
 };
 
@@ -71,6 +90,8 @@ export interface WaitRow {
   state: WaitState;
   /** A deliberate sleep: it never leads while real work waits beside it. */
   isTimer: boolean;
+  /** It counted or printed something, so its line says more than its name. */
+  isReporting: boolean;
   /** `4/7`, only when the command counted its own work. */
   count: string | null;
   stage: string | null;
@@ -94,7 +115,7 @@ export function formatProgressCount(progress: { done?: number; total?: number })
 }
 
 export function deriveWaitRow(input: {
-  item: AgentBackgroundWaitItemPayload;
+  item: WaitItem;
   observedAt: number | undefined;
   hostConnected: boolean;
   now: number;
@@ -104,6 +125,7 @@ export function deriveWaitRow(input: {
     key: item.id,
     label: item.label,
     isTimer: item.endsAt !== undefined,
+    isReporting: item.outputAt !== undefined || formatProgressCount(item) !== null,
     count: formatProgressCount(item),
     stage: item.stage || null,
     elapsedMs: Math.max(0, now - item.startedAt),
@@ -124,22 +146,28 @@ function describeWait(input: Parameters<typeof deriveWaitRow>[0]): WaitDescripti
     const note = `last seen ${since(observedAt ?? lastLifeAt)} ago`;
     return { state: "unchecked", status: "not checked", note, line: null };
   }
-  // A plain sleep shows no sign of life by design; only one that outlives its end can be quiet.
-  if (item.endsAt !== undefined && now - item.endsAt < WAIT_QUIET_AFTER_MS) {
-    const status = `ends in ${formatCoarseDuration(item.endsAt - now)}`;
-    return { state: "timer", status, note: null, line: null };
-  }
-  if (now - lastLifeAt >= WAIT_QUIET_AFTER_MS) {
-    const status = `no change for ${since(Math.max(lastLifeAt, item.endsAt ?? 0))}`;
-    return { state: "quiet", status, note: null, line: null };
-  }
-  if (isRepeatingOutput(item, now)) {
-    return { state: "same", status: `same output for ${since(item.changedAt)}`, note: null, line };
+  if (item.endsAt !== undefined) return describeSleep(item.endsAt, now);
+  const isQuiet = now - lastLifeAt >= WAIT_QUIET_AFTER_MS;
+  // Nothing to judge it by: it may be fine or stuck, and an alarm would be a guess.
+  if (item.outputDiscarded && isQuiet) {
+    return { state: "silent", status: "no output to check", note: null, line: null };
   }
   if (item.outputAt === undefined && item.changedAt <= item.startedAt) {
     // Nothing shown yet, so there is no change to date.
+    if (isQuiet) return { state: "silent", status: "no output yet", note: null, line: null };
     const status = item.activeAt > item.startedAt ? "working" : "no output yet";
     return { state: "working", status, note: null, line: null };
+  }
+  if (isQuiet) {
+    return {
+      state: "quiet",
+      status: `no change for ${since(lastLifeAt)}`,
+      note: null,
+      line: null,
+    };
+  }
+  if (isRepeatingOutput(item, now)) {
+    return { state: "same", status: `same output for ${since(item.changedAt)}`, note: null, line };
   }
   const nothingSinceChange = lastLifeAt <= item.changedAt;
   if (now - item.changedAt < WAIT_RECENT_CHANGE_MS || nothingSinceChange) {
@@ -147,6 +175,16 @@ function describeWait(input: Parameters<typeof deriveWaitRow>[0]): WaitDescripti
   }
   const note = item.outputAt === undefined ? null : `last output ${since(item.outputAt)} ago`;
   return { state: "working", status: "working", note, line: null };
+}
+
+/** A plain sleep shows no sign of life by design; only one that outlives its end can be quiet. */
+function describeSleep(endsAt: number, now: number): WaitDescription {
+  const status =
+    now < endsAt
+      ? `ends in ${formatCoarseDuration(endsAt - now)}`
+      : `ended ${formatCoarseDuration(now - endsAt)} ago`;
+  const state = now - endsAt < WAIT_QUIET_AFTER_MS ? "timer" : "quiet";
+  return { state, status, note: null, line: null };
 }
 
 /** Output still arrives and has said the same for long; one old line under a busy CPU is not that. */
@@ -168,6 +206,7 @@ export function deriveLostWaitRow(input: {
     label: lost.label,
     state: "lost",
     isTimer: false,
+    isReporting: false,
     count: null,
     stage: null,
     elapsedMs: Math.max(0, now - lost.at),
@@ -179,8 +218,8 @@ export function deriveLostWaitRow(input: {
 
 export interface BackgroundWaitsView {
   /**
-   * The first is the one a single line shows: lost, then quiet, then same, then the newest that is
-   * not a timer, then the newest timer.
+   * The first is the one a single line shows: lost, then quiet, then same, then the newest that
+   * reports something, then the newest that is not a timer, then the newest timer.
    */
   rows: [WaitRow, ...WaitRow[]];
   /** Pending waits the host left out of its list. */
@@ -206,6 +245,7 @@ export function deriveBackgroundWaits(input: {
   const rows = [...lost, ...pending];
   const leading =
     LEADING_STATES.map((state) => rows.find((row) => row.state === state)).find(Boolean) ??
+    rows.find((row) => row.isReporting && !row.isTimer) ??
     rows.find((row) => !row.isTimer) ??
     rows[0];
   if (!leading) return null;
@@ -249,9 +289,16 @@ export function formatWaitsAccessibleName(view: BackgroundWaitsView): string {
     .join(", ");
 }
 
-// Half an em for a half-width cell is the bundled D2Coding; other mono faces run up to 0.6.
-const CELL_EM = 0.6;
-const LABEL_MIN_CELLS = 12;
+// Half an em for a half-width cell: the bundled D2Coding, and close to the UI font's average.
+const CELL_EM = 0.5;
+/** Other mono faces run up to this; a width that must hold its text is taken from it. */
+const WIDEST_CELL_EM = 0.6;
+/** About ten Korean characters: the state's note may shorten a longer name to this, not further. */
+const LABEL_MIN_CELLS = 20;
+const PROGRESS_COLUMN_MIN_WIDTH = 92;
+const PROGRESS_COLUMN_MAX_WIDTH = 240;
+/** Beside the name, the time and the detail the column takes no more of the line than this. */
+const PROGRESS_COLUMN_MAX_SHARE = 0.3;
 
 function countCells(text: string): number {
   let cells = 0;
@@ -273,17 +320,33 @@ export function fitWaitLine(input: {
   moreCount: number;
 }): { elapsed: boolean; note: boolean } {
   const { width, fontSize, row, moreCount } = input;
-  const available = Math.floor(width / (fontSize * CELL_EM));
-  const part = (text: string | null) => (text ? countCells(text) + 1 : 0);
-  // The glyph and its gap, then every part with the gap after it.
+  const textWidth = (text: string) => countCells(text) * fontSize * CELL_EM;
+  // Every part brings the gap before it.
+  const part = (text: string | null) => (text ? WAIT_LINE_GAP + textWidth(text) : 0);
+  const more = moreCount > 0 ? textWidth(`+${moreCount}`) : 0;
   const fixed =
-    3 +
+    WAIT_LINE_GLYPH_WIDTH +
     part(row.count ?? row.stage) +
     part(`· ${row.status}`) +
-    part(moreCount > 0 ? `+${moreCount}` : null);
+    WAIT_LINE_GAP +
+    Math.max(WAIT_LINE_TAIL_MIN_WIDTH, more);
   const note = part(row.note ? `· ${row.note}` : null);
   const elapsed = part(`· ${formatTerminalDuration(row.elapsedMs)}`);
-  const label = countCells(row.label) + 1;
-  const showNote = fixed + note + Math.min(label, LABEL_MIN_CELLS) <= available;
-  return { elapsed: showNote && fixed + note + elapsed + label <= available, note: showNote };
+  const label = part(row.label);
+  const shortLabel = WAIT_LINE_GAP + LABEL_MIN_CELLS * fontSize * CELL_EM;
+  const showNote = fixed + note + Math.min(label, shortLabel) <= width;
+  return { elapsed: showNote && fixed + note + elapsed + label <= width, note: showNote };
+}
+
+/** One width for the counts and stages of all rows, so the columns after them stay aligned. */
+export function fitProgressColumn(input: {
+  width: number;
+  fontSize: number;
+  rows: readonly WaitRow[];
+}): number {
+  const { width, fontSize, rows } = input;
+  const cells = Math.max(0, ...rows.map((row) => countCells(row.count ?? row.stage ?? "")));
+  const wanted = Math.ceil(cells * fontSize * WIDEST_CELL_EM);
+  const most = Math.min(PROGRESS_COLUMN_MAX_WIDTH, width * PROGRESS_COLUMN_MAX_SHARE);
+  return Math.max(PROGRESS_COLUMN_MIN_WIDTH, Math.min(wanted, most));
 }

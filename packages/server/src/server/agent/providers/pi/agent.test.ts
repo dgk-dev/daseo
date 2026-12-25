@@ -884,6 +884,79 @@ describe("PiRpcAgentSession", () => {
     ]);
   });
 
+  test("a wake that starts the run before the prompt arrives leaves the prompt its identity", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    await session.startTurn("my message", { clientMessageId: "client-mine" });
+    fakeSession.emit({ type: "turn_start" });
+
+    const wake = "<paseo-system>\nwait_for: command w_1 exited pending=0\n</paseo-system>";
+    fakeSession.finishSubmittedUserMessage({ id: "entry-wake", parentId: null, text: wake });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-mine",
+      parentId: "entry-wake",
+      text: "my message",
+    });
+
+    expect(events.timelineItems().filter((item) => item.type === "user_message")).toEqual([
+      { type: "user_message", text: wake, messageId: "entry-wake", steering: true },
+      {
+        type: "user_message",
+        text: "my message",
+        messageId: "entry-mine",
+        clientMessageId: "client-mine",
+      },
+    ]);
+  });
+
+  test("a system prompt and an expanded command still take their own identity", async () => {
+    const notice = "<paseo-system>\nAgent child finished.\n</paseo-system>";
+    for (const [prompt, entryText] of [
+      [notice, notice],
+      ["/skill:deck make one", '<skill name="deck">...</skill>\nmake one'],
+    ]) {
+      const { pi, session, events } = await createSession();
+      await session.startTurn(prompt!, { clientMessageId: "client-1" });
+      pi.latestSession().emit({ type: "turn_start" });
+      pi.latestSession().finishSubmittedUserMessage({ id: "e1", parentId: null, text: entryText! });
+      expect(events.timelineItems()).toContainEqual({
+        type: "user_message",
+        text: entryText,
+        messageId: "e1",
+        clientMessageId: "client-1",
+      });
+    }
+  });
+
+  test("the wake race ends with one row of the message and one of the wake", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const manager = new AgentManager({
+      clients: { pi: client },
+      logger: pino({ level: "silent" }),
+    });
+    const { id } = await manager.createAgent({ provider: "pi", cwd: "/tmp" }, undefined, {
+      workspaceId: undefined,
+    });
+    const run = manager.streamAgent(id, "my message", { clientMessageId: "client-mine" });
+    await run.next();
+    const fakeSession = pi.latestSession();
+    fakeSession.emit({ type: "turn_start" });
+    const wake = "<paseo-system>\nwait_for: command w_1 exited pending=0\n</paseo-system>";
+    fakeSession.finishSubmittedUserMessage({ id: "entry-wake", parentId: null, text: wake });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-mine",
+      parentId: "entry-wake",
+      text: "my message",
+    });
+    await manager.flush();
+    const prompts = manager.getTimeline(id).filter((item) => item.type === "user_message");
+    expect(prompts).toEqual([
+      expect.objectContaining({ text: "my message", clientMessageId: "client-mine" }),
+      expect.objectContaining({ text: wake, origin: "system" }),
+    ]);
+  });
+
   test("emits Pi assistant phase metadata when it arrives at message end", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -1636,6 +1709,106 @@ describe("PiRpcAgentSession", () => {
     fakeSession.emit({ type: "compaction_end", reason: "manual" });
     await flushTurnScheduling();
     expect(fakeSession.prompts).toEqual([]);
+  });
+
+  test("messages sent during a manual /compact wait and go out in order after it", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.emit({ type: "compaction_start", reason: "manual" });
+    const { turnId } = await session.startTurn("first", { clientMessageId: "c1" });
+    for (const [text, clientMessageId] of [
+      ["second", "c2"],
+      ["third", "c3"],
+    ]) {
+      await expect(session.steerTurn!(text!, turnId, { clientMessageId })).resolves.toEqual({
+        turnId,
+      });
+    }
+    await flushTurnScheduling();
+    expect(fakeSession.prompts).toEqual([]);
+    expect(fakeSession.steers).toEqual([]);
+
+    fakeSession.emit({ type: "compaction_end", reason: "manual" });
+    await flushTurnScheduling();
+    expect(fakeSession.prompts.map((prompt) => prompt.message)).toEqual(["first"]);
+    expect(fakeSession.steers.map((steer) => steer.message)).toEqual(["second", "third"]);
+
+    // Nothing is held any more: the next one goes straight to Pi.
+    await session.steerTurn!("fourth", turnId);
+    expect(fakeSession.steers.at(-1)?.message).toBe("fourth");
+    fakeSession.emit({ type: "turn_start" });
+    for (const [index, text] of ["first", "second", "third"].entries()) {
+      fakeSession.finishSubmittedUserMessage({ id: `e${index}`, parentId: null, text });
+    }
+    const ids = events
+      .timelineItems()
+      .flatMap((item) => (item.type === "user_message" ? [item.clientMessageId] : []));
+    expect(ids).toEqual(["c1", "c2", "c3"]);
+    expect(events.eventTypes()).not.toContain("turn_failed");
+  });
+
+  test("a message held behind a command that starts no run becomes the turn's prompt", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.emit({ type: "compaction_start", reason: "manual" });
+    const { turnId } = await session.startTurn("/status", { clientMessageId: "c1" });
+    await session.steerTurn!("then this", turnId, { clientMessageId: "c2" });
+    fakeSession.promptAck = { agentInvoked: false };
+    fakeSession.holdNextPrompt();
+    fakeSession.emit({ type: "compaction_end", reason: "manual" });
+    expect(fakeSession.prompts.map((prompt) => prompt.message)).toEqual(["/status"]);
+    await fakeSession.releaseHeldPrompt();
+    fakeSession.promptAck = {};
+    await flushTurnScheduling();
+    expect(fakeSession.prompts.map((prompt) => prompt.message)).toEqual(["/status", "then this"]);
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+    fakeSession.emit({ type: "turn_start" });
+    fakeSession.finishSubmittedUserMessage({ id: "e2", parentId: null, text: "then this" });
+    expect(events.timelineItems()).toContainEqual({
+      type: "user_message",
+      text: "then this",
+      messageId: "e2",
+      clientMessageId: "c2",
+    });
+  });
+
+  test("a held message Pi refuses in the end shows an error, and a stop drops held messages", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    fakeSession.emit({ type: "compaction_start", reason: "manual" });
+    const { turnId } = await session.startTurn("first");
+    await session.steerTurn!("second", turnId);
+    fakeSession.steer = async () => {
+      throw new Error("queue closed");
+    };
+    fakeSession.emit({ type: "compaction_end", reason: "manual" });
+    await flushTurnScheduling();
+    expect(events.timelineItems()).toContainEqual({
+      type: "error",
+      message: 'Pi did not take the message "second": queue closed',
+    });
+
+    const other = await createSession();
+    const otherPi = other.pi.latestSession();
+    otherPi.emit({ type: "compaction_start", reason: "manual" });
+    const turn = await other.session.startTurn("first");
+    await other.session.steerTurn!("second", turn.turnId);
+    await other.session.interrupt();
+    otherPi.emit({ type: "compaction_end", reason: "manual" });
+    await flushTurnScheduling();
+    expect([otherPi.prompts, otherPi.steers]).toEqual([[], []]);
+  });
+
+  test("a message Pi accepted is accepted, even when the turn ended meanwhile", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("long task");
+    fakeSession.emit({ type: "turn_start" });
+    fakeSession.holdNextSteer();
+    const steering = session.steerTurn!("one more thing", turnId);
+    await session.interrupt();
+    await fakeSession.releaseHeldSteer();
+    await expect(steering).resolves.toEqual({ turnId });
   });
 
   test("accepts steering during auto-compaction and delivers it in the continued Pi turn", async () => {
@@ -4100,6 +4273,36 @@ describe("wait progress (delta 180)", () => {
     report([], 7_000);
     expect(session.backgroundWaits).toMatchObject({ pending: 1, labels: ["w_a"] });
     expect(session.backgroundWaits.progress).toBeUndefined();
+  });
+
+  test("up to 16 waits are kept, and a broken item takes nothing else with it", async () => {
+    const { session, register, report } = await createWaitingSession();
+    const ids = Array.from({ length: 16 }, (_, index) => `w_${index}`);
+    ids.forEach((id, index) => register(id, index + 1));
+    const broken = Array.from({ length: 9 }, () => ({ id: 1 }));
+    report([...broken, ...ids.map((id) => item(id)), item(ids[0]!)]);
+    expect(session.backgroundWaits.progress?.items.map((entry) => entry.id)).toEqual(ids);
+
+    // A report without one readable item says nothing: the facts known so far stand.
+    report(broken, 9_000);
+    expect(session.backgroundWaits.progress?.observedAt).toBe(5_000);
+  });
+
+  test("texts are bounded at a whole character", async () => {
+    const { session, register, report } = await createWaitingSession();
+    register("w_a", 1);
+    const text = `${"x".repeat(159)}👍 more`;
+    report([
+      item("w_a", { label: "y".repeat(5_000), line: text, stage: text, outputDiscarded: true }),
+    ]);
+    expect(session.backgroundWaits.progress?.items).toEqual([
+      item("w_a", {
+        label: "y".repeat(200),
+        line: "x".repeat(159),
+        stage: "x".repeat(159),
+        outputDiscarded: true,
+      }),
+    ]);
   });
 
   test("a settled wait drops out of the last report", async () => {

@@ -176,7 +176,12 @@ import {
   classifyBulkClosableTabs,
   closeBulkWorkspaceTabs,
 } from "@/screens/workspace/workspace-bulk-close";
+import {
+  describeUnfinishedAgentTabs,
+  resolveCloseAgentConfirmation,
+} from "@/screens/workspace/close-agent-confirmation";
 import { resolveCloseAgentTabPolicy } from "@/subagents";
+import { selectUnfinishedWork } from "@/subagents/unfinished-work";
 import {
   getPanelInstanceAttributes,
   useModifiedPanelTabIds,
@@ -2752,12 +2757,17 @@ function WorkspaceScreenContent({
         const agent =
           useSessionStore.getState().sessions[normalizedServerId]?.agents?.get(agentId) ?? null;
         let closePolicy = resolveCloseAgentTabPolicy(agent);
-        const isRunning = agent?.status === "running";
-
-        if (isRunning && closePolicy.kind === "archive-on-close") {
-          const confirmed = await confirmDialog({
+        const confirmation = resolveCloseAgentConfirmation(
+          selectUnfinishedWork(useSessionStore.getState(), normalizedServerId, agentId),
+          {
             title: t("workspace.tabs.confirmations.archiveRunningAgentTitle"),
             message: t("workspace.tabs.confirmations.archiveRunningAgentMessage"),
+          },
+        );
+
+        if (confirmation && closePolicy.kind === "archive-on-close") {
+          const confirmed = await confirmDialog({
+            ...confirmation,
             confirmLabel: t("workspace.tabs.confirmations.archive"),
             cancelLabel: t("workspace.tabs.confirmations.cancel"),
             destructive: true,
@@ -3061,12 +3071,20 @@ function WorkspaceScreenContent({
           }).modified,
       ).length;
       const bulkMessage = buildBulkCloseConfirmationMessage(groups, bulkCloseConfirmationLabels);
+      const unfinishedCount = groups.archiveAgentTabs.filter(({ agentId }) =>
+        selectUnfinishedWork(useSessionStore.getState(), normalizedServerId, agentId),
+      ).length;
       const confirmed = await confirmDialog({
         title,
-        message:
+        message: [
+          bulkMessage,
+          describeUnfinishedAgentTabs(unfinishedCount),
           modifiedCount > 0
-            ? `${bulkMessage}\n\n${t("workspace.tabs.confirmations.bulkUnsaved", { count: modifiedCount })}`
-            : bulkMessage,
+            ? t("workspace.tabs.confirmations.bulkUnsaved", { count: modifiedCount })
+            : null,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         confirmLabel: t("workspace.tabs.confirmations.close"),
         cancelLabel: t("workspace.tabs.confirmations.cancel"),
         destructive: true,

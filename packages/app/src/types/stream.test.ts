@@ -3,6 +3,7 @@ import invariant from "tiny-invariant";
 import { describe, expect, it } from "vitest";
 
 import {
+  appendSubmittedUserMessage,
   applyStreamEvent,
   createUserMessage,
   handoffCreatedAgentUserMessageToStream,
@@ -2717,5 +2718,143 @@ describe("interrupt marker row", () => {
     ]);
     expect(state).toHaveLength(1);
     expect(state[0]).toMatchObject({ kind: "activity_log", message: "interrupted" });
+  });
+});
+
+interface Lanes {
+  tail: StreamItem[];
+  head: StreamItem[];
+}
+
+describe("where a sent message stands", () => {
+  const EPOCH = "epoch-1";
+  const sentAt = (second: number) => new Date(Date.UTC(2026, 11, 26, 0, 0, second));
+  const read = ({ tail, head }: Lanes) =>
+    [...tail, ...head].map((item) => ("text" in item ? item.text : item.id));
+  const send = (lanes: Lanes, text: string, second: number): Lanes =>
+    appendSubmittedUserMessage({
+      ...lanes,
+      message: createUserMessage({
+        clientMessageId: `client-${text}`,
+        text,
+        steering: true,
+        timestamp: sentAt(second),
+      }),
+    });
+  const receive = (lanes: Lanes, event: AgentStreamEventPayload, seq: number): Lanes =>
+    applyStreamEvent({
+      ...lanes,
+      event,
+      timestamp: sentAt(seq),
+      source: "live",
+      timelineCursor: { epoch: EPOCH, seq },
+    });
+  const recorded = (text: string): AgentStreamEventPayload => ({
+    type: "timeline",
+    provider: "pi",
+    item: {
+      type: "user_message",
+      text,
+      messageId: `provider-${text}`,
+      clientMessageId: `client-${text}`,
+      steering: true,
+    },
+  });
+  const tool = (callId: string, status: CanonicalToolStatus = "completed") =>
+    canonicalToolTimeline({ provider: "pi", callId, name: "bash", status });
+  const empty: Lanes = { tail: [], head: [] };
+
+  it("puts a confirmed message behind the output that was there, not above a stale message", () => {
+    let lanes = send(empty, "stale", 1);
+    lanes = receive(lanes, tool("one"), 2);
+    lanes = receive(lanes, tool("two"), 3);
+    lanes = send(lanes, "new", 4);
+    lanes = receive(lanes, recorded("new"), 5);
+    expect(read(lanes)).toEqual(["stale", "agent_tool_one", "agent_tool_two", "new"]);
+    lanes = receive(lanes, tool("three"), 6);
+    lanes = receive(lanes, recorded("stale"), 7);
+    expect(read(lanes)).toEqual([
+      "agent_tool_one",
+      "agent_tool_two",
+      "new",
+      "agent_tool_three",
+      "stale",
+    ]);
+  });
+
+  it("keeps a stale message above a newer one when it stands at the end", () => {
+    let lanes = receive(empty, tool("one"), 1);
+    lanes = send(lanes, "stale", 2);
+    lanes = send(lanes, "new", 3);
+    lanes = receive(lanes, recorded("new"), 4);
+    expect(read(lanes)).toEqual(["agent_tool_one", "stale", "new"]);
+  });
+
+  it("keeps two messages in the order he sent them while the first is confirmed", () => {
+    let lanes = receive(empty, assistantTimeline("Hello ", "pi", "m1"), 1);
+    lanes = send(lanes, "first", 2);
+    lanes = send(lanes, "second", 3);
+    lanes = receive(lanes, tool("one"), 4);
+    lanes = receive(lanes, recorded("first"), 5);
+    expect(read(lanes)).toEqual(["Hello ", "agent_tool_one", "first", "second"]);
+    lanes = receive(lanes, recorded("second"), 6);
+    expect(read(lanes)).toEqual(["Hello ", "agent_tool_one", "first", "second"]);
+  });
+
+  it("extends the text above every message that is still pending", () => {
+    let lanes = receive(empty, assistantTimeline("Hello ", "pi", "m1"), 1);
+    lanes = send(lanes, "first", 2);
+    lanes = send(lanes, "second", 3);
+    lanes = receive(lanes, assistantTimeline("world", "pi", "m1"), 4);
+    expect(read(lanes)).toEqual(["Hello world", "first", "second"]);
+    lanes = receive(lanes, recorded("first"), 5);
+    lanes = receive(lanes, recorded("second"), 6);
+    expect(read(lanes)).toEqual(["Hello world", "first", "second"]);
+  });
+
+  it("extends a thought above a pending message", () => {
+    let lanes = receive(empty, reasoningTimeline("Think", "pi"), 1);
+    lanes = send(lanes, "first", 2);
+    lanes = receive(lanes, reasoningTimeline("ing", "pi"), 3);
+    expect(read(lanes)).toEqual(["Thinking", "first"]);
+  });
+
+  it("starts a new block for text that follows a recorded message", () => {
+    let lanes = receive(empty, assistantTimeline("Hello ", "pi", "m1"), 1);
+    lanes = receive(lanes, recorded("other device"), 2);
+    lanes = receive(lanes, assistantTimeline("world", "pi", "m1"), 3);
+    expect(read(lanes)).toEqual(["Hello ", "other device", "world"]);
+  });
+
+  it("places a message by where a row began, not by its last update", () => {
+    let lanes = receive(empty, tool("long", "running"), 1);
+    lanes = send(lanes, "sent", 2);
+    lanes = receive(lanes, tool("long"), 4);
+    lanes = receive(lanes, recorded("sent"), 3);
+    expect(read(lanes)).toEqual(["agent_tool_long", "sent"]);
+
+    let text = receive(empty, assistantTimeline("before ", "pi", "m1"), 10);
+    text = send(text, "sent", 11);
+    text = receive(text, assistantTimeline("after", "pi", "m1"), 12);
+    text = receive(text, recorded("sent"), 11);
+    expect(read(text)).toEqual(["before after", "sent"]);
+    // The cursor itself still names the last update; history paging and forks rely on it.
+    expect(text.tail[0]?.timelineCursor).toEqual({ epoch: EPOCH, seq: 12 });
+  });
+
+  it("marks a live message from another device as sent into the turn", () => {
+    const lanes = receive(empty, recorded("other device"), 1);
+    expect(lanes.tail[0]).toMatchObject({ kind: "user_message", steering: true });
+  });
+
+  it("marks the answer before a steering message canceled when the turn is", () => {
+    let lanes = receive(empty, assistantTimeline("partial", "pi", "m1"), 1);
+    lanes = receive(lanes, recorded("steer"), 2);
+    lanes = applyStreamEvent({
+      ...lanes,
+      event: { type: "turn_canceled", provider: "pi", reason: "interrupted" },
+      timestamp: sentAt(3),
+    });
+    expect(lanes.tail[0]).toMatchObject({ text: "partial", turnOutcome: "canceled" });
   });
 });

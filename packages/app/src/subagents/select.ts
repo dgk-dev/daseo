@@ -8,6 +8,12 @@ import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-s
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { isAgentWaitingInBackground } from "@getpaseo/protocol/agent-state-bucket";
 import { hasSubagentProgress, type SubagentProgressFacts } from "./row-progress";
+import {
+  agentNeedsInput,
+  groupAgentsByParent,
+  hasUnfinishedSubagent,
+  type ChildrenByParent,
+} from "./unfinished-work";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
@@ -24,6 +30,10 @@ export interface PaseoSubagentRow {
   createdAt: Agent["createdAt"];
   /** Present when the agent waits on a permission or other input from the user. */
   needsInput?: true;
+  /** When it asked. Absent when the host does not report it, as for a subagent's permission. */
+  needsInputSince?: Date;
+  /** Present while a subagent of its own still works; the track lists direct children only. */
+  hasUnfinishedSubagent?: true;
   /**
    * The agent's last activity, carried only once it is no longer working so a running agent's
    * every event does not re-render the track. The track shows the total time up to it.
@@ -63,7 +73,9 @@ interface SelectSubagentsParams {
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
-function toSubagentRow(agent: Agent): SubagentRow {
+function toSubagentRow(agent: Agent, children: ChildrenByParent): SubagentRow {
+  const needsInput = agentNeedsInput(agent);
+  const askedAt = agent.attentionReason === "permission" ? agent.attentionTimestamp : null;
   return {
     kind: "paseo",
     id: agent.id,
@@ -75,13 +87,11 @@ function toSubagentRow(agent: Agent): SubagentRow {
     requiresAttention: agent.requiresAttention,
     ...(agent.backgroundWaits ? { backgroundWaits: omitWaitTimes(agent.backgroundWaits) } : {}),
     createdAt: agent.createdAt,
-    ...(agentNeedsInput(agent) ? { needsInput: true as const } : {}),
+    ...(needsInput ? { needsInput: true as const } : {}),
+    ...(needsInput && askedAt ? { needsInputSince: askedAt } : {}),
+    ...(hasUnfinishedSubagent(agent, children) ? { hasUnfinishedSubagent: true as const } : {}),
     ...(isAgentWorking(agent) ? {} : { endedAt: agent.lastActivityAt }),
   };
-}
-
-function agentNeedsInput(agent: Agent): boolean {
-  return (agent.pendingPermissions?.length ?? 0) > 0 || agent.attentionReason === "permission";
 }
 
 function isAgentWorking(agent: Agent): boolean {
@@ -102,7 +112,7 @@ export function selectSubagentsForParent(
     return EMPTY_SUBAGENT_ROWS;
   }
 
-  const rows: SubagentRow[] = [];
+  const members: Agent[] = [];
   for (const agent of agents.values()) {
     if (
       agent.archivedAt ||
@@ -111,13 +121,15 @@ export function selectSubagentsForParent(
     ) {
       continue;
     }
-    rows.push(toSubagentRow(agent));
+    members.push(agent);
   }
 
-  if (rows.length === 0) {
+  if (members.length === 0) {
     return EMPTY_SUBAGENT_ROWS;
   }
 
+  const children = groupAgentsByParent(agents.values());
+  const rows = members.map((agent) => toSubagentRow(agent, children));
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
   return rows;
 }

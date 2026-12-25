@@ -326,12 +326,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     overscan: 8,
   });
   useEffect(() => {
-    rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (_item, _delta, instance) => {
+    rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
       if (historyStartPrependAnchorActiveRef.current) {
         return false;
       }
       const viewportHeight = instance.scrollRect?.height ?? 0;
       const scrollOffset = instance.scrollOffset ?? 0;
+      // Only a row that begins above the view pushes what he is reading.
+      if (item.start >= scrollOffset) {
+        return false;
+      }
       const remainingDistance = instance.getTotalSize() - (scrollOffset + viewportHeight);
       return remainingDistance > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
     };
@@ -533,6 +537,20 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     };
   }, []);
 
+  // A row mounted while the pane was inactive, or just before, was never measured and keeps its
+  // estimated height; its ref does not run again, so the pane measures its rows on return.
+  useLayoutEffect(() => {
+    if (!isActive) {
+      return;
+    }
+    const rows =
+      contentRef.current?.querySelectorAll<HTMLDivElement>("[data-index][data-history-row-id]") ??
+      [];
+    for (const row of rows) {
+      measureVirtualizedRowElement(row);
+    }
+  }, [isActive, measureVirtualizedRowElement]);
+
   const cancelPendingStickToBottom = useCallback(() => {
     followGlideActiveRef.current = false;
     const pendingFrame = pendingAutoScrollFrameRef.current;
@@ -704,6 +722,18 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     reportReadingPosition();
   }, [onNearBottomChange, reportReadingPosition]);
 
+  // A jump to one of the last messages can end at the bottom, and the bottom is where new output
+  // arrives, so the view follows it again.
+  const resumeFollowAfterJump = useStableEvent(() => {
+    const scrollContainer = scrollContainerRef.current;
+    if (!scrollContainer || !isScrollContainerAtBottom(scrollContainer)) {
+      return;
+    }
+    lastKnownScrollTopRef.current = scrollContainer.scrollTop;
+    setFollowOutput(true);
+    onNearBottomChange(true);
+  });
+
   const { isJumpSettling, scrollToMessage } = useScrollToMessage({
     active: isActive,
     scrollContainerRef,
@@ -712,6 +742,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     cancelPendingStickToBottom,
     setFollowOutput,
     onNearBottomChange,
+    onSettled: resumeFollowAfterJump,
   });
 
   const stopFollowingOutputFromUserIntent = useStableEvent(() => {

@@ -1,5 +1,6 @@
 import type { Agent } from "@/stores/session-store";
 import type { SubagentRow } from "./select";
+import { agentNeedsInput } from "./unfinished-work";
 
 export type ArchiveFinishedStatus =
   | { kind: "idle" }
@@ -21,7 +22,10 @@ export interface ArchiveFinishedOutcome {
 export type ManagedSubagentSnapshot = Pick<
   Agent,
   "id" | "status" | "parentAgentId" | "archivedAt" | "backgroundWaits"
->;
+> &
+  Partial<Pick<Agent, "pendingPermissions" | "attentionReason">> & {
+    hasUnfinishedSubagent?: boolean;
+  };
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
@@ -42,14 +46,23 @@ export interface ArchiveFinishedSubagents {
  * still working and will be woken; archiving it would kill its waits. Pending waits alone decide
  * this, not the presentation rule `isAgentWaitingInBackground`: an old unread "finished" is not
  * cleared when a delegated agent runs again, and it must not make a waiting agent archivable.
+ * The same holds after a turn that failed, for an agent that asks the user something, and for one
+ * whose own subagent still works: the host archives that one with it.
  */
-function isIdleManagedAgentFinished(agent: Pick<Agent, "status" | "backgroundWaits">): boolean {
-  if (agent.status === "error") return true;
-  return agent.status === "idle" && (agent.backgroundWaits?.pending ?? 0) === 0;
+function isManagedAgentFinished(agent: {
+  status: Agent["status"];
+  backgroundWaits?: Agent["backgroundWaits"];
+  needsInput: boolean;
+  hasUnfinishedSubagent?: boolean;
+}): boolean {
+  if (agent.needsInput || agent.hasUnfinishedSubagent) return false;
+  if ((agent.backgroundWaits?.pending ?? 0) > 0) return false;
+  return agent.status === "idle" || agent.status === "error";
 }
 
 export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return isIdleManagedAgentFinished(row);
+  if (row.kind === "paseo")
+    return isManagedAgentFinished({ ...row, needsInput: row.needsInput === true });
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
@@ -61,7 +74,7 @@ function canArchiveManagedSubagent(
     agent &&
     !agent.archivedAt &&
     agent.parentAgentId === parentAgentId &&
-    isIdleManagedAgentFinished(agent),
+    isManagedAgentFinished({ ...agent, needsInput: agentNeedsInput(agent) }),
   );
 }
 
