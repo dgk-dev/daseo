@@ -115,6 +115,25 @@ describe("composer draft wire mapping", () => {
     expect(draft.attachments).toEqual([uploadedImage, pendingImage]);
   });
 
+  it("keeps an image only this device has at its place among its neighbours", () => {
+    const wire = toWireDraft({ text: "typed elsewhere", attachments: [uploadedImage, file] });
+    const apply = (attachments: UserComposerAttachment[]) =>
+      fromWireDraft(wire, { text: "", attachments }, "srv").attachments;
+    expect(apply([pendingImage, uploadedImage, file])).toEqual([pendingImage, uploadedImage, file]);
+    expect(apply([uploadedImage, pendingImage, file])).toEqual([uploadedImage, pendingImage, file]);
+    // Its neighbour is gone in the synced draft: the one before that counts.
+    expect(apply([uploadedImage, workspaceFile, pendingImage, file])).toEqual([
+      uploadedImage,
+      pendingImage,
+      file,
+    ]);
+  });
+
+  it("names a synced attachment the same whether or not an image is still uploading", () => {
+    const uploading = toWireDraft({ text: "", attachments: [pendingImage, workspaceFile] });
+    expect(uploading).toEqual(toWireDraft({ text: "", attachments: [workspaceFile] }));
+  });
+
   it("drops attachments of a kind this app cannot read", () => {
     const draft = fromWireDraft(
       { text: "", attachments: [{ id: "x", kind: "future_kind", data: '{"kind":"future_kind"}' }] },

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentMetadata, AttachmentStore, SaveAttachmentInput } from "@/attachments/types";
+import {
+  collectFreshAttachmentIds,
+  forgetFreshAttachment,
+  retainAttachmentForGarbageCollection,
+} from "./gc-retention";
 import { __setAttachmentStoreForTests } from "./store";
 import { hostUploadThumbnails } from "./host-upload-thumbnails";
 import {
@@ -100,8 +105,13 @@ function createBytesStore(): AttachmentStore & { deletedIds: string[] } {
   };
 }
 
+function forgetFreshAttachments(): void {
+  for (const id of collectFreshAttachmentIds()) forgetFreshAttachment(id);
+}
+
 describe("attachment service", () => {
   afterEach(() => {
+    forgetFreshAttachments();
     __setAttachmentStoreForTests(null);
     vi.unstubAllGlobals();
   });
@@ -287,6 +297,92 @@ describe("attachment service", () => {
     }
 
     expect(garbageCollections).toEqual([["assistant-preview"]]);
+  });
+});
+
+describe("clean-up and freshly imported attachments", () => {
+  afterEach(() => {
+    forgetFreshAttachments();
+    __setAttachmentStoreForTests(null);
+  });
+
+  /** Holds real files and collects them; `slowId` finishes saving when `finishSlow` is called. */
+  function createCollectingStore(slowId?: string) {
+    const store = createBytesStore();
+    const files = new Set<string>();
+    const slow = Promise.withResolvers<void>();
+    __setAttachmentStoreForTests({
+      ...store,
+      async save(input) {
+        const saved = await store.save(input);
+        if (input.id === slowId) await slow.promise;
+        files.add(saved.id);
+        return saved;
+      },
+      async delete({ attachment }) {
+        files.delete(attachment.id);
+      },
+      async garbageCollect({ referencedIds }) {
+        for (const id of files) if (!referencedIds.has(id)) files.delete(id);
+      },
+    });
+    return { files, finishSlow: () => slow.resolve() };
+  }
+
+  const importImage = (id: string) =>
+    persistAttachmentFromBytes({ id, bytes: new Uint8Array([1]), mimeType: "image/png" });
+  const cleanUp = (...referenced: string[]) =>
+    garbageCollectAttachments({ referencedIds: new Set(referenced) });
+
+  it("keeps the first image of a batch while the second is still importing", async () => {
+    const { files, finishSlow } = createCollectingStore("batch-2");
+    const first = importImage("batch-1");
+    const second = importImage("batch-2");
+    await first;
+    // A keystroke during the import: no draft names either image yet.
+    const collected = cleanUp();
+    finishSlow();
+    const batch = [await first, await second];
+    await collected;
+    await cleanUp();
+    expect([...files]).toEqual(["batch-1", "batch-2"]);
+    await expect(encodeAttachmentsForSend(batch)).resolves.toHaveLength(2);
+
+    await cleanUp("batch-1", "batch-2");
+    // The second one is removed from the draft.
+    await cleanUp("batch-1");
+    expect([...files]).toEqual(["batch-1"]);
+  });
+
+  it("keeps an image a clean-up started before it was added knows nothing of", async () => {
+    const { files, finishSlow } = createCollectingStore("stale-2");
+    const image = await importImage("stale-1");
+    const slow = importImage("stale-2");
+    const stale = [cleanUp(), cleanUp()];
+    // Meanwhile it is added, sent, and named by the outbox.
+    retainAttachmentForGarbageCollection(image.id)();
+    const current = cleanUp("stale-1");
+    finishSlow();
+    await Promise.all([slow, ...stale, current]);
+    expect(files.has("stale-1")).toBe(true);
+    await cleanUp();
+    expect(files.has("stale-1")).toBe(false);
+  });
+
+  it("collects a preview once whatever showed it let go of it", async () => {
+    const { files } = createCollectingStore();
+    await importImage("preview");
+    retainAttachmentForGarbageCollection("preview")();
+    await cleanUp();
+    await cleanUp();
+    expect([...files]).toEqual([]);
+  });
+
+  it("forgets an attachment that is deleted", async () => {
+    createCollectingStore();
+    const image = await importImage("deleted");
+    await deleteAttachments([image]);
+    expect(collectFreshAttachmentIds()).not.toContain("deleted");
   });
 });
 

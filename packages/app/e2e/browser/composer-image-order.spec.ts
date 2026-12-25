@@ -1,9 +1,10 @@
 import { expect, test } from "../support/fixtures";
 import type { Locator, Page } from "@playwright/test";
-import { expectAgentIdle } from "../support/helpers/agent-stream";
+import { expectAgentIdle, expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
 import {
   closeImageLightbox,
   dropFileOnComposer,
+  dropFilesOnComposer,
   expectComposerVisible,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -21,6 +22,14 @@ function photo(letter: string) {
     buffer: Buffer.concat([MINIMAL_PNG, Buffer.from(letter)]),
   };
 }
+
+/** A 1x1 bitmap: imported as JPEG, whose last byte is JPEG_END. */
+const BITMAP = Buffer.from(
+  "424d3a000000000000003600000028000000010000000100000001001800000000000400000000000000000000000000000000000000" +
+    "0000ff00",
+  "hex",
+);
+const JPEG_END = String.fromCharCode(0xd9);
 
 const TEXT_FILE = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") };
 
@@ -174,6 +183,123 @@ test.describe("Composer image order", () => {
       await expect(page.getByTestId("attachment-lightbox-close")).toBeVisible();
       await closeImageLightbox(page);
       await expect.poll(() => paintedLetters(composerImages(page))).toBe("ALBCDEFGHIJKM");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("a cancelled drag moves nothing, opens nothing, and leaves the running agent alone", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "image-order-cancel-",
+      title: "Image order cancel",
+      model: "one-minute-stream",
+    });
+    try {
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+      await expectComposerVisible(page);
+      await agent.client.sendAgentMessage(agent.agentId, "Keep running.");
+      await expectAgentReadyToInterrupt(page);
+      await attachPhotos(page, "ABC");
+      const slot = page.getByTestId("attachment-drop-slot");
+      // With images attached the composer shows no interrupt hint, so the agent itself tells.
+      const working = page.getByTestId("turn-working-indicator");
+      const lightbox = page.getByTestId("attachment-lightbox-close");
+
+      await dragOver(page, 0, 2);
+      await expect(slot).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(slot).toHaveCount(0);
+      // A second press would stop the agent if the first had counted as the interrupt's.
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(1_000);
+      await expect(working).toBeVisible();
+      const first = await center(composerImages(page).first());
+      await page.mouse.move(first.x, first.y);
+      // Longer than the drag library itself holds back the click.
+      await page.waitForTimeout(200);
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+      expect(await lightbox.count()).toBe(0);
+      expect(await paintedLetters(composerImages(page))).toBe("ABC");
+
+      await dragOver(page, 0, 2);
+      await page.mouse.move(first.x, first.y - 300, { steps: 6 });
+      await expect.poll(() => numbers(page)).toBe("1,2,3");
+      await page.mouse.up();
+      await expect(slot).toHaveCount(0);
+      expect(await paintedLetters(composerImages(page))).toBe("ABC");
+      await expect(lightbox).toHaveCount(0);
+
+      await composerImages(page).first().hover();
+      const remove = await center(
+        page.getByRole("button", { name: "Remove image attachment" }).first(),
+      );
+      await page.mouse.move(remove.x, remove.y);
+      await page.mouse.down();
+      await page.mouse.move(remove.x + 8, remove.y, { steps: 4 });
+      await expect(slot).toHaveCount(0);
+      await page.mouse.up();
+      await expect.poll(() => paintedLetters(composerImages(page))).toBe("BC");
+
+      // With no drag, Escape twice is the interrupt as before.
+      await expect(working).toBeVisible();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(working).toHaveCount(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("images land in the order they were added, and one bad image does not lose the others", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    // Only an image of a format the agent does not take is decoded on import: that one is slow.
+    await page.addInitScript(() => {
+      const decode = window.createImageBitmap.bind(window) as (
+        ...args: unknown[]
+      ) => Promise<ImageBitmap>;
+      window.createImageBitmap = (async (...args: unknown[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return await decode(...args);
+      }) as typeof window.createImageBitmap;
+    });
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "image-order-import-",
+      title: "Image order import",
+      model: "ten-second-stream",
+    });
+    try {
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+      await expectComposerVisible(page);
+      await expectAgentIdle(page);
+      const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
+      await composer.fill("Two photos.");
+
+      await dropFileOnComposer(page, { name: "slow.bmp", mimeType: "image/bmp", buffer: BITMAP });
+      await dropFileOnComposer(page, photo("B"));
+      // Send waits for both.
+      await composer.press("Enter");
+      await expect(composerImages(page)).toHaveCount(2);
+      await expect.poll(() => paintedLetters(composerImages(page))).toBe(`${JPEG_END}B`);
+      await expect(page.getByTestId("user-message")).toHaveCount(0);
+
+      await dropFilesOnComposer(page, [
+        photo("C"),
+        { name: "broken.bmp", mimeType: "image/bmp", buffer: Buffer.from("not an image") },
+        photo("D"),
+      ]);
+      await expect(composerImages(page)).toHaveCount(4);
+      await expect.poll(() => paintedLetters(composerImages(page))).toBe(`${JPEG_END}BCD`);
+      await expect(page.getByTestId("app-toast-message")).toBeVisible();
+
+      await composer.press("Enter");
+      const sent = page.getByTestId("user-message").filter({ hasText: "Two photos." });
+      await expect(sent.getByRole("button", { name: /^Open image attachment/ })).toHaveCount(4);
     } finally {
       await agent.cleanup();
     }

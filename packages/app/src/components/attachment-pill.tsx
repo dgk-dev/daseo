@@ -20,6 +20,9 @@ import type { Theme } from "@/styles/theme";
 // height so mixed attachment trays line up.
 const ATTACHMENT_CONTENT_HEIGHT = 48;
 
+/** The web tray leaves presses on this button to it (`tray-sensors.web.ts`). */
+export const ATTACHMENT_REMOVE_TEST_ID = "attachment-remove";
+
 interface AttachmentPillProps {
   onOpen: () => void;
   onRemove: () => void;
@@ -81,6 +84,7 @@ export function AttachmentPill({
         <AttachmentNumber value={imageNumber} />
       </Pressable>
       <Pressable
+        testID={ATTACHMENT_REMOVE_TEST_ID}
         onPress={onRemove}
         disabled={disabled}
         onHoverIn={handleCloseHoverIn}

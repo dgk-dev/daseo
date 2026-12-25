@@ -126,6 +126,7 @@ export class ComposerDraftSessionChannel {
           text: request.text,
           attachments: request.attachments,
           clientId: request.clientId,
+          baseRevision: request.baseRevision,
         },
         this,
       );

@@ -1,4 +1,10 @@
-import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
+import {
+  collectFreshAttachmentIds,
+  collectNamedFreshAttachmentIds,
+  collectRetainedAttachmentIds,
+  forgetFreshAttachment,
+  markAttachmentFresh,
+} from "@/attachments/gc-retention";
 import { getAttachmentStore } from "@/attachments/store";
 import { hostUploadThumbnails } from "@/attachments/host-upload-thumbnails";
 import type { AttachmentMetadata, SaveAttachmentInput } from "@/attachments/types";
@@ -10,7 +16,6 @@ import {
 import { assertImageSourceBudget, estimateDataUrlBytes } from "@/attachments/image-budget";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
-const persistedDuringGarbageCollection = new Set<string>();
 let pendingGarbageCollections = 0;
 let garbageCollectionTail: Promise<void> = Promise.resolve();
 let persistenceBarrier: Promise<void> | null = null;
@@ -48,9 +53,7 @@ async function persistAttachment(input: SaveAttachmentInput): Promise<Attachment
       await store.delete({ attachment: saved }).catch(() => undefined);
       throw error;
     }
-    if (pendingGarbageCollections > 0) {
-      persistedDuringGarbageCollection.add(attachment.id);
-    }
+    markAttachmentFresh(attachment.id);
     return attachment;
   })();
   activePersistence.add(pending);
@@ -196,6 +199,7 @@ export async function deleteAttachments(
   if (!local || local.length === 0) {
     return;
   }
+  for (const { id } of local) forgetFreshAttachment(id);
   const store = await getAttachmentStore();
   await Promise.all(
     local.map(async (attachment) => {
@@ -221,6 +225,8 @@ export async function garbageCollectAttachments(input: {
     });
   }
 
+  // As of now, not of when this one runs: one queued before it may not know their names yet.
+  const namedIds = collectNamedFreshAttachmentIds(input.referencedIds);
   const previousGarbageCollection = garbageCollectionTail;
   const currentGarbageCollection = (async () => {
     await previousGarbageCollection;
@@ -231,11 +237,12 @@ export async function garbageCollectAttachments(input: {
     for (const id of collectRetainedAttachmentIds()) {
       referencedIds.add(id);
     }
-    for (const id of persistedDuringGarbageCollection) {
+    for (const id of collectFreshAttachmentIds()) {
       referencedIds.add(id);
     }
     const store = await getAttachmentStore();
     await store.garbageCollect({ referencedIds });
+    for (const id of namedIds) forgetFreshAttachment(id);
   })();
   garbageCollectionTail = currentGarbageCollection.catch(() => undefined);
 
@@ -244,7 +251,6 @@ export async function garbageCollectAttachments(input: {
   } finally {
     pendingGarbageCollections -= 1;
     if (pendingGarbageCollections === 0) {
-      persistedDuringGarbageCollection.clear();
       const release = releasePersistenceBarrier;
       releasePersistenceBarrier = null;
       persistenceBarrier = null;

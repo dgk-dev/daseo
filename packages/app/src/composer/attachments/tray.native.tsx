@@ -73,7 +73,10 @@ export function AttachmentTray({
 
   const slotsRef = useRef<TraySlot[]>([]);
   const slots = useSharedValue<TraySlot[]>([]);
+  /** The preview is out: from the start of a drag until it has settled in its slot. */
   const isActive = useSharedValue(false);
+  /** The current gesture became a drag; one that comes during the settle never does. */
+  const isStarted = useSharedValue(false);
   const origin = useSharedValue(-1);
   const target = useSharedValue(-1);
   const grabX = useSharedValue(0);
@@ -98,26 +101,33 @@ export function AttachmentTray({
     slots.value = slotsRef.current;
   }, [imageKeys.length, slots]);
 
+  // The pressed image, not read from the state: after a busy moment on the JS thread everything
+  // from the press to the drop arrives at once, before any render.
+  const pressedKeyRef = useRef<string | null>(null);
+  const showDrag = (phase: TrayDrag["phase"], position: number) => {
+    const key = pressedKeyRef.current;
+    setDrag(key ? { phase, key, position } : null);
+  };
   const press = useStableEvent((position: number) => {
-    const key = imageKeys[position];
-    if (key) setDrag({ phase: "pressed", key, position });
+    pressedKeyRef.current = imageKeys[position] ?? null;
+    showDrag("pressed", position);
   });
   const pickUp = useStableEvent((position: number) => {
     void Haptics.selectionAsync().catch(() => {});
-    setDrag((current) => {
-      const key = current?.key ?? imageKeys[position];
-      return key ? { phase: "dragging", key, position } : null;
-    });
+    showDrag("dragging", position);
   });
-  const moveTo = useStableEvent((position: number) => {
-    setDrag((current) => (current ? { ...current, position } : null));
-  });
+  const moveTo = useStableEvent((position: number) => showDrag("dragging", position));
   const drop = useStableEvent((position: number, isDropped: boolean) => {
-    if (!drag) return;
-    setDrag({ ...drag, position });
-    if (isDropped && !disabled) onMoveImage(drag.key, position);
+    showDrag("dragging", position);
+    const key = pressedKeyRef.current;
+    const current = key ? imageKeys.indexOf(key) : -1;
+    if (!key || current < 0 || current === position) return;
+    if (isDropped && !disabled) onMoveImage(key, position);
   });
-  const clear = useStableEvent(() => setDrag(null));
+  const clear = useStableEvent(() => {
+    pressedKeyRef.current = null;
+    setDrag(null);
+  });
 
   const canReorder = !disabled && imageKeys.length > 1;
   const gesture = useMemo(
@@ -148,6 +158,7 @@ export function AttachmentTray({
         })
         .onStart(() => {
           isActive.value = true;
+          isStarted.value = true;
           previewOpacity.value = 1;
           previewScale.value = withTiming(LIFTED_SCALE, { duration: SETTLE_MS });
           scheduleOnRN(pickUp, origin.value);
@@ -161,10 +172,12 @@ export function AttachmentTray({
           scheduleOnRN(moveTo, nearest);
         })
         .onFinalize((_event, isDropped) => {
-          if (!isActive.value) {
-            scheduleOnRN(clear);
+          if (!isStarted.value) {
+            // A touch during the settle: the drag before it clears itself.
+            if (!isActive.value) scheduleOnRN(clear);
             return;
           }
+          isStarted.value = false;
           const position = isDropped ? target.value : origin.value;
           scheduleOnRN(drop, position, isDropped);
           const slot = slots.value[position];
@@ -185,6 +198,7 @@ export function AttachmentTray({
       grabX,
       grabY,
       isActive,
+      isStarted,
       moveTo,
       origin,
       pickUp,

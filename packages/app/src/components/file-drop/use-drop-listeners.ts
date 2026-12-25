@@ -10,7 +10,7 @@ import {
   resolveRasterImageMimeType,
 } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import type { DroppedItem, DroppedPathItem, FileDropSink } from "./types";
+import type { DroppedImages, DroppedItem, DroppedPathItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -44,6 +44,21 @@ async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
     mimeType,
     fileName: file.name,
   });
+}
+
+async function importDroppedImages(imports: Promise<ImageAttachment>[]): Promise<DroppedImages> {
+  const results = await Promise.allSettled(imports);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason as unknown] : [],
+  );
+  if (failures.length > 0) {
+    console.error("[useDropListeners] Failed to import dropped images:", failures);
+  }
+  return {
+    images: results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
+    error:
+      failures.length > 0 ? new AggregateError(failures, "Failed to import dropped images.") : null,
+  };
 }
 
 interface UseDropListenersOptions {
@@ -153,21 +168,9 @@ export function useDropListeners({
             return;
           }
 
-          void Promise.all(imagePaths.map(filePathToImageAttachment))
-            .then((attachments) => {
-              if (attachments.length === 0) {
-                return;
-              }
-              // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
-              // composer the user dropped on (matches the web path below). No post-persist busy
-              // re-check: a mixed drop's own generic upload flips the busy flag, and re-checking
-              // would discard the image from the same drop.
-              sink.onFiles(attachments);
-              return;
-            })
-            .catch((error) => {
-              console.error("[useDropListeners] Failed to persist dropped files:", error);
-            });
+          // The sink captured at drop time, not a fresh getSink(): routing belongs to the composer
+          // the user dropped on.
+          sink.onImages(importDroppedImages(imagePaths.map(filePathToImageAttachment)));
         });
 
         if (disposed) {
@@ -232,7 +235,7 @@ export function useDropListeners({
         }
       }
 
-      async function handleDrop(e: DragEvent) {
+      function handleDrop(e: DragEvent) {
         e.preventDefault();
         e.stopPropagation();
 
@@ -266,15 +269,7 @@ export function useDropListeners({
 
         if (imageFiles.length === 0) return;
 
-        try {
-          const attachments = await Promise.all(imageFiles.map(fileToImageAttachment));
-          // No post-persist busy re-check: a mixed drop's own generic upload flips the busy flag,
-          // and re-checking would discard the image from the same drop. The guard at drop start
-          // already rejects drops that begin while busy.
-          sink.onFiles(attachments);
-        } catch (error) {
-          console.error("[useDropListeners] Failed to process dropped files:", error);
-        }
+        sink.onImages(importDroppedImages(imageFiles.map(fileToImageAttachment)));
       }
 
       element.addEventListener("dragenter", handleDragEnter);

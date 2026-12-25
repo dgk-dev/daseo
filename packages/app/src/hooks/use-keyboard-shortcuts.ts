@@ -1,3 +1,4 @@
+import { hasActiveDragPress } from "@/lib/drag-press";
 import { hasActiveWebOverlay } from "@/lib/overlay-root";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
@@ -330,8 +331,9 @@ export function useKeyboardShortcuts({
       // Daseo delta 157: an open web overlay (menu, lightbox, modal sheet) closes on Escape in
       // its own window capture listener. Which of the two listeners runs first depends on when
       // each attached, so the overlay's stopImmediatePropagation does not reliably keep Escape
-      // from the agent interrupt binding. Escape belongs to the overlay.
-      if (event.key === "Escape" && hasActiveWebOverlay()) {
+      // from the agent interrupt binding. Escape belongs to the overlay. During a drag it belongs
+      // to the drag (delta 181).
+      if (event.key === "Escape" && (hasActiveWebOverlay() || hasActiveDragPress())) {
         return;
       }
 

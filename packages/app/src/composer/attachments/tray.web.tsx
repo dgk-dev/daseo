@@ -4,11 +4,10 @@ import { StyleSheet } from "react-native-unistyles";
 import {
   closestCenter,
   DndContext,
-  MouseSensor,
-  TouchSensor,
   useSensor,
   useSensors,
   type Announcements,
+  type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
@@ -17,9 +16,11 @@ import { rectSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sort
 import { CSS } from "@dnd-kit/utilities";
 import { AttachmentDropSlot } from "@/components/attachment-pill";
 import { getDragActivationConstraints } from "@/components/drag-reorder";
+import { beginDragPress } from "@/lib/drag-press";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { getImageNumbers, getReorderableImageKeys, moveImageEntry } from "./image-order";
 import type { TraySlot } from "./tray-geometry";
+import { TrayMouseSensor, TrayTouchSensor } from "./tray-sensors.web";
 import type { AttachmentTrayProps } from "./tray.types";
 
 const ACTIVATION = getDragActivationConstraints(true, {
@@ -27,6 +28,9 @@ const ACTIVATION = getDragActivationConstraints(true, {
   touchHoldDelayMs: 180,
   touchHoldTolerance: 8,
 });
+
+/** How far outside the tray a drop still counts, about one image. Farther out it cancels. */
+const DROP_MARGIN = 48;
 
 // The pill's own label carries its number, so the drag library stays silent: its messages would
 // read out attachment ids.
@@ -50,6 +54,7 @@ interface TrayDrag {
 interface SortableImageProps {
   sortKey: string;
   position: number;
+  imageCount: number;
   disabled: boolean;
   onNode: (key: string, node: HTMLElement | null) => void;
   onMoveImage: AttachmentTrayProps["onMoveImage"];
@@ -59,6 +64,7 @@ interface SortableImageProps {
 function SortableImage({
   sortKey,
   position,
+  imageCount,
   disabled,
   onNode,
   onMoveImage,
@@ -83,10 +89,11 @@ function SortableImage({
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();
       event.stopPropagation();
-      if (disabled) return;
-      onMoveImage(sortKey, event.key === "ArrowLeft" ? position - 1 : position + 1);
+      const next = event.key === "ArrowLeft" ? position - 1 : position + 1;
+      if (disabled || next < 0 || next >= imageCount) return;
+      onMoveImage(sortKey, next);
     },
-    [disabled, onMoveImage, position, sortKey],
+    [disabled, imageCount, onMoveImage, position, sortKey],
   );
   const style = useMemo(
     () => ({
@@ -118,8 +125,8 @@ export function AttachmentTray({
   const [contextGeneration, setContextGeneration] = useState(0);
   const nodesRef = useRef(new Map<string, HTMLElement>());
   const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: ACTIVATION.mouse }),
-    useSensor(TouchSensor, { activationConstraint: ACTIVATION.touch }),
+    useSensor(TrayMouseSensor, { activationConstraint: ACTIVATION.mouse }),
+    useSensor(TrayTouchSensor, { activationConstraint: ACTIVATION.touch }),
   );
 
   const keys = useMemo(() => getReorderableImageKeys(attachments), [attachments]);
@@ -141,6 +148,23 @@ export function AttachmentTray({
     else nodesRef.current.delete(key);
   }, []);
 
+  const detectSlot = useCallback<CollisionDetection>((args) => {
+    const pointer = args.pointerCoordinates;
+    const [node] = nodesRef.current.values();
+    const tray = node?.parentElement?.getBoundingClientRect();
+    if (
+      pointer &&
+      tray &&
+      (pointer.x < tray.left - DROP_MARGIN ||
+        pointer.x > tray.right + DROP_MARGIN ||
+        pointer.y < tray.top - DROP_MARGIN ||
+        pointer.y > tray.bottom + DROP_MARGIN)
+    ) {
+      return [];
+    }
+    return closestCenter(args);
+  }, []);
+
   const trackDrag = useCallback((event: DragStartEvent | DragOverEvent) => {
     const activeKey = String(event.active.id);
     const overKey = "over" in event && event.over ? String(event.over.id) : activeKey;
@@ -158,12 +182,24 @@ export function AttachmentTray({
       },
     });
   }, []);
+  const endPressRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => endPressRef.current?.(), []);
+  const handleDragStart = useCallback(
+    (event: DragStartEvent) => {
+      endPressRef.current?.();
+      endPressRef.current = beginDragPress();
+      trackDrag(event);
+    },
+    [trackDrag],
+  );
   const clearDrag = useCallback(() => setDrag(null), []);
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       setDrag(null);
-      const position = event.over ? imageKeys.indexOf(String(event.over.id)) : -1;
-      if (!disabled && position >= 0) onMoveImage(String(event.active.id), position);
+      if (disabled || !event.over) return;
+      const key = String(event.active.id);
+      const position = imageKeys.indexOf(String(event.over.id));
+      if (position >= 0 && position !== imageKeys.indexOf(key)) onMoveImage(key, position);
     },
     [disabled, imageKeys, onMoveImage],
   );
@@ -184,10 +220,10 @@ export function AttachmentTray({
     <DndContext
       key={contextGeneration}
       sensors={sensors}
-      collisionDetection={closestCenter}
+      collisionDetection={detectSlot}
       autoScroll={false}
       accessibility={ACCESSIBILITY}
-      onDragStart={trackDrag}
+      onDragStart={handleDragStart}
       onDragOver={trackDrag}
       onDragCancel={clearDrag}
       onDragEnd={handleDragEnd}
@@ -226,6 +262,7 @@ export function AttachmentTray({
                 key={`image:${key}`}
                 sortKey={key}
                 position={imageKeys.indexOf(key)}
+                imageCount={imageKeys.length}
                 disabled={disabled || imageKeys.length < 2}
                 onNode={handleNode}
                 onMoveImage={onMoveImage}

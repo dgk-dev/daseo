@@ -151,23 +151,32 @@ export async function expectAttachmentPill(page: Page, testID: string): Promise<
   await expect(page.getByTestId(testID).first()).toBeVisible({ timeout: 10_000 });
 }
 
-export async function dropFileOnComposer(
-  page: Page,
-  file: { name: string; mimeType: string; buffer: Buffer },
-): Promise<void> {
+export async function dropFileOnComposer(page: Page, file: DroppedTestFile): Promise<void> {
+  await dropFilesOnComposer(page, [file]);
+}
+
+interface DroppedTestFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+/** Drops all files in one drop. */
+export async function dropFilesOnComposer(page: Page, files: DroppedTestFile[]): Promise<void> {
   const dataTransfer = await page.evaluateHandle(
-    ({ name, mimeType, base64 }) => {
-      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-      const droppedFile = new File([bytes], name, { type: mimeType });
+    (dropped) => {
       const transfer = new DataTransfer();
-      transfer.items.add(droppedFile);
+      for (const { name, mimeType, base64 } of dropped) {
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], name, { type: mimeType }));
+      }
       return transfer;
     },
-    {
-      name: file.name,
-      mimeType: file.mimeType,
-      base64: file.buffer.toString("base64"),
-    },
+    files.map(({ name, mimeType, buffer }) => ({
+      name,
+      mimeType,
+      base64: buffer.toString("base64"),
+    })),
   );
 
   const composerRoot = page.getByTestId("message-input-root").filter({ visible: true }).first();

@@ -6,6 +6,13 @@ import type { ComposerDraft } from "@getpaseo/protocol/messages";
 import type { HostThumbnailFetcher } from "@/attachments/host-upload-thumbnails";
 import type { AttachmentMetadata, HostUploadReference } from "@/attachments/types";
 import type { ComposerActivitySource } from "@/composer/draft-sync/composer-activity";
+import { getAttachmentKeys, isSameSequence } from "@/composer/draft-sync/attachment-sequence";
+import {
+  getBaseRevision,
+  includeDraft,
+  type IncludedDraft,
+} from "@/composer/draft-sync/included-drafts";
+import { mergeStoredDrafts, readableDraft, type DraftSide } from "@/composer/draft-sync/merge";
 import {
   fromWireDraft,
   isEmptyWireDraft,
@@ -29,12 +36,18 @@ import type { DraftInput } from "@/stores/draft-store/state";
  *   the draft carries only the upload id and the thumbnail's size, so a text change moves no image
  *   bytes. Other devices fetch a thumbnail by upload id when they show it.
  * - A draft from another device is applied at once unless the owner is writing in that chat's
- *   composer here (`ComposerActivitySource.isBusy`); it then waits until he stops and is applied
- *   only if it is still newer than what this device stored. A device ignores its own echo.
+ *   composer here (`ComposerActivitySource.isBusy`); it then waits until he stops, or until this
+ *   device sends its next change. A device ignores its own echo.
+ * - Changes made on both devices are combined (`mergeStoredDrafts`): here before this device writes
+ *   over a held draft, after it wrote over one it had not seen, and on reconnect. Every write names
+ *   the latest revision it includes, and each device keeps the content of the last ones it
+ *   included, so what the other device removed is told from what it had not seen. While the owner
+ *   is writing here, only the attachments change; his text stays.
  * - On (re)connect the daemon's drafts and the local ones are reconciled: the same content adopts
- *   the daemon revision; otherwise a local draft changed since the last sync and written later
- *   than the daemon's wins and is uploaded, else the daemon's is applied. The listing names the
- *   revisions this process already holds, so the daemon sends only drafts that changed.
+ *   the daemon revision, and changes on both sides are combined. After an app restart what this
+ *   device had included is unknown: the later draft wins, and a local one that wins takes the
+ *   other's attachments along. The listing names the revisions this process already holds, so the
+ *   daemon sends only drafts that changed.
  * - A chat the host refuses as deleted (`agent_not_found`) is not synced again in this process,
  *   and images are uploaded only for chats the host has accepted.
  */
@@ -100,14 +113,13 @@ function isAgentNotFound(error: unknown): boolean {
 interface KeyState {
   serverId: string;
   agentId: string;
-  /** Daemon revision the local content descends from; null before the first contact. */
-  revision: number | null;
-  /** The synced content last stored on, or applied from, the daemon. */
-  syncedKey: string | null;
+  /** Stored drafts the local one includes, by revision; empty before the first contact. */
+  included: IncludedDraft[];
   pushTimer: unknown;
   pushing: boolean;
   pushAgain: boolean;
-  pendingRemote: ComposerDraft | null;
+  /** Other devices' drafts not taken in yet, by revision. */
+  pending: ComposerDraft[];
   idleTimer: unknown;
   /** The host accepted this chat (it has the draft, or took a write); images may upload. */
   confirmed: boolean;
@@ -116,15 +128,37 @@ interface KeyState {
 }
 
 const EMPTY_DRAFT: DraftInput = { text: "", attachments: [] };
+const EMPTY_WIRE_DRAFT: WireDraft = { text: "", attachments: [] };
+/** A chat the daemon holds no draft for. */
+const NO_DRAFT: IncludedDraft = { revision: 0, draft: EMPTY_WIRE_DRAFT, kind: "whole" };
 
 function wireOf(draft: Pick<ComposerDraft, "text" | "attachments">): WireDraft {
   return { text: draft.text, attachments: draft.attachments };
+}
+
+/** The daemon revision this device knows, or null before the first contact. */
+function latestRevision(state: KeyState): number | null {
+  return state.included.at(-1)?.revision ?? null;
+}
+
+function isSynced(state: KeyState, draft: DraftInput): boolean {
+  const latest = state.included.at(-1);
+  return latest !== undefined && wireDraftKey(toWireDraft(draft)) === wireDraftKey(latest.draft);
+}
+
+function isSameDraft(a: DraftInput, b: DraftInput): boolean {
+  return (
+    wireDraftKey(toWireDraft(a)) === wireDraftKey(toWireDraft(b)) &&
+    isSameSequence(getAttachmentKeys(a.attachments), getAttachmentKeys(b.attachments))
+  );
 }
 
 export class ComposerDraftSync {
   private readonly deps: ComposerDraftSyncDeps;
   private readonly hosts = new Map<string, Host>();
   private readonly keys = new Map<string, KeyState>();
+  /** Hosts whose drafts were listed in this process; a chat unknown since had none there then. */
+  private readonly listedServers = new Set<string>();
   private readonly uploading = new Set<string>();
   private readonly failedUploads = new Set<string>();
   private unsubscribeLocal: (() => void) | null = null;
@@ -174,6 +208,7 @@ export class ComposerDraftSync {
         else if (agentId in knownRevisions) this.reconcileUnchanged(serverId, agentId);
         else this.reconcile(serverId, agentId, null);
       }
+      this.listedServers.add(serverId);
     } catch (error) {
       this.deps.warn("[ComposerDraftSync] first contact failed", error);
     }
@@ -195,8 +230,9 @@ export class ComposerDraftSync {
   private knownRevisions(serverId: string): Record<string, number> {
     const known: Record<string, number> = {};
     for (const state of this.keys.values()) {
-      if (state.serverId === serverId && state.revision !== null && !state.refused) {
-        known[state.agentId] = state.revision;
+      const revision = latestRevision(state);
+      if (state.serverId === serverId && revision !== null && !state.refused) {
+        known[state.agentId] = revision;
       }
     }
     return known;
@@ -212,7 +248,7 @@ export class ComposerDraftSync {
         return;
       }
       for (const [key, state] of this.keys) {
-        if (state.pendingRemote) this.tryApplyPending(key);
+        if (state.pending.length > 0) this.tryApplyPending(key);
       }
     });
   }
@@ -236,12 +272,11 @@ export class ComposerDraftSync {
       state = {
         serverId,
         agentId,
-        revision: null,
-        syncedKey: null,
+        included: this.listedServers.has(serverId) ? [NO_DRAFT] : [],
         pushTimer: null,
         pushing: false,
         pushAgain: false,
-        pendingRemote: null,
+        pending: [],
         idleTimer: null,
         confirmed: false,
         refused: false,
@@ -267,10 +302,19 @@ export class ComposerDraftSync {
     const { draftKey, state } = this.state(serverId, agentId);
     if (state.refused) return;
     this.uploadPendingImages(draftKey, state, host);
-    const local = this.deps.readLocal(draftKey);
-    const localKey = wireDraftKey(toWireDraft(local.draft ?? EMPTY_DRAFT));
-    if (localKey !== state.syncedKey) this.schedulePush(draftKey, state, 0);
-    else this.tryApplyPending(draftKey);
+    if (this.needsPush(state, this.deps.readLocal(draftKey).draft)) {
+      this.schedulePush(draftKey, state, 0);
+    } else {
+      this.tryApplyPending(draftKey);
+    }
+  }
+
+  /**
+   * An unconfirmed chat is written to even when only an image still uploading is new: the host
+   * must accept the chat before its images upload.
+   */
+  private needsPush(state: KeyState, draft: DraftInput | undefined): boolean {
+    return (!state.confirmed && draft !== undefined) || !isSynced(state, draft ?? EMPTY_DRAFT);
   }
 
   private reconcile(serverId: string, agentId: string, remote: ComposerDraft | null): void {
@@ -281,31 +325,66 @@ export class ComposerDraftSync {
     if (remote) state.confirmed = true;
     this.uploadPendingImages(draftKey, state, host);
     const local = this.deps.readLocal(draftKey);
-    const localKey = wireDraftKey(toWireDraft(local.draft ?? EMPTY_DRAFT));
+    const localDraft = local.draft ?? EMPTY_DRAFT;
     if (!remote) {
-      state.revision ??= 0;
-      if (local.draft && localKey !== state.syncedKey) this.schedulePush(draftKey, state, 0);
+      if (state.included.length === 0) state.included = [NO_DRAFT];
+      if (local.draft && this.needsPush(state, local.draft)) this.schedulePush(draftKey, state, 0);
       return;
     }
     // A live update newer than this listing already arrived.
-    if (state.revision !== null && remote.revision < state.revision) return;
-    const remoteKey = wireDraftKey(
-      toWireDraft(fromWireDraft(wireOf(remote), local.draft, serverId)),
-    );
-    if (remoteKey === localKey) {
-      state.revision = remote.revision;
-      state.syncedKey = localKey;
+    if (remote.revision < (latestRevision(state) ?? 0)) return;
+    const readable = readableDraft(remote, localDraft, serverId);
+    if (wireDraftKey(readable) === wireDraftKey(toWireDraft(localDraft))) {
+      this.include(state, { revision: remote.revision, draft: readable, kind: "whole" });
       return;
     }
-    const localUnchanged = state.syncedKey !== null && localKey === state.syncedKey;
-    if (localUnchanged || remote.updatedAt >= local.updatedAt) {
-      state.revision = null;
-      state.pendingRemote = remote;
+    if (remote.clientId === this.deps.clientId) {
+      // This device's own write whose answer was lost with the connection.
+      this.include(state, { revision: remote.revision, draft: readable, kind: "own" });
+      this.schedulePush(draftKey, state, 0);
+      return;
+    }
+    this.hold(state, remote);
+    const later: DraftSide = remote.updatedAt < local.updatedAt ? "local" : "remote";
+    if (state.included.length === 0) {
+      this.settleFirstContact(draftKey, state, { local: localDraft, remote, later });
+      return;
+    }
+    const isBusy = state.pushing || this.deps.activity.isBusy(draftKey);
+    // A push takes the held draft in first.
+    if (isBusy && !isSynced(state, localDraft)) this.schedulePush(draftKey, state, 0);
+    else this.tryApplyPending(draftKey, later);
+  }
+
+  /** What the local draft had included is unknown, for example after an app restart. */
+  private settleFirstContact(
+    draftKey: string,
+    state: KeyState,
+    input: { local: DraftInput; remote: ComposerDraft; later: DraftSide },
+  ): void {
+    const { local, remote, later } = input;
+    if (later === "remote") {
       this.tryApplyPending(draftKey);
       return;
     }
-    state.revision = remote.revision;
+    if (local.text.length === 0 && local.attachments.length === 0) {
+      // Emptied here since, for example by a send: the host's is cleared, not taken in.
+      state.pending = [];
+      const draft = readableDraft(remote, local, state.serverId);
+      this.include(state, { revision: remote.revision, draft, kind: "whole" });
+    }
     this.schedulePush(draftKey, state, 0);
+  }
+
+  private include(state: KeyState, entry: IncludedDraft): void {
+    state.included = includeDraft(state.included, entry);
+  }
+
+  private hold(state: KeyState, remote: ComposerDraft): void {
+    state.pending = [
+      ...state.pending.filter(({ revision }) => revision !== remote.revision),
+      remote,
+    ].sort((a, b) => a.revision - b.revision);
   }
 
   private receiveRemote(serverId: string, remote: ComposerDraft): void {
@@ -314,29 +393,24 @@ export class ComposerDraftSync {
     state.refused = false;
     if (remote.clientId === this.deps.clientId) {
       // Our own write coming back: it is what the daemon holds, nothing to apply.
-      if (!state.pushing && (state.revision === null || remote.revision > state.revision)) {
-        state.revision = remote.revision;
-        state.syncedKey = wireDraftKey(wireOf(remote));
+      if (!state.pushing && remote.revision > (latestRevision(state) ?? -1)) {
+        this.include(state, { revision: remote.revision, draft: wireOf(remote), kind: "own" });
       }
       return;
     }
-    if (state.revision !== null && remote.revision <= state.revision) return;
-    if (!state.pendingRemote || remote.revision > state.pendingRemote.revision) {
-      state.pendingRemote = remote;
-    }
+    if (state.included.some(({ revision }) => revision === remote.revision)) return;
+    this.hold(state, remote);
     this.tryApplyPending(draftKey);
   }
 
-  private tryApplyPending(draftKey: string): void {
+  /** `laterText`: whose text is the later one when both changed it. */
+  private tryApplyPending(draftKey: string, laterText: DraftSide = "remote"): void {
     const state = this.keys.get(draftKey);
-    const pending = state?.pendingRemote;
-    if (!state || !pending) return;
-    if (state.revision !== null && pending.revision <= state.revision) {
-      state.pendingRemote = null;
-      return;
-    }
-    // This device's own write goes first; the daemon's answer decides whether pending is newer.
+    if (!state || state.pending.length === 0) return;
+    // This device's own write goes first; it takes the held drafts along.
     if (state.pushing || state.pushTimer !== null) return;
+    this.mergeOverwritten(draftKey, state);
+    if (state.pending.length === 0 || state.pushTimer !== null) return;
     if (this.deps.activity.isBusy(draftKey)) {
       this.clearIdleTimer(state);
       const waitMs = this.deps.activity.msUntilEditIdle(draftKey);
@@ -348,15 +422,98 @@ export class ComposerDraftSync {
       }
       return;
     }
-    this.clearIdleTimer(state);
-    state.pendingRemote = null;
     const local = this.deps.readLocal(draftKey).draft ?? EMPTY_DRAFT;
-    const next = fromWireDraft(wireOf(pending), local, state.serverId);
-    const nextKey = wireDraftKey(toWireDraft(next));
-    state.revision = pending.revision;
-    state.syncedKey = nextKey;
-    if (nextKey === wireDraftKey(toWireDraft(local))) return;
-    this.deps.applyRemote(draftKey, next);
+    if (state.included.length === 0) {
+      // First contact: what the local draft included is unknown and the host's is the later one.
+      const latest = state.pending[state.pending.length - 1];
+      this.showMerged(draftKey, state, local, {
+        draft: fromWireDraft(wireOf(latest), local, state.serverId),
+        included: [
+          {
+            revision: latest.revision,
+            draft: readableDraft(latest, local, state.serverId),
+            kind: "whole",
+          },
+        ],
+      });
+      return;
+    }
+    const merged = mergeStoredDrafts({
+      included: state.included,
+      local,
+      stored: state.pending,
+      serverId: state.serverId,
+      keepText: false,
+      laterText,
+    });
+    this.showMerged(draftKey, state, local, merged);
+  }
+
+  /** Takes in drafts this device wrote over before it heard of them, and stores the result. */
+  private mergeOverwritten(draftKey: string, state: KeyState): void {
+    const latest = latestRevision(state);
+    const overwritten = state.pending.filter(
+      ({ revision }) => latest !== null && revision < latest,
+    );
+    if (overwritten.length === 0) return;
+    const later = state.pending.filter((draft) => !overwritten.includes(draft));
+    const local = this.deps.readLocal(draftKey).draft ?? EMPTY_DRAFT;
+    const merged = mergeStoredDrafts({
+      included: state.included,
+      local,
+      stored: overwritten,
+      serverId: state.serverId,
+      keepText: this.deps.activity.isBusy(draftKey),
+    });
+    this.showMerged(draftKey, state, local, merged);
+    state.pending = later;
+  }
+
+  /** Shows a merged draft here, and stores it when it is not what the daemon holds. */
+  private showMerged(
+    draftKey: string,
+    state: KeyState,
+    local: DraftInput,
+    merged: { draft: DraftInput; included: IncludedDraft[] },
+  ): void {
+    this.clearIdleTimer(state);
+    state.included = merged.included;
+    state.pending = [];
+    if (!isSameDraft(local, merged.draft)) this.deps.applyRemote(draftKey, merged.draft);
+    if (!isSynced(state, merged.draft)) this.schedulePush(draftKey, state, 0);
+  }
+
+  /**
+   * This device is about to write over held drafts of another device: their changes are taken into
+   * the local draft first. Returns the draft to store, or null when only a text is held that has
+   * to wait until the owner stops writing here.
+   */
+  private takePending(draftKey: string, state: KeyState, local: DraftInput): DraftInput | null {
+    if (state.pending.length === 0) return local;
+    const merged = mergeStoredDrafts({
+      included: state.included,
+      local,
+      stored: state.pending,
+      serverId: state.serverId,
+      keepText: this.deps.activity.isBusy(draftKey),
+    });
+    if (merged.isTextHeld) {
+      // Text written elsewhere during a send: the conditional clear is refused, and it is shown
+      // once the owner stops writing here.
+      if (isEmptyWireDraft(toWireDraft(local))) return local;
+      const held = merged.included.at(-1)?.draft;
+      if (
+        held &&
+        wireDraftKey(toWireDraft({ ...merged.draft, text: held.text })) === wireDraftKey(held)
+      ) {
+        return null;
+      }
+    }
+    this.clearIdleTimer(state);
+    state.included = merged.included;
+    state.pending = [];
+    if (!isSameDraft(local, merged.draft)) this.deps.applyRemote(draftKey, merged.draft);
+    return merged.draft;
   }
 
   private schedulePush(draftKey: string, state: KeyState, delayMs: number): void {
@@ -374,15 +531,20 @@ export class ComposerDraftSync {
       state.pushAgain = true;
       return;
     }
-    const wire = toWireDraft(this.deps.readLocal(draftKey).draft ?? EMPTY_DRAFT);
-    const key = wireDraftKey(wire);
-    if (key === state.syncedKey) {
+    const local = this.deps.readLocal(draftKey).draft;
+    if (!this.needsPush(state, local)) {
       this.tryApplyPending(draftKey);
       return;
     }
+    const draft = this.takePending(draftKey, state, local ?? EMPTY_DRAFT);
+    if (draft === null) {
+      this.tryApplyPending(draftKey);
+      return;
+    }
+    if (!this.needsPush(state, draft)) return;
     state.pushing = true;
     try {
-      await this.store(host, state, wire, key);
+      await this.store(host, state, toWireDraft(draft));
       state.confirmed = true;
     } catch (error) {
       if (isAgentNotFound(error)) this.refuse(state);
@@ -392,6 +554,7 @@ export class ComposerDraftSync {
     }
     if (state.refused) return;
     this.uploadPendingImages(draftKey, state, host);
+    this.mergeOverwritten(draftKey, state);
     if (state.pushAgain) {
       state.pushAgain = false;
       await this.push(draftKey, state);
@@ -401,43 +564,39 @@ export class ComposerDraftSync {
   }
 
   /** Stores the local draft on the host, or conditionally clears it there when it is empty. */
-  private async store(host: Host, state: KeyState, wire: WireDraft, key: string): Promise<void> {
+  private async store(host: Host, state: KeyState, wire: WireDraft): Promise<void> {
     if (!isEmptyWireDraft(wire)) {
+      const baseRevision = getBaseRevision(state.included);
       const stored = await host.client.setComposerDraft({
         agentId: state.agentId,
         text: wire.text,
         attachments: wire.attachments,
         clientId: this.deps.clientId,
-        ...(state.revision !== null ? { baseRevision: state.revision } : {}),
+        ...(baseRevision !== undefined ? { baseRevision } : {}),
       });
-      state.revision = Math.max(state.revision ?? 0, stored.revision);
-      state.syncedKey = key;
+      this.include(state, { revision: stored.revision, draft: wire, kind: "own" });
       return;
     }
     const result = await host.client.clearComposerDraft({
       agentId: state.agentId,
       clientId: this.deps.clientId,
-      revision: state.revision ?? 0,
+      revision: latestRevision(state) ?? 0,
     });
     if (result.cleared) {
-      state.revision = result.draft?.revision ?? state.revision;
-      state.syncedKey = key;
+      if (!result.draft) state.included = [NO_DRAFT];
+      // Accepted only when nothing was stored since what this device had included.
+      else this.include(state, { revision: result.draft.revision, draft: wire, kind: "whole" });
       return;
     }
     // Text written on another device since the revision this device emptied survives.
-    if (
-      result.draft &&
-      (!state.pendingRemote || result.draft.revision > state.pendingRemote.revision)
-    ) {
-      state.pendingRemote = result.draft;
-    }
+    if (result.draft) this.hold(state, result.draft);
   }
 
   /** The chat was deleted on the host: stop syncing it for the rest of this process. */
   private refuse(state: KeyState): void {
     state.refused = true;
     state.pushAgain = false;
-    state.pendingRemote = null;
+    state.pending = [];
     this.clearPushTimer(state);
     this.clearIdleTimer(state);
   }

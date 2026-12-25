@@ -54,7 +54,8 @@ import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
-import type { DroppedItem } from "@/components/file-drop/types";
+import { useImageImports } from "@/composer/attachments/use-image-imports";
+import type { DroppedImages, DroppedItem } from "@/components/file-drop/types";
 import {
   MessageInput,
   type AttachmentMenuItem,
@@ -1351,7 +1352,6 @@ export function Composer({
   const [cursorIndex, setCursorIndex] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
-  const [pendingImagePastes, setPendingImagePastes] = useState(0);
   const [sendError, setSendError] = useState<string | null>(null);
   const [failedSubmissions, setFailedSubmissions] = useState<FailedSubmission[]>([]);
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
@@ -1546,6 +1546,7 @@ export function Composer({
     },
     [setSelectedAttachments],
   );
+  const { isImporting: isImportingImages, importImages } = useImageImports(addImages);
 
   const addFiles = useCallback(
     (files: UserComposerAttachment[]) => {
@@ -1858,12 +1859,14 @@ export function Composer({
     try {
       // Send stays blocked until the picked photos are persisted and in the draft.
       await withImageSelectionPending(async () => {
-        const newImages = await pickAndPersistImages({
-          pickImages,
-          persister: composerImageAttachmentPersister,
-        });
-        if (newImages.length === 0) return;
-        addImages(newImages);
+        const picked = await pickImages();
+        if (!picked?.length) return;
+        await importImages(
+          pickAndPersistImages({
+            pickImages: async () => picked,
+            persister: composerImageAttachmentPersister,
+          }),
+        );
       });
     } catch (error) {
       console.error("[Composer] Failed to attach picked image:", error);
@@ -1871,59 +1874,54 @@ export function Composer({
         error instanceof Error ? error.message : t("imageAttachmentPicker.failedToSelect"),
       );
     }
-  }, [addImages, pickImages, t, withImageSelectionPending]);
-
-  const handleImagePastePendingChange = useCallback((delta: 1 | -1) => {
-    setPendingImagePastes((pending) => Math.max(0, pending + delta));
-  }, []);
+  }, [importImages, pickImages, t, withImageSelectionPending]);
 
   const handlePasteImage = useCallback(async () => {
-    handleImagePastePendingChange(1);
     try {
-      const newImages = await pickAndPersistImages({
-        pickImages: async () => {
-          const image = await readClipboardImage(Clipboard);
-          return image ? [image] : null;
-        },
-        persister: composerImageAttachmentPersister,
-      });
-      if (newImages.length === 0) {
-        toastErrorRef.current(t("composer.errors.noClipboardImage"));
-        return;
-      }
-      addImages(newImages);
+      const newImages = await importImages(
+        pickAndPersistImages({
+          pickImages: async () => {
+            const image = await readClipboardImage(Clipboard);
+            return image ? [image] : null;
+          },
+          persister: composerImageAttachmentPersister,
+        }),
+      );
+      if (newImages.length === 0) toastErrorRef.current(t("composer.errors.noClipboardImage"));
     } catch (error) {
       console.error("[Composer] Failed to paste clipboard image:", error);
       toastErrorRef.current(resolveImageAttachError(error, t("composer.errors.pasteImageFailed")));
-    } finally {
-      handleImagePastePendingChange(-1);
     }
-  }, [addImages, handleImagePastePendingChange, t]);
+  }, [importImages, t]);
 
   const handleNativePasteImages = useCallback(
     (files: readonly NativePastedFile[]) => {
-      handleImagePastePendingChange(1);
-      void pickAndPersistImages({
-        pickImages: async () => normalizeNativePastedImages(files),
-        persister: composerImageAttachmentPersister,
-      })
-        .then((newImages) => {
-          if (newImages.length > 0) {
-            addImages(newImages);
-          }
-          return undefined;
-        })
-        .catch((error) => {
-          console.error("[Composer] Failed to persist pasted image:", error);
-          toastErrorRef.current(
-            resolveImageAttachError(error, t("composer.errors.pasteImageFailed")),
-          );
-        })
-        .finally(() => {
-          handleImagePastePendingChange(-1);
-        });
+      importImages(
+        pickAndPersistImages({
+          pickImages: async () => normalizeNativePastedImages(files),
+          persister: composerImageAttachmentPersister,
+        }),
+      ).catch((error: unknown) => {
+        console.error("[Composer] Failed to persist pasted image:", error);
+        toastErrorRef.current(
+          resolveImageAttachError(error, t("composer.errors.pasteImageFailed")),
+        );
+      });
     },
-    [addImages, handleImagePastePendingChange, t],
+    [importImages, t],
+  );
+
+  const handleImagesDropped = useCallback(
+    (batch: Promise<DroppedImages>) => {
+      void importImages(batch.then(({ images }) => images));
+      void batch.then(({ error }) => {
+        if (!error) return undefined;
+        return toastErrorRef.current(
+          resolveImageAttachError(error, t("imageAttachmentPicker.failedToSelect")),
+        );
+      });
+    },
+    [importImages, t],
   );
 
   const uploadPickedFiles = useCallback(
@@ -2706,7 +2704,7 @@ export function Composer({
     isProcessing ||
     isSubmitLoading ||
     isUploadingFile ||
-    pendingImagePastes > 0 ||
+    isImportingImages ||
     isProcessingImageSelection;
   const isSubmitDisabled =
     isSubmitLoadingVisible || (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
@@ -2714,13 +2712,14 @@ export function Composer({
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
+  // Images still importing hold Send but not the next drop, which lands after them.
   useFileDrop(
     {
-      onFiles: addImages,
+      onImages: handleImagesDropped,
       onGenericFiles: handleGenericFilesDropped,
       onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    { disabled: isSubmitLoadingVisible || !isPaneFocused },
+    { disabled: isProcessing || isSubmitLoading || isUploadingFile || !isPaneFocused },
   );
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
@@ -2802,9 +2801,8 @@ export function Composer({
                 cwd={cwd}
                 attachmentMenuItems={attachmentMenuItems}
                 onAttachButtonRef={handleAttachButtonRef}
-                onAddImages={addImages}
+                onImportImages={importImages}
                 onPasteImages={handleNativePasteImages}
-                onImagePastePendingChange={handleImagePastePendingChange}
                 client={client}
                 isReadyForDictation={isDictationReady}
                 placeholder={messagePlaceholder}

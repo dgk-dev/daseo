@@ -36,6 +36,8 @@ export interface ComposerDraftWrite {
   text: string;
   attachments: readonly ComposerDraftAttachment[];
   clientId: string;
+  /** Passed on to the other devices, which combine drafts; the store itself does not. */
+  baseRevision?: number;
 }
 
 export interface ComposerDraftClear {
@@ -107,6 +109,7 @@ export class ComposerDraftStore {
         revision: (previous?.revision ?? 0) + 1,
         updatedAt: this.now(),
         clientId: write.clientId,
+        ...(write.baseRevision !== undefined ? { baseRevision: write.baseRevision } : {}),
       };
       await this.commit(draft, origin);
       await markUploadsDraftReferenced({
@@ -135,6 +138,7 @@ export class ComposerDraftStore {
         revision: current.revision + 1,
         updatedAt: this.now(),
         clientId: request.clientId,
+        baseRevision: request.revision,
       };
       await this.commit(cleared, origin);
       await this.refreshDropped(current, cleared);

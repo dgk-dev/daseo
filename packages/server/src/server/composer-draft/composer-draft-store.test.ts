@@ -88,6 +88,21 @@ describe("ComposerDraftStore", () => {
     await expect(store.list(["missing", "a1"])).resolves.toEqual([second]);
   });
 
+  it("passes on which revision a write was made from, and reads drafts stored without it", async () => {
+    const store = createStore();
+    const base = { agentId: "a1", attachments: [], clientId: "mac" };
+    const first = await store.set({ ...base, text: "a" }, null);
+    expect(first).not.toHaveProperty("baseRevision");
+    const second = await store.set({ ...base, text: "ab", baseRevision: 1 }, null);
+    expect(second).toMatchObject({ revision: 2, baseRevision: 1 });
+    await expect(createStore().list()).resolves.toEqual([second]);
+    const cleared = await store.clear({ agentId: "a1", clientId: "mac", revision: 2 }, null);
+    expect(cleared.draft).toMatchObject({ revision: 3, baseRevision: 2 });
+
+    await writeFile(filePath, JSON.stringify({ version: 1, drafts: { a1: first } }));
+    await expect(createStore().list()).resolves.toEqual([first]);
+  });
+
   it("clears only the revision that was sent; text written since survives", async () => {
     const store = createStore();
     const sent = await store.set(

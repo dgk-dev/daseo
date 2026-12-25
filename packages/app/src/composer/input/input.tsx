@@ -39,7 +39,6 @@ import {
   clipboardDataMayContainImage,
   collectImageFilesFromClipboardData,
   persistClipboardImageCandidates,
-  withImagePastePending,
 } from "@/utils/image-attachments-from-files";
 import { getDesktopHost } from "@/desktop/host";
 import type { ComposerAttachment } from "@/attachments/types";
@@ -153,9 +152,9 @@ export interface MessageInputProps {
   cwd: string;
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
-  onAddImages?: (images: ImageAttachment[]) => void;
+  /** Takes pasted images while they are still being imported; rejects when that fails. */
+  onImportImages?: (batch: Promise<ImageAttachment[]>) => Promise<unknown>;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
-  onImagePastePendingChange?: (delta: 1 | -1) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
   isReadyForDictation?: boolean;
@@ -518,8 +517,7 @@ interface PasteEffectArgs {
   disabled: boolean;
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
-  onAddImages: ((images: ImageAttachment[]) => void) | undefined;
-  onPendingChange: ((delta: 1 | -1) => void) | undefined;
+  onImportImages: ((batch: Promise<ImageAttachment[]>) => Promise<unknown>) | undefined;
   onPasteError: (message: string) => void;
 }
 
@@ -530,8 +528,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
     disabled,
     isDictating,
     isRealtimeVoiceForCurrentAgent,
-    onAddImages,
-    onPendingChange,
+    onImportImages,
     onPasteError,
   } = args;
 
@@ -552,7 +549,6 @@ function usePasteEffect(args: PasteEffectArgs): void {
       return;
     }
 
-    let disposed = false;
     const handlePaste = (event: ClipboardEvent) => {
       if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
 
@@ -568,33 +564,24 @@ function usePasteEffect(args: PasteEffectArgs): void {
         }
         return;
       }
-      if (!isConnected || !onAddImages) return;
+      if (!isConnected || !onImportImages) return;
 
       event.preventDefault();
 
       const readCanonicalImage = getDesktopHost()?.clipboard?.readImage;
-      void withImagePastePending({
-        onPendingChange,
-        operation: () =>
-          persistClipboardImageCandidates({
-            files: imageFiles,
-            ...(typeof readCanonicalImage === "function" ? { readCanonicalImage } : {}),
-          }),
-      })
-        .then((pastedAttachments) => {
-          if (disposed || pastedAttachments.length === 0) return;
-          onAddImages(pastedAttachments);
-          return;
-        })
-        .catch((error) => {
-          console.error("[MessageInput] Failed to process pasted images:", error);
-          onPasteError(error instanceof Error ? error.message : String(error));
-        });
+      onImportImages(
+        persistClipboardImageCandidates({
+          files: imageFiles,
+          ...(typeof readCanonicalImage === "function" ? { readCanonicalImage } : {}),
+        }),
+      ).catch((error: unknown) => {
+        console.error("[MessageInput] Failed to process pasted images:", error);
+        onPasteError(error instanceof Error ? error.message : String(error));
+      });
     };
 
     textarea.addEventListener("paste", handlePaste);
     return () => {
-      disposed = true;
       textarea.removeEventListener?.("paste", handlePaste);
     };
   }, [
@@ -603,9 +590,8 @@ function usePasteEffect(args: PasteEffectArgs): void {
     isConnected,
     isDictating,
     isRealtimeVoiceForCurrentAgent,
-    onAddImages,
+    onImportImages,
     onPasteError,
-    onPendingChange,
   ]);
 }
 
@@ -1179,9 +1165,8 @@ interface ResolvedMessageInputProps {
   cwd: string;
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
-  onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onImportImages: ((batch: Promise<ImageAttachment[]>) => Promise<unknown>) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
-  onImagePastePendingChange: ((delta: 1 | -1) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   placeholder: string | undefined;
@@ -1229,9 +1214,8 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     cwd: props.cwd,
     attachmentMenuItems: props.attachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
-    onAddImages: props.onAddImages,
+    onImportImages: props.onImportImages,
     onPasteImages: props.onPasteImages,
-    onImagePastePendingChange: props.onImagePastePendingChange,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
     placeholder: props.placeholder,
@@ -1287,9 +1271,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       cwd,
       attachmentMenuItems,
       onAttachButtonRef,
-      onAddImages,
+      onImportImages,
       onPasteImages,
-      onImagePastePendingChange,
       client,
       isReadyForDictation,
       placeholder,
@@ -1836,8 +1819,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       disabled,
       isDictating,
       isRealtimeVoiceForCurrentAgent,
-      onAddImages,
-      onPendingChange: onImagePastePendingChange,
+      onImportImages,
       onPasteError: handlePasteError,
     });
 

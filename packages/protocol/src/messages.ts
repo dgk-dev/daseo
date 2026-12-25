@@ -2642,6 +2642,10 @@ export const ComposerDraftSchema = z.object({
   updatedAt: z.number(),
   // The writer's sync client id, so the writer can ignore its own echo.
   clientId: z.string().nullable(),
+  // The latest revision whose content the writer's draft included, as the writer said; lets another
+  // device tell what the writer removed from what it had not seen. Absent from an older daemon, on
+  // a draft it stored, and from a writer that named none.
+  baseRevision: z.number().int().optional(),
 });
 
 // Lists stored drafts (all, or only `agentIds`) and subscribes the session to

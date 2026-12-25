@@ -1,5 +1,6 @@
 import type { ComposerDraftAttachment } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata, UserComposerAttachment } from "@/attachments/types";
+import { getAttachmentKeys, insertAtOwnPlace } from "@/composer/draft-sync/attachment-sequence";
 import { UserComposerAttachmentSchema, type DraftInput } from "@/stores/draft-store/state";
 
 /**
@@ -57,13 +58,13 @@ function toWireAttachment(
 }
 
 export function toWireDraft(draft: DraftInput): WireDraft {
-  return {
-    text: draft.text,
-    attachments: draft.attachments.flatMap((attachment, index) => {
-      const wire = toWireAttachment(attachment, index);
-      return wire ? [wire] : [];
-    }),
-  };
+  const attachments: ComposerDraftAttachment[] = [];
+  for (const attachment of draft.attachments) {
+    // Counted among what is sent, so an image still uploading does not change the others' ids.
+    const wire = toWireAttachment(attachment, attachments.length);
+    if (wire) attachments.push(wire);
+  }
+  return { text: draft.text, attachments };
 }
 
 /** A stable comparison key for "is this the same synced content". */
@@ -116,9 +117,25 @@ function fromWireImage(
   return { kind: "image", metadata };
 }
 
+/** A synced draft's attachments as this app shows them; `local`'s own image copies are reused. */
+export function parseWireAttachments(
+  wire: WireDraft,
+  local: readonly UserComposerAttachment[],
+  serverId: string,
+): UserComposerAttachment[] {
+  return wire.attachments.flatMap((attachment) => {
+    const parsed =
+      attachment.kind === "image"
+        ? fromWireImage(attachment, local, serverId)
+        : parseAttachmentData(attachment.data);
+    return parsed ? [parsed] : [];
+  });
+}
+
 /**
  * The draft to show for a synced draft from `serverId`'s daemon. `local` is this device's current
- * draft: its own image copies are reused, and its images not yet on the host are kept at the end.
+ * draft: its own image copies are reused, and its images not yet on the host keep their place
+ * after the attachment they follow here.
  */
 export function fromWireDraft(
   wire: WireDraft,
@@ -126,22 +143,18 @@ export function fromWireDraft(
   serverId: string,
 ): DraftInput {
   const localAttachments = local?.attachments ?? [];
-  const attachments = wire.attachments.flatMap((attachment) => {
-    const parsed =
-      attachment.kind === "image"
-        ? fromWireImage(attachment, localAttachments, serverId)
-        : parseAttachmentData(attachment.data);
-    return parsed ? [parsed] : [];
-  });
-  const syncedIds = new Set(
-    attachments.flatMap((attachment) =>
-      attachment.kind === "image" ? [attachment.metadata.id] : [],
+  const synced = parseWireAttachments(wire, localAttachments, serverId);
+  const localKeys = getAttachmentKeys(localAttachments);
+  const localOnly = new Map(
+    localAttachments.flatMap((attachment, index) =>
+      isLocalOnlyImage(attachment) ? [[localKeys[index], attachment] as const] : [],
     ),
   );
-  for (const attachment of localAttachments) {
-    if (isLocalOnlyImage(attachment) && attachment.kind === "image") {
-      if (!syncedIds.has(attachment.metadata.id)) attachments.push(attachment);
-    }
-  }
-  return { text: wire.text, attachments };
+  const syncedKeys = getAttachmentKeys(synced);
+  const byKey = new Map([
+    ...localOnly,
+    ...syncedKeys.map((key, index) => [key, synced[index]] as const),
+  ]);
+  const keys = insertAtOwnPlace(syncedKeys, localKeys, (key) => localOnly.has(key));
+  return { text: wire.text, attachments: keys.flatMap((key) => byKey.get(key) ?? []) };
 }

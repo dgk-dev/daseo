@@ -106,6 +106,7 @@ describe("composer draft messages", () => {
         payload: { requestId: "r6", thumbnail, error: null },
       },
       { type: "composer.draft.update", payload: { draft: storedDraft } },
+      { type: "composer.draft.update", payload: { draft: { ...storedDraft, baseRevision: 2 } } },
     ];
     for (const message of messages) {
       expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);

@@ -157,7 +157,10 @@ test("a draft written on one device reaches the other, which sends its image wit
       text: "two, and more",
       attachments: [],
       clientId: "sync-phone",
+      baseRevision: second.revision,
     });
+    // The other device learns which revision the write was made from.
+    await expect.poll(() => macUpdates.at(-1)?.baseRevision).toBe(second.revision);
     const staleClear = await mac.clearComposerDraft({
       agentId: agent.id,
       clientId: "sync-mac",

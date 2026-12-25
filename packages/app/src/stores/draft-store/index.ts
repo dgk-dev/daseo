@@ -58,7 +58,8 @@ interface DraftStoreActions {
   }) => Promise<void>;
   /**
    * Daseo delta 139: replaces a draft with the synced one from another device and asks the
-   * composer to show it (the editor takes a new value only on a replacement request).
+   * composer to show it (the editor takes a new value only on a replacement request). A draft
+   * whose text is the one shown changes only the attachments and leaves the editor alone.
    */
   applySyncedDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
   /** Daseo delta 139: records the host upload of a draft image once its attach-time upload ended. */
@@ -448,6 +449,7 @@ export const useDraftStore = create<DraftStore>()(
               applyClearDraftRecord({ record: existing, lifecycle: "abandoned", nowMs }) ??
               existing;
           }
+          if (draft.text === (toDraftInputIfReady(existing)?.text ?? "")) return { drafts };
           return {
             drafts,
             textReplacementRequestByDraftKey: {

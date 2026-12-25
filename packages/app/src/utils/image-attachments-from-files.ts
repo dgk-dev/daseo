@@ -100,22 +100,12 @@ export async function readCanonicalDesktopClipboardImage(
   });
 }
 
-export async function withImagePastePending<T>(input: {
-  onPendingChange?: (delta: 1 | -1) => void;
-  operation: () => Promise<T>;
-}): Promise<T> {
-  input.onPendingChange?.(1);
-  try {
-    return await input.operation();
-  } finally {
-    input.onPendingChange?.(-1);
-  }
-}
-
 export async function persistClipboardImageCandidates(input: {
   files: readonly ClipboardImageFile[];
   readCanonicalImage?: () => Promise<string | null>;
 }): Promise<ImageAttachmentFromFile[]> {
+  // The native clipboard holds at most one picture; several copied files are only in the list.
+  if (input.files.length > 1) return await filesToImageAttachments(input.files);
   let canonicalReadError: unknown;
   if (input.readCanonicalImage) {
     try {

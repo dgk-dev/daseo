@@ -5,7 +5,6 @@ import {
   filesToImageAttachments,
   persistClipboardImageCandidates,
   readCanonicalDesktopClipboardImage,
-  withImagePastePending,
 } from "./image-attachments-from-files";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
@@ -243,20 +242,21 @@ describe("filesToImageAttachments", () => {
     expect(attachments[0]?.fileName).toBe("fallback.png");
   });
 
-  it("marks paste processing pending until persistence settles", async () => {
-    let resolvePersistence: (value: string) => void = () => undefined;
-    const persistence = new Promise<string>((resolve) => {
-      resolvePersistence = resolve;
+  it("attaches every pasted image file even when the clipboard also carries a picture", async () => {
+    const readCanonicalImage = async () => "data:image/png;base64,iVBORw0KGgo=";
+    const file = (name: string) => ({
+      file: new File([new Uint8Array([1])], name, { type: "image/png" }),
+      mimeType: "image/png",
     });
-    const changes: number[] = [];
-    const result = withImagePastePending({
-      onPendingChange: (delta) => changes.push(delta),
-      operation: () => persistence,
-    });
-
-    expect(changes).toEqual([1]);
-    resolvePersistence("saved");
-    await expect(result).resolves.toBe("saved");
-    expect(changes).toEqual([1, -1]);
+    const names = async (files: ReturnType<typeof file>[]) =>
+      (await persistClipboardImageCandidates({ files, readCanonicalImage })).map(
+        (attachment) => attachment.fileName,
+      );
+    expect(await names([file("1.png"), file("2.png"), file("3.png")])).toEqual([
+      "1.png",
+      "2.png",
+      "3.png",
+    ]);
+    expect(await names([file("1.png")])).toEqual(["clipboard.png"]);
   });
 });
