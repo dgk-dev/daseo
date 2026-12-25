@@ -1025,10 +1025,14 @@ export interface AssistantMessageItem {
 export interface TimelinePosition {
   epoch: string;
   seq: number;
+  /** Never stored in a cursor (`startAt` splits it off), and the compiler refuses a mix-up. */
+  firstSeq?: never;
 }
 
 /** The position of an incoming row; a projected row can cover a range that ends at `seq`. */
-export interface IncomingTimelinePosition extends TimelinePosition {
+export interface IncomingTimelinePosition {
+  epoch: string;
+  seq: number;
   firstSeq?: number;
 }
 
@@ -1054,7 +1058,7 @@ function startAt(cursor: IncomingTimelinePosition | undefined): TimelineRowPosit
 /** Moves a row's cursor to an update of it and keeps the seq where the row began. */
 export function advanceTo(
   existing: TimelineRowPosition,
-  cursor: TimelinePosition | undefined,
+  cursor: IncomingTimelinePosition | undefined,
 ): TimelineRowPosition {
   if (!cursor) return {};
   const previous = existing.timelineCursor;
@@ -1596,7 +1600,7 @@ export function mergeAgentToolCallItem(
   existing: AgentToolCallItem,
   data: AgentToolCallData,
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
+  timelineCursor?: IncomingTimelinePosition,
 ): AgentToolCallItem {
   const mergedStatus = mergeAgentToolCallStatus(existing.payload.data.status, data.status);
   const mergedError =
@@ -2499,7 +2503,7 @@ export function applyStreamEvent(params: {
     head,
     event,
     timestamp,
-    timelineCursor: params.timelineCursor,
+    timelineCursor: startAt(params.timelineCursor).timelineCursor,
     source,
     unmatchedInsert: params.unmatchedUserMessageInsert,
   });

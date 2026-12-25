@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentStreamEventPayload,
+  WorkspaceDescriptorPayload,
+} from "@getpaseo/protocol/messages";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import {
   normalizeProjectDescriptor,
@@ -7,7 +10,7 @@ import {
   selectAgentTimelineState,
   useSessionStore,
 } from "@/stores/session-store";
-import { createUserMessage, type StreamItem } from "@/types/stream";
+import { applyStreamEvent, createUserMessage, type StreamItem } from "@/types/stream";
 import { ReplicaCache, type ReplicaCacheStorage } from ".";
 
 const SERVER_ID = "cached-host";
@@ -857,10 +860,13 @@ describe("ReplicaCache", () => {
         normalizeWorkspaceDescriptor(workspace("workspace-2", "project-2", "/repo/other")),
       ),
     );
-    const secondTimeline = Array.from({ length: 60 }, (_, index) => ({
-      ...message(`message-${index}`, `Second ${index}`),
-      timelineCursor: { epoch: "epoch-2", seq: index + 1 },
-    }));
+    const secondTimeline = Array.from(
+      { length: 60 },
+      (_, index): StreamItem => ({
+        ...message(`message-${index}`, `Second ${index}`),
+        timelineCursor: { epoch: "epoch-2", seq: index + 1 },
+      }),
+    );
     store.setAgentStreamTail(
       SERVER_ID,
       new Map([
@@ -975,6 +981,81 @@ describe("ReplicaCache", () => {
     expect(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamTail.get("agent-1")).toEqual([
       reconciled,
     ]);
+  });
+
+  it("caches every kind of row the daemon sends with a range of seqs", async () => {
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    const tool = {
+      type: "tool_call",
+      callId: "call-1",
+      name: "Read",
+      detail: { type: "read", filePath: "/tmp/a.ts" },
+      error: null,
+    };
+    const items = [
+      { type: "user_message", text: "Asked", messageId: "asked" },
+      { type: "reasoning", text: "Thinking" },
+      { ...tool, status: "running" },
+      { ...tool, status: "completed" },
+      { type: "todo", items: [{ text: "One", completed: false }] },
+      { type: "error", message: "Failed" },
+      { type: "compaction", status: "completed", trigger: "auto" },
+      { type: "assistant_message", text: "", interrupt: { source: "user" } },
+      { type: "user_message", text: "Again", messageId: "again" },
+      { type: "assistant_message", text: "Answer" },
+    ];
+    let tail: StreamItem[] = [];
+    let head: StreamItem[] = [];
+    items.forEach((item, index) => {
+      ({ tail, head } = applyStreamEvent({
+        tail,
+        head,
+        event: { type: "timeline", provider: "claude", item } as AgentStreamEventPayload,
+        timestamp: new Date(Date.UTC(2026, 6, 18, 8, index)),
+        source: "canonical",
+        // As in a projected page: every row covers a range.
+        timelineCursor: { epoch: "epoch-1", seq: index * 10 + 9, firstSeq: index * 10 },
+      }));
+    });
+    const rows = [...tail, ...head];
+    expect(new Set(rows.map((row) => row.kind)).size).toBe(7);
+    const store = useSessionStore.getState();
+    store.setAgentStreamTail(SERVER_ID, new Map([["agent-1", rows]]));
+
+    await cache.flush();
+    store.clearSession(SERVER_ID);
+    await cache.restore();
+
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agentStreamTail.get("agent-1")).toEqual(
+      rows,
+    );
+  });
+
+  it("keeps the app and the other chats when one chat cannot be cached", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    await cache.flush();
+    const broken = {
+      ...message("message-2", "Broken"),
+      timelineCursor: { epoch: "epoch-1", seq: -1 },
+    };
+    useSessionStore
+      .getState()
+      .setAgentStreamTail(SERVER_ID, new Map([["agent-1", [broken as StreamItem]]]));
+
+    await expect(cache.flush()).resolves.toBeUndefined();
+    expect(report).toHaveBeenCalledOnce();
+    report.mockRestore();
+    useSessionStore.getState().clearSession(SERVER_ID);
+    await cache.restore();
+
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("agent-1")).toBe(true);
   });
 
   it("persists monotonic directory cursors with the complete host replica", async () => {

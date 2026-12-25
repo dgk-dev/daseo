@@ -37,6 +37,8 @@ const TimelinePositionSchema = z.strictObject({
 const TimelineItemBaseShape = {
   id: z.string(),
   timelineCursor: TimelinePositionSchema.optional(),
+  /** Where a row began that was updated later; without it a restored row sorts by its last update. */
+  firstSeq: z.number().int().nonnegative().optional(),
   timestamp: IsoDateSchema,
 };
 
@@ -372,7 +374,10 @@ function deserializeTimeline(stored: StoredHost["timeline"]): SessionReplica["ti
 function timelineBase(item: StreamItem) {
   return {
     id: item.id,
-    ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
+    ...(item.timelineCursor
+      ? { timelineCursor: { epoch: item.timelineCursor.epoch, seq: item.timelineCursor.seq } }
+      : {}),
+    ...("firstSeq" in item && item.firstSeq !== undefined ? { firstSeq: item.firstSeq } : {}),
     timestamp: item.timestamp.toISOString(),
   };
 }
@@ -471,6 +476,7 @@ function deserializeTimelineBase(item: StoredTimelineItem) {
   return {
     id: item.id,
     ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
+    ...(item.firstSeq !== undefined ? { firstSeq: item.firstSeq } : {}),
     timestamp: new Date(item.timestamp),
   };
 }
@@ -918,7 +924,7 @@ export class ReplicaCache {
           directory,
           timelines: previousStoredTimelines(host)
             .slice(0, MAX_CACHED_TIMELINES_PER_HOST)
-            .map((timeline) => this.cacheTimeline(host.serverId, timeline)),
+            .flatMap((timeline) => this.cacheTimeline(host.serverId, timeline) ?? []),
         });
       }
       this.needsPersist = true;
@@ -1108,7 +1114,7 @@ export class ReplicaCache {
       const entry =
         unchangedTimeline && previousEntry ? previousEntry : this.cacheTimeline(serverId, timeline);
       timelines = [
-        entry,
+        ...(entry ? [entry] : []),
         ...timelines.filter((candidate) => candidate.agentId !== timeline.agentId),
       ];
     }
@@ -1151,8 +1157,15 @@ export class ReplicaCache {
     return cache.success ? JSON.stringify(cache.data) : null;
   }
 
-  private cacheTimeline(serverId: string, value: StoredTimeline): CachedTimeline {
-    const validated = StoredTimelineSchema.parse(value);
+  private cacheTimeline(serverId: string, value: StoredTimeline): CachedTimeline | null {
+    const result = StoredTimelineSchema.safeParse(value);
+    if (!result.success) {
+      // This runs in a store subscription: throwing here takes the whole app down (0.5.200 did).
+      // A chat that cannot be cached is a cache miss, and the daemon still has it.
+      console.error("[ReplicaCache] chat not cached", value.agentId, result.error.issues[0]);
+      return null;
+    }
+    const validated = result.data;
     const payload = JSON.stringify(validated);
     return {
       agentId: value.agentId,

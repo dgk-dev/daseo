@@ -5302,6 +5302,13 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        and a second press sent it twice. Now the receipt stays `in_flight` and is settled when
        the start ends; the app already asks for it again and shows a later rejection as a queued
        message with its text and reason. An app without receipts gets the refusal as before.
+     - **0.5.201 fixes the crash 0.5.200 had on the phone.** A user row from a projected page kept
+       the range (`firstSeq`) inside its `timelineCursor`; the replica cache's strict schema
+       refused it, and its throw inside a store subscription put the whole app on the error
+       screen, again after every retry. `TimelinePosition` now has `firstSeq?: never`, so the
+       compiler refuses the mix-up; the cache stores `firstSeq` beside the cursor; and a chat
+       that cannot be cached is logged and skipped instead of thrown. The test runs every kind of
+       row with a range through the cache: the cache is part of any change to a `StreamItem`.
      - **Daemon files:** `session.ts` (`handleSendAgentMessageRequest`), `agent-prompt.ts`
        (`AgentRunStartTimeoutError`), `agent-manager.ts` (`trySteerAgentRun`,
        `recordSubmittedPrompt`), `agent-stream-coalescer.ts`, `providers/pi/agent.ts`.
