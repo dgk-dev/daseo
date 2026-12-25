@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.5.198",
+  "version": "0.5.199",
   "description": "Paseo client SDK package",
   "files": [
     "dist",
@@ -39,8 +39,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@getpaseo/protocol": "0.5.198",
-    "@getpaseo/relay": "0.5.198",
+    "@getpaseo/protocol": "0.5.199",
+    "@getpaseo/relay": "0.5.199",
     "zod": "^4.6.7"
   },
   "devDependencies": {
