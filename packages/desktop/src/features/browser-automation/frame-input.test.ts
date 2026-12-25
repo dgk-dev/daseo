@@ -118,8 +118,8 @@ describe("tab frames (delta 110)", () => {
         steps: planFrameInputSteps({ kind: "key", key: "Tab" }),
       }),
     ).rejects.toThrow("DevTools target was not found");
-    expect(() => planFrameInputSteps({ kind: "key", key: "Control+A" })).toThrow(
-      'Key "Control+A" cannot be sent into a cross-origin iframe',
+    expect(() => planFrameInputSteps({ kind: "key", key: "Hyper+A" })).toThrow(
+      'Key "Hyper+A" cannot be sent into a cross-origin iframe',
     );
   });
 });

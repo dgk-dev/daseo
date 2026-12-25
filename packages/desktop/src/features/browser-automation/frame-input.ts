@@ -84,7 +84,7 @@ export function planFrameInputSteps(input: FrameInput): CdpInputStep[] {
   const steps = planCdpKeySteps(input.key);
   if (!steps) {
     throw new Error(
-      `Key "${input.key}" cannot be sent into a cross-origin iframe. Use a single character or one of Enter, Tab, Backspace, Escape, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, F1-F12.`,
+      `Key "${input.key}" cannot be sent into a cross-origin iframe. Use a single character or one of Enter, Tab, Backspace, Escape, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, F1-F12, with Shift+, Control+, Alt+, or Meta+ before it if needed.`,
     );
   }
   return steps;

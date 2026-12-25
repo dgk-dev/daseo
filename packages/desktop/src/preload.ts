@@ -162,6 +162,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     executeAutomationCommand: (request: Record<string, unknown>) =>
       ipcRenderer.invoke("paseo:browser:execute-automation-command", request),
     ping: () => ipcRenderer.invoke("paseo:browser:ping"),
+    settleTabSize: (input: { browserId: string; width: number; height: number }) =>
+      ipcRenderer.invoke("paseo:browser:settle-tab-size", input),
     watchPageDialogs: () => ipcRenderer.invoke("paseo:browser:watch-page-dialogs"),
     answerPageDialog: (input: {
       browserId: string;

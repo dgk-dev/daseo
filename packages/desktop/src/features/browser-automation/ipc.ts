@@ -66,6 +66,7 @@ import {
   captureFullPage as captureFullPageImage,
   type FullPageCaptureImage,
 } from "./full-page-capture.js";
+import { HostPaintHolds, type HostPaintTarget } from "./host-paint-hold.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import { observeTabLoading, tabLoadingInfo } from "./load-tracker.js";
 import { TabNetworkCapture } from "./network-capture.js";
@@ -113,6 +114,15 @@ const emulatedContentsIds = new Set<number>();
 const chromeIdentityTabs = new ChromeIdentityTabs((contentsId, error) => {
   log.warn("[browser-site-identity] override failed", { contentsId, error });
 });
+// Delta 182: commands run on a tab in a hidden app window with that window's page drawing.
+const hostPaintHolds = new HostPaintHolds();
+// What these read or set is kept in main.
+const COMMANDS_WITHOUT_DRAWING: ReadonlySet<string> = new Set([
+  "logs",
+  "network",
+  "network_export",
+  "passkeys",
+]);
 // A phone watching a tab keeps it awake from stream_start until stream_stop or destruction.
 const streamHoldReleasesByContentsId = new Map<number, () => void>();
 
@@ -217,6 +227,8 @@ interface NavigationHistoryLike {
 
 interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   readonly id: number;
+  /** The app page a tab's webview sits in; a popup has none. */
+  readonly hostWebContents?: HostPaintTarget | null;
   readonly debugger: WebContentsDebugger;
   listenerCount(event: string): number;
   removeAllListeners(event: string): unknown;
@@ -233,6 +245,7 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   reload(): void;
   capturePage(rect?: Rectangle, options?: { stayHidden?: boolean }): Promise<FullPageCaptureImage>;
   invalidate(): void;
+  getZoomFactor?(): number;
   sendInputEvent(event: IsolatedKeyboardInputEvent): void;
   addListener?(event: "did-navigate", listener: DidNavigateListener): unknown;
   addListener?(
@@ -427,7 +440,10 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
     // Upstream #4646 toggled background throttling around each capture. Here the tab lifecycle
     // owns throttling, so a capture holds the tab active instead of flipping it behind the
     // lifecycle's back.
-    withFrameProduction: (capture) => getPaseoBrowserTabLifecycle().runAwake(contentsId, capture),
+    withFrameProduction: (capture) =>
+      getPaseoBrowserTabLifecycle().runAwake(contentsId, () =>
+        hostPaintHolds.run(contents.hostWebContents, capture),
+      ),
     captureFullPage: (options) =>
       cdpQueue.run(
         async () => {
@@ -536,6 +552,7 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
       }),
     pageDialogs: {
       current: () => pageDialogs.current(),
+      whenClosed: () => pageDialogs.whenClosed(),
       onOpening: (listener) => pageDialogs.onOpening(listener),
       refuseCommand: () => {
         markPaseoBrowserAutomationActivity(contentsId);
@@ -850,12 +867,96 @@ function createRegistry(hostWebContentsId: number): BrowserRegistry {
   };
 }
 
+const TAB_SIZE_WAIT_MS = 1_500;
+const TAB_SIZE_POLL_MS = 15;
+const EMULATED_TAB_SIZE_WAIT_MS = 300;
+
+/** Whether a tab took the size the app gave its webview; "unknown" when the page cannot tell. */
+export type TabSizeOutcome = "applied" | "not-applied" | "unknown";
+
+/**
+ * Daseo delta 182: waits until a tab's page has the size browser_resize gave its webview, with the
+ * app page drawing: in a hidden window the new size otherwise never reaches the tab, and the resize
+ * answered success for a page still at its old width.
+ */
+async function settleTabSize(
+  contents: BrowserAutomationWebContents,
+  size: { width: number; height: number },
+): Promise<TabSizeOutcome> {
+  const lifecycle = getPaseoBrowserTabLifecycle();
+  if (lifecycle.getState(contents.id) === "discarded") return "unknown";
+  return lifecycle.runAwake(contents.id, () =>
+    hostPaintHolds.run(contents.hostWebContents, async () => {
+      // Mobile emulation lays the page out by its own viewport tag, so another width says nothing.
+      const emulated = emulatedContentsIds.has(contents.id);
+      const deadline = Date.now() + (emulated ? EMULATED_TAB_SIZE_WAIT_MS : TAB_SIZE_WAIT_MS);
+      let outcome: TabSizeOutcome = "unknown";
+      while (Date.now() < deadline && !contents.isDestroyed()) {
+        const viewport = await readViewportWithin(contents, deadline - Date.now());
+        if (!viewport) return "unknown";
+        const zoom = contents.getZoomFactor?.() ?? 1;
+        const matches =
+          Math.abs(viewport.width * zoom - size.width) <= zoom &&
+          Math.abs(viewport.height * zoom - size.height) <= zoom;
+        if (matches) return "applied";
+        if (!emulated) outcome = "not-applied";
+        await new Promise((resolve) => setTimeout(resolve, TAB_SIZE_POLL_MS));
+      }
+      return outcome;
+    }),
+  );
+}
+
+/** Null when the page does not answer: it waits on its dialog, is busy, or has gone. */
+async function readViewportWithin(
+  contents: BrowserAutomationWebContents,
+  ms: number,
+): Promise<{ width: number; height: number } | null> {
+  if (getPaseoBrowserPageDialogs(contents.id)?.current()) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const value = await Promise.race([
+      contents.mainFrame.executeJavaScript("[window.innerWidth, window.innerHeight]", false),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]);
+    if (!Array.isArray(value)) return null;
+    const [width, height] = value as unknown[];
+    return typeof width === "number" && typeof height === "number" ? { width, height } : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function readTabSize(
+  rawInput: unknown,
+): { browserId: string; width: number; height: number } | null {
+  if (!rawInput || typeof rawInput !== "object") return null;
+  const { browserId, width, height } = rawInput as Record<string, unknown>;
+  const isLength = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0;
+  return typeof browserId === "string" && isLength(width) && isLength(height)
+    ? { browserId, width, height }
+    : null;
+}
+
 export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
   const ipc = options?.ipc ?? ipcMain;
 
   // Delta 92: the renderer pings while a command is unanswered. The reply needs nothing but a
   // free main thread, so a missing reply means main is blocked, not that the page is slow.
   ipc.handle("paseo:browser:ping", () => true);
+
+  ipc.handle("paseo:browser:settle-tab-size", (event, rawInput: unknown) => {
+    const host = (event as { sender?: HostWebContents }).sender;
+    const input = readTabSize(rawInput);
+    const contents =
+      host && input ? getPaseoBrowserWebContentsForHostWindow(input.browserId, host.id) : null;
+    return contents && input ? settleTabSize(contents, input) : "unknown";
+  });
 
   // Delta 93: panes show a tab's held page dialog to a person and send the answer back.
   setPaseoBrowserPageDialogSurfacePorts({
@@ -1021,8 +1122,12 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
       };
       // An idle tab may be throttled or frozen. Every command that touches one wakes it first and
       // holds it awake until the command answers.
+      // Delta 182: with the app page drawing too, or a panel the command opened never slides in.
+      const drawing = COMMANDS_WITHOUT_DRAWING.has(parsed.data.command.command)
+        ? null
+        : electronWebContents.fromId(hostWebContentsId);
       return getPaseoBrowserTabLifecycle().runAwake(target, () =>
-        runPaseoBrowserCommandAs(target, sender, checkedExecute),
+        hostPaintHolds.run(drawing, () => runPaseoBrowserCommandAs(target, sender, checkedExecute)),
       );
     };
     const tabEvents = getPaseoBrowserTabEvents();

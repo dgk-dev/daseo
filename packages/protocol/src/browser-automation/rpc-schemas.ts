@@ -1223,6 +1223,7 @@ export const BrowserAutomationSettleResultSchema = z.object({
   elapsedMs: z.number().int().nonnegative(),
   /** What was still going on at the deadline (absent when settled). */
   loading: z.boolean().optional(),
+  /** When settled: requests open so long (a long poll) that they were not waited for. */
   inflightRequests: z.number().int().nonnegative().optional(),
   /** How long before the deadline the DOM last changed. */
   domChangedMsAgo: z.number().int().nonnegative().optional(),

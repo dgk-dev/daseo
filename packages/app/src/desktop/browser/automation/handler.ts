@@ -646,15 +646,25 @@ async function resizeBrowserTabForRequest(params: {
         browserId,
         createFixedBrowserViewport(dimensions.width, dimensions.height),
       );
-    const settledDimensions = await settleResidentBrowserResize({
-      browserId,
-      width: dimensions.width,
-      height: dimensions.height,
-    });
+    const settledDimensions =
+      (await settleResidentBrowserResize({
+        browserId,
+        width: dimensions.width,
+        height: dimensions.height,
+      })) ?? dimensions;
+    const taken = await browserHost?.settleTabSize?.({ browserId, ...settledDimensions });
+    if (taken === "not-applied") {
+      return browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_timeout",
+        message: `The tab did not take the size ${settledDimensions.width}x${settledDimensions.height}; its page still has the old one. Retry browser_resize.`,
+        retryable: true,
+      });
+    }
     return applyResizeEmulation({
       request,
       browserHost,
-      sized: browserResizeSuccess(request.requestId, browserId, settledDimensions ?? dimensions),
+      sized: browserResizeSuccess(request.requestId, browserId, settledDimensions),
     });
   }
 
@@ -746,6 +756,10 @@ async function settleResidentBrowserResize(input: {
 
 async function waitForBrowserPresentationFrame(): Promise<void> {
   if (typeof globalThis.requestAnimationFrame !== "function") {
+    return;
+  }
+  // A hidden window draws no frame and runs its timers once a second (delta 182).
+  if (globalThis.document?.visibilityState === "hidden") {
     return;
   }
   await Promise.race([

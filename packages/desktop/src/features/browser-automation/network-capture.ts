@@ -1139,14 +1139,46 @@ export interface NetworkCaptureExport extends NetworkExportView {
   mainFrameId?: string;
 }
 
-/** A `browser_wait` load "networkidle" watcher's view of the tab's requests. */
+/** A `browser_wait` load "networkidle" or page settle watcher's view of the tab's requests. */
 export interface InflightRequestTracker {
   /** Requests sent since tracking began that have not finished or failed. */
   inflight(): number;
+  /** Daseo delta 182: the same requests, told apart for the page settle. */
+  requests(counted: BackgroundWindow): TrackedRequestCounts;
   /** The debugger detached while tracking, so the count stopped being observed. */
   lost(): boolean;
   /** Ends tracking; disables the Network domain when nothing else uses it. */
   release(): Promise<void>;
+}
+
+/** Background requests sent from `from` until before `to` count like any other request. */
+export interface BackgroundWindow {
+  from: number;
+  to: number;
+}
+
+/**
+ * Daseo delta 182. `waiting`: open requests whose answer the page may still show. `longOpen`: open
+ * for TRACKED_REQUEST_LONG_OPEN_MS or more (a long poll). Neither counts `silent` requests, streams
+ * (EventSource, `text/event-stream`), beacons, or requests the page itself marks as background (a
+ * prefetch, a fetch with low priority), except background requests in the window;
+ * `earlierBackground` is how many of those sent before it are still open. `sent`: every request so
+ * far of the first kind, finished ones included.
+ */
+export interface TrackedRequestCounts {
+  waiting: number;
+  longOpen: number;
+  sent: number;
+  earlierBackground: number;
+}
+
+/** No list or report is worth holding every reader of the tab for longer than this. */
+export const TRACKED_REQUEST_LONG_OPEN_MS = 10_000;
+
+interface TrackedRequest {
+  sentAt: number;
+  /** `silent`: brings the page no text (a picture, media, a font, an answer it cannot read). */
+  kind: "page" | "background" | "stream" | "silent";
 }
 
 /**
@@ -1160,7 +1192,10 @@ export interface InflightRequestTracker {
  */
 export class TabNetworkCapture {
   private readonly buffer: NetworkCaptureBuffer;
-  private readonly inflightRequestIds = new Set<string>();
+  private readonly inflightRequests = new Map<string, TrackedRequest>();
+  /** Page requests sent since the domain was enabled. */
+  private pageRequestsSent = 0;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
   private domainEnabled = false;
   private idleWatchers = 0;
@@ -1204,7 +1239,7 @@ export class TabNetworkCapture {
   public handleDebuggerDetached(): void {
     this.active = false;
     this.domainEnabled = false;
-    this.inflightRequestIds.clear();
+    this.clearTracked();
     this.detachGeneration += 1;
   }
 
@@ -1236,7 +1271,7 @@ export class TabNetworkCapture {
     this.idleWatchers += 1;
     const generation = this.detachGeneration;
     if (!this.domainEnabled) {
-      this.inflightRequestIds.clear();
+      this.clearTracked();
       this.domainEnabled = true;
       try {
         await this.cdp.sendCommand("Network.enable");
@@ -1248,7 +1283,8 @@ export class TabNetworkCapture {
     }
     let released = false;
     return {
-      inflight: () => this.inflightRequestIds.size,
+      inflight: () => this.inflightRequests.size,
+      requests: (counted) => this.countRequests(counted),
       lost: () => this.detachGeneration !== generation,
       release: async () => {
         if (released) return;
@@ -1263,9 +1299,70 @@ export class TabNetworkCapture {
     if (this.active || this.idleWatchers > 0 || !this.domainEnabled) {
       return;
     }
+    // Delta 182: the next click may wait on a prefetch that is open now and send nothing itself, so
+    // the domain stays on until those have ended.
+    if (this.hasOpenBackground()) {
+      this.drainTimer ??= setTimeout(() => {
+        this.drainTimer = null;
+        void this.disableDomainWhenUnused().catch(() => undefined);
+      }, TRACKED_REQUEST_LONG_OPEN_MS);
+      return;
+    }
     this.domainEnabled = false;
-    this.inflightRequestIds.clear();
+    this.clearTracked();
     await this.cdp.sendCommand("Network.disable");
+  }
+
+  /**
+   * Delta 182. An answered document belongs to the frame that shows it: for a frame of another site
+   * Chromium reports the rest of that request to the frame's own process only, so a tracker's
+   * iframe looked open for ever. The tab's own loading state covers the frame from there.
+   */
+  private noteResponse(requestId: string, params: Record<string, unknown>): void {
+    const request = this.inflightRequests.get(requestId);
+    if (!request) return;
+    if (readString(params.type) === "Document") {
+      this.inflightRequests.delete(requestId);
+      return;
+    }
+    const mimeType = readString(readRecord(params.response)?.mimeType)?.toLowerCase() ?? "";
+    if (mimeType === "text/event-stream") request.kind = "stream";
+    else if (/^(image|audio|video|font)\//.test(mimeType)) request.kind = "silent";
+  }
+
+  private hasOpenBackground(): boolean {
+    const longOpenSince = Date.now() - TRACKED_REQUEST_LONG_OPEN_MS;
+    return [...this.inflightRequests.values()].some(
+      (request) => request.kind === "background" && request.sentAt > longOpenSince,
+    );
+  }
+
+  private clearTracked(): void {
+    if (this.drainTimer) clearTimeout(this.drainTimer);
+    this.drainTimer = null;
+    this.inflightRequests.clear();
+    this.pageRequestsSent = 0;
+  }
+
+  private countRequests(counted: BackgroundWindow): TrackedRequestCounts {
+    const now = Date.now();
+    const counts = {
+      waiting: 0,
+      longOpen: 0,
+      sent: this.pageRequestsSent,
+      earlierBackground: 0,
+    };
+    for (const request of this.inflightRequests.values()) {
+      if (request.kind === "stream" || request.kind === "silent") continue;
+      if (request.kind === "background" && request.sentAt >= counted.to) continue;
+      if (request.kind === "background" && request.sentAt < counted.from) {
+        if (now - request.sentAt < TRACKED_REQUEST_LONG_OPEN_MS) counts.earlierBackground += 1;
+        continue;
+      }
+      if (now - request.sentAt >= TRACKED_REQUEST_LONG_OPEN_MS) counts.longOpen += 1;
+      else counts.waiting += 1;
+    }
+    return counts;
   }
 
   private trackInflight(method: string, params: Record<string, unknown>): void {
@@ -1274,14 +1371,23 @@ export class TabNetworkCapture {
       return;
     }
     if (method === "Network.requestWillBeSent") {
-      // A redirect reuses the request id, so the set keeps counting it once.
-      this.inflightRequestIds.add(requestId);
-      if (this.inflightRequestIds.size > MAX_PENDING_REQUESTS) {
-        const oldest = this.inflightRequestIds.values().next().value;
-        if (oldest !== undefined) this.inflightRequestIds.delete(oldest);
+      // A redirect reuses the request id, so it keeps being counted once.
+      if (this.inflightRequests.has(requestId)) return;
+      const request = { sentAt: Date.now(), kind: trackedRequestKind(params) };
+      this.inflightRequests.set(requestId, request);
+      if (request.kind === "page") this.pageRequestsSent += 1;
+      if (this.inflightRequests.size > MAX_PENDING_REQUESTS) {
+        const oldest = this.inflightRequests.keys().next().value;
+        if (oldest !== undefined) this.inflightRequests.delete(oldest);
       }
+    } else if (method === "Network.requestWillBeSentExtraInfo") {
+      const request = this.inflightRequests.get(requestId);
+      if (request && isNoCorsFetch(params)) request.kind = "silent";
+    } else if (method === "Network.responseReceived") {
+      this.noteResponse(requestId, params);
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
-      this.inflightRequestIds.delete(requestId);
+      this.inflightRequests.delete(requestId);
+      if (this.drainTimer) void this.disableDomainWhenUnused().catch(() => undefined);
     }
   }
 
@@ -1404,6 +1510,42 @@ export class TabNetworkCapture {
       ...(capped.truncated ? { responseBodyTruncated: true } : {}),
     };
   }
+}
+
+const SILENT_RESOURCE_TYPES: ReadonlySet<string> = new Set(["Image", "Media", "Font", "Manifest"]);
+
+/**
+ * A no-cors fetch: the page cannot read its answer, so an ad or tracker is all it can be for.
+ * Pictures and scripts are requested without CORS too; only a fetch has no destination.
+ */
+function isNoCorsFetch(params: Record<string, unknown>): boolean {
+  const headers = new Map(
+    Object.entries(stringRecord(readRecord(params.headers))).map(([name, value]) => [
+      name.toLowerCase(),
+      value.toLowerCase(),
+    ]),
+  );
+  return headers.get("sec-fetch-mode") === "no-cors" && headers.get("sec-fetch-dest") === "empty";
+}
+
+/**
+ * Daseo delta 182: what a request is to someone waiting for the page. Next.js fetches the pages
+ * behind a menu's links with low priority, four at a time for seconds after a load, and names no
+ * prefetch header when it fetches them whole; the priority is the page's own word for "not needed
+ * for what is shown". Scripts get low priority from Chromium, so only a fetch counts.
+ */
+function trackedRequestKind(params: Record<string, unknown>): TrackedRequest["kind"] {
+  const type = readString(params.type);
+  if (type === "EventSource") return "stream";
+  if (type !== null && SILENT_RESOURCE_TYPES.has(type)) return "silent";
+  if (type === "Ping" || type === "Prefetch" || type === "CSPViolationReport") return "background";
+  const request = readRecord(params.request);
+  const priority = readString(request?.initialPriority);
+  if (type === "Fetch" && (priority === "Low" || priority === "VeryLow")) return "background";
+  const purpose = Object.entries(stringRecord(readRecord(request?.headers))).some(
+    ([name, value]) => /^(sec-)?purpose$/i.test(name) && /prefetch/i.test(value),
+  );
+  return purpose ? "background" : "page";
 }
 
 /** What the automation service needs from a tab's capture. */

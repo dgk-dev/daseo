@@ -222,7 +222,7 @@ There is no host-renderer parking handshake. Main tracks every guest in the tab 
 (`packages/desktop/src/features/browser-webviews/lifecycle.ts`): a guest starts active with
 background throttling off, throttles after 2 unused minutes, and freezes after 15. A screenshot
 holds its tab active for the whole capture, so a throttled or frozen tab wakes first; it then
-waits up to one second for two animation frames, uses the shared serialized queue, invalidates
+waits up to one second for two animation frames, uses the tab's own capture queue, invalidates
 before each attempt, and retries known first-frame failures, all inside one deadline. Viewport
 screenshots retain the 5-second budget and use `capturePage({ stayHidden:false })`.
 

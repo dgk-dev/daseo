@@ -78,6 +78,12 @@ class JsdomTab implements TabContents {
       }),
       trackInflightRequests: async (): Promise<InflightRequestTracker> => ({
         inflight: () => this.inflight,
+        requests: () => ({
+          waiting: this.inflight,
+          longOpen: 0,
+          sent: 0,
+          earlierBackground: 0,
+        }),
         lost: () => false,
         release: async () => {
           this.trackerReleased = true;

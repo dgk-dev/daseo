@@ -291,6 +291,15 @@ export interface DesktopBrowserBridge {
     width: number;
     height: number;
   }) => Promise<{ width: number; height: number } | null>;
+  /**
+   * Delta 182: waits until the tab's page has the size its webview was given, also while the window
+   * is hidden; "unknown" when the page cannot tell.
+   */
+  settleTabSize?: (input: {
+    browserId: string;
+    width: number;
+    height: number;
+  }) => Promise<"applied" | "not-applied" | "unknown">;
   popupTargetAction?: (input: {
     browserId: string;
     action: "back" | "forward" | "reload" | "stop" | "navigate";

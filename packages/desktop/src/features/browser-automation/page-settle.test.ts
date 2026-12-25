@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test } from "vitest";
-import type { InflightRequestTracker } from "./network-capture.js";
+import type { BackgroundWindow, InflightRequestTracker } from "./network-capture.js";
 import {
   SETTLE_DOM_QUIET_MS,
+  SETTLE_FIRST_SIGN_MS,
   SETTLE_NETWORK_QUIET_MS,
   watchPageSettle,
   type SettlePage,
@@ -14,6 +15,10 @@ import {
 class JsdomSettlePage implements SettlePage {
   public loading = false;
   public inflight = 0;
+  public longOpen = 0;
+  public sent = 0;
+  public earlierBackground = 0;
+  public readonly counted: BackgroundWindow[] = [];
   public trackerLost = false;
   public trackerReleased = false;
   public withNetwork = true;
@@ -49,6 +54,15 @@ class JsdomSettlePage implements SettlePage {
           ? new Promise<InflightRequestTracker>(() => undefined)
           : Promise.resolve({
               inflight: () => this.inflight,
+              requests: (counted) => {
+                this.counted.push(counted);
+                return {
+                  waiting: this.inflight,
+                  longOpen: this.longOpen,
+                  sent: this.sent,
+                  earlierBackground: this.earlierBackground,
+                };
+              },
               lost: () => this.trackerLost,
               release: async () => {
                 this.trackerReleased = true;
@@ -58,10 +72,10 @@ class JsdomSettlePage implements SettlePage {
   }
 }
 
-async function settle(page: JsdomSettlePage, timeoutMs: number) {
+async function settle(page: JsdomSettlePage, timeoutMs: number, expectFirstSign = false) {
   const watch = await watchPageSettle(page, { observeDom: true });
   try {
-    return await watch.settle({ deadline: Date.now() + timeoutMs });
+    return await watch.settle({ deadline: Date.now() + timeoutMs, expectFirstSign });
   } finally {
     await watch.release();
   }
@@ -73,6 +87,13 @@ function later(ms: number, run: () => void): void {
 }
 function every(ms: number, run: () => void): void {
   timers.push(setInterval(run, ms));
+}
+
+function show(html: string): void {
+  document.body.innerHTML = html;
+}
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 afterEach(() => {
@@ -251,5 +272,204 @@ describe("page settle (delta 104)", () => {
       target.setAttribute("class", "a");
     });
     expect((await settle(new JsdomSettlePage(), 600)).settled).toBe(false);
+  });
+
+  test("text and styles written over and over let the page settle; a new style does not (delta 182)", async () => {
+    document.body.innerHTML = '<div id="t">same</div>';
+    const target = document.getElementById("t") as HTMLElement;
+    const text = target.firstChild as Text;
+    let tick = 0;
+    every(30, () => {
+      tick += 1;
+      text.data = "same";
+      target.style.opacity = tick % 2 ? "0.4" : "1";
+    });
+    expect((await settle(new JsdomSettlePage(), 1_500)).settled).toBe(true);
+
+    every(30, () => {
+      target.style.height = `${tick}px`;
+    });
+    expect((await settle(new JsdomSettlePage(), 600)).settled).toBe(false);
+  });
+
+  test("a request answered between two samples restarts the quiet window (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    later(150, () => {
+      page.sent += 1;
+    });
+
+    const outcome = await settle(page, 5_000);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(150 + SETTLE_NETWORK_QUIET_MS - 30);
+  });
+
+  test("a request that is open for long is named, not waited for (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    page.longOpen = 1;
+
+    expect(await settle(page, 2_000)).toMatchObject({ settled: true, inflightRequests: 1 });
+  });
+
+  test("a parsed page that only still loads pictures settles; one waiting for a script does not (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    page.loading = true;
+    let readyState = "interactive";
+    const ended: Array<{ name: string }> = [];
+    Object.defineProperty(document, "readyState", { configurable: true, get: () => readyState });
+    const getEntriesByType = performance.getEntriesByType;
+    let parsedMsAgo = 5_000;
+    performance.getEntriesByType = (type) =>
+      (type === "navigation"
+        ? [{ domInteractive: performance.now() - parsedMsAgo }]
+        : ended) as unknown as PerformanceEntryList;
+    try {
+      show('<img src="https://shop.test/a.png"><p>9,000 won</p>');
+      expect(await settle(page, 2_000)).toMatchObject({ settled: true });
+
+      show('<iframe src="https://shop.test/list"></iframe>');
+      expect(await settle(page, 500)).toMatchObject({ settled: false, loading: true });
+      ended.push({ name: "https://shop.test/list" });
+      expect((await settle(page, 2_000)).settled).toBe(true);
+
+      // Its load event may still come, and build more of the page.
+      parsedMsAgo = 0;
+      expect((await settle(page, 500)).settled).toBe(false);
+      parsedMsAgo = 5_000;
+      readyState = "loading";
+      expect((await settle(page, 500)).settled).toBe(false);
+    } finally {
+      performance.getEntriesByType = getEntriesByType;
+      delete (document as unknown as Record<string, unknown>).readyState;
+    }
+  });
+
+  test("background requests count until the action answered, and never for a plain wait (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    const watch = await watchPageSettle(page, { observeDom: true, beforeAction: true });
+    const answeredAt = Date.now();
+    await watch.settle({ deadline: Date.now() + 2_000 });
+    expect(page.counted.at(-1)?.from).toBeLessThanOrEqual(answeredAt);
+    expect(page.counted.at(-1)?.to).toBeGreaterThanOrEqual(answeredAt);
+
+    await settle(page, 2_000);
+    expect(page.counted.at(-1)).toEqual({ from: 0, to: 0 });
+  });
+
+  test("a page held by a dialog is armed without the full wait (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    page.trackerNeverAnswers = true;
+    const startedAt = Date.now();
+
+    await watchPageSettle(page, { observeDom: false, pageBlocked: true });
+
+    expect(Date.now() - startedAt).toBeLessThan(300);
+  });
+
+  test("a page too busy to answer is not settled on its last report (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    page.inflight = 1;
+    const run = page.executeJavaScript.bind(page);
+    let blockedUntil = 0;
+    page.executeJavaScript = async (code) => {
+      const wait = blockedUntil - Date.now();
+      if (wait > 0) await pause(wait);
+      return run(code);
+    };
+    // The answer arrives, but the page gets to it only 600 ms later.
+    later(400, () => {
+      blockedUntil = Date.now() + 600;
+    });
+    later(460, () => {
+      page.inflight = 0;
+    });
+    later(990, () => show("<p>Rows</p>"));
+
+    const outcome = await settle(page, 5_000);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(990 + SETTLE_DOM_QUIET_MS - 50);
+  });
+
+  test("a page whose next frame is late gets time for it, but not for ever (delta 182)", async () => {
+    const page = new JsdomSettlePage();
+    const original = window.requestAnimationFrame;
+    try {
+      window.requestAnimationFrame = () => 0;
+      const outcome = await settle(page, 5_000);
+      expect(outcome.settled).toBe(true);
+      expect(outcome.elapsedMs).toBeGreaterThanOrEqual(600);
+      expect(outcome.elapsedMs).toBeLessThan(1_200);
+    } finally {
+      window.requestAnimationFrame = original;
+    }
+  });
+
+  test("without a visible effect: is watched for a request the page sends a second later", async () => {
+    const page = new JsdomSettlePage();
+    later(1_000, () => {
+      page.sent += 1;
+      page.inflight = 1;
+    });
+    later(1_200, () => {
+      page.inflight = 0;
+      document.body.innerHTML = "<p>Page 2</p>";
+    });
+
+    const outcome = await settle(page, 5_000, true);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(1_200 + SETTLE_DOM_QUIET_MS - 50);
+    expect(document.body.textContent).toBe("Page 2");
+  });
+
+  test("without a visible effect: waits for a prefetch that was already open, which only such an action does", async () => {
+    const page = new JsdomSettlePage();
+    page.earlierBackground = 1;
+    expect((await settle(page, 5_000)).elapsedMs).toBeLessThan(700);
+
+    later(2_000, () => {
+      page.earlierBackground = 0;
+    });
+    later(2_100, () => show("<p>View 3</p>"));
+    const outcome = await settle(page, 5_000, true);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(2_100 + SETTLE_DOM_QUIET_MS - 50);
+  });
+
+  test("without a visible effect: does not take changes from before a dialog held the page for a sign", async () => {
+    const page = new JsdomSettlePage();
+    const earlier = await watchPageSettle(page, { observeDom: true });
+    document.body.innerHTML = "<p>Before the confirm</p>";
+    await pause(60);
+    await earlier.release();
+
+    const watch = await watchPageSettle(page, { observeDom: false, pageBlocked: true });
+    later(700, () => show("<p>Archived</p>"));
+    const outcome = await watch.settle({ deadline: Date.now() + 5_000, expectFirstSign: true });
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(700 + SETTLE_DOM_QUIET_MS - 50);
+  });
+
+  test("without a visible effect: settles as usual once new content appears", async () => {
+    const page = new JsdomSettlePage();
+    later(100, () => {
+      document.body.innerHTML = "<p>Done</p>";
+    });
+
+    const outcome = await settle(page, 5_000, true);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeLessThan(900);
+  });
+
+  test("without a visible effect: settles after the first-sign wait when nothing ever comes", async () => {
+    const outcome = await settle(new JsdomSettlePage(), 5_000, true);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeGreaterThanOrEqual(SETTLE_FIRST_SIGN_MS - 30);
+    expect(outcome.elapsedMs).toBeLessThan(SETTLE_FIRST_SIGN_MS + 500);
   });
 });

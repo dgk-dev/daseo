@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
-import { dispatchTrustedKey, planCdpKeySteps } from "./trusted-input.js";
+import { dispatchTrustedKey, isActivationKey, planCdpKeySteps } from "./trusted-input.js";
 
 describe("trusted browser input", () => {
   test.each([
@@ -40,6 +40,56 @@ describe("trusted browser input", () => {
     ]);
   });
 
+  // Daseo delta 182: the character is what submits a form, presses a button, or breaks a line, and
+  // exactly one is sent. Control, Alt, and Meta make a shortcut of the key, which types nothing.
+  test.each([
+    ["Enter", "Enter", ["keyDown", "char", "keyUp"], undefined],
+    ["Return", "Enter", ["keyDown", "char", "keyUp"], undefined],
+    ["NumpadEnter", "Enter", ["keyDown", "char", "keyUp"], ["iskeypad"]],
+    ["Shift+Enter", "Enter", ["keyDown", "char", "keyUp"], ["shift"]],
+    ["Control+Enter", "Enter", ["keyDown", "keyUp"], ["control"]],
+    ["Cmd+Shift+Enter", "Enter", ["keyDown", "keyUp"], ["meta", "shift"]],
+    ["Shift+Tab", "Tab", ["keyDown", "keyUp"], ["shift"]],
+    ["Tab", "Tab", ["keyDown", "keyUp"], undefined],
+  ])("sends %s as a person's key", (key, keyCode, types, modifiers) => {
+    const events: IsolatedKeyboardInputEvent[] = [];
+
+    dispatchTrustedKey((event) => {
+      events.push(event);
+    }, key);
+
+    expect(events).toEqual(
+      types.map((type) => ({
+        type,
+        keyCode,
+        skipIfUnhandled: true,
+        ...(modifiers ? { modifiers } : {}),
+      })),
+    );
+  });
+
+  test("plans Enter variants for a frame like for the tab (delta 182)", () => {
+    const down = (key: string) => planCdpKeySteps(key)?.[0]?.params;
+    expect(down("NumpadEnter")).toMatchObject({
+      type: "keyDown",
+      key: "Enter",
+      code: "NumpadEnter",
+      windowsVirtualKeyCode: 13,
+      text: "\r",
+      isKeypad: true,
+      location: 3,
+    });
+    expect(down("Shift+Enter")).toMatchObject({ type: "keyDown", text: "\r", modifiers: 8 });
+    expect(down("Shift+a")).toMatchObject({ key: "A", code: "KeyA", text: "A", modifiers: 8 });
+    expect(down("Control+Enter")).toMatchObject({ type: "rawKeyDown", modifiers: 2 });
+    expect(down("Control+Enter")).not.toHaveProperty("text");
+  });
+
+  test("only an unmodified Enter or Space presses the focused control (delta 182)", () => {
+    expect(["Enter", "Return", "NumpadEnter", "Space", " "].every(isActivationKey)).toBe(true);
+    expect(["Control+Enter", "Tab", "a", "+"].some(isActivationKey)).toBe(false);
+  });
+
   // Daseo delta 110: keys for an out-of-process frame, as Input.dispatchKeyEvent.
   test.each([
     ["4", { type: "keyDown", key: "4", code: "Digit4", windowsVirtualKeyCode: 52, text: "4" }],
@@ -66,6 +116,6 @@ describe("trusted browser input", () => {
   });
 
   test("has no plan for a key name it does not know", () => {
-    expect(planCdpKeySteps("Control+A")).toBeNull();
+    expect(planCdpKeySteps("Hyper+A")).toBeNull();
   });
 });

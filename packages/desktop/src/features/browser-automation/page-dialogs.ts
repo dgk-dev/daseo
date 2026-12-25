@@ -134,6 +134,7 @@ export class PageDialogController {
   private readonly pending: BrowserAutomationDialogEvent[] = [];
   private readonly scopes = new Set<CommandScope>();
   private readonly openingListeners = new Set<(type: PageDialogType) => void>();
+  private readonly closedWaiters: Array<() => void> = [];
   private destroyed = false;
   private nextId = 0;
   private readonly now: () => number;
@@ -161,6 +162,12 @@ export class PageDialogController {
   public onOpening(listener: (type: PageDialogType) => void): () => void {
     this.openingListeners.add(listener);
     return () => this.openingListeners.delete(listener);
+  }
+
+  /** Daseo delta 182: resolves once no dialog holds the page; at once when none does. */
+  public whenClosed(): Promise<void> {
+    if (!this.open) return Promise.resolve();
+    return new Promise((resolve) => this.closedWaiters.push(resolve));
   }
 
   /** A page dialog opened (alert, confirm, prompt). Every call is answered exactly once. */
@@ -417,6 +424,7 @@ export class PageDialogController {
       entry.timer = null;
     }
     this.options.surface?.hide(entry.dialog.id);
+    for (const resolve of this.closedWaiters.splice(0)) resolve();
   }
 
   private answerByPolicy(

@@ -2148,11 +2148,17 @@ function formatSnapshot(result: BrowserAutomationSnapshotResult): string {
 /** Delta 104: how a settle ended, e.g. "settled in 230ms" or "did not settle within 4000ms: ...". */
 function describeSettle(result: BrowserAutomationSettleResult): string {
   const outcome = result.settled
-    ? `settled in ${result.elapsedMs}ms`
+    ? `settled in ${result.elapsedMs}ms${describeLongOpen(result.inflightRequests)}`
     : `did not settle within ${result.elapsedMs}ms: ${settlePendingReason(result)}`;
   return result.networkWatched === false
     ? `${outcome} (requests could not be watched, so only the DOM counted)`
     : outcome;
+}
+
+/** Delta 182: requests open so long (a long poll) that the settle did not wait for them. */
+function describeLongOpen(count: number | undefined): string {
+  if (!count) return "";
+  return `, not waiting for ${count} request${count === 1 ? "" : "s"} open for over 10s`;
 }
 
 function settlePendingReason(result: BrowserAutomationSettleResult): string {

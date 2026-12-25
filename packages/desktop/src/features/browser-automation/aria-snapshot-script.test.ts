@@ -96,6 +96,81 @@ describe("ARIA snapshot script", () => {
   });
 });
 
+// Daseo delta 182. Rows and boxes that take a press get a ref; what only holds data does not.
+describe("ARIA snapshot script with pressable rows", () => {
+  const originalRect = Element.prototype.getBoundingClientRect;
+
+  beforeEach(() => {
+    Element.prototype.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+  });
+
+  afterEach(() => {
+    Element.prototype.getBoundingClientRect = originalRect;
+    document.body.innerHTML = "";
+  });
+
+  it("gives the rows of a React Aria menu a ref, by their label or their text", async () => {
+    const snapshot = await snapshotOf(
+      `<div role="treegrid" aria-label="Menu">
+        <div role="row" aria-label="회의 예약" tabindex="-1" data-href="/meetings" data-react-aria-pressable="true"><div role="gridcell"><span>회의 예약</span></div></div>
+        <div role="row" tabindex="0" data-react-aria-pressable="true"><div role="gridcell"><span>Leave</span></div></div>
+        <div role="row" aria-expanded="false" tabindex="-1"><div role="gridcell">More</div></div>
+        <div role="row" aria-label="Off" aria-disabled="true" data-react-aria-pressable="true"><div role="gridcell">Off</div></div>
+      </div>`,
+    );
+    expect(snapshot).toMatch(/- row "회의 예약" \[ref=@e\d+\]/);
+    expect(snapshot).toMatch(/- row "Leave" \[ref=@e\d+\]/);
+    expect(snapshot).toMatch(/- row "More" \[expanded=false ref=@e\d+\]/);
+    expect(snapshot).toMatch(/- row "Off"\n/);
+  });
+
+  it("finds such a row by name and resolves its ref", async () => {
+    document.head.innerHTML = `<style>${INLINE_STYLE}</style>`;
+    document.body.innerHTML =
+      '<div role="row" data-react-aria-pressable="true" tabindex="0"><div role="gridcell">Rooms</div></div>';
+    const engine = new BrowserSnapshotEngine();
+    const found = await engine.find({
+      browserId: "browser-1",
+      page: page(),
+      query: { role: "row", name: "Rooms", exact: true, pattern: null, limit: 5 },
+    });
+    expect(found.matches).toMatchObject([
+      { role: "row", name: "Rooms", ref: expect.stringMatching(/^@e\d+$/) },
+    ]);
+    const expression = elementExpressionOf(engine, found.matches[0]?.ref ?? "");
+    expect((0, eval)(expression as string)).toBe(document.querySelector('[role="row"]'));
+  });
+
+  it("lists a box without a role once it is focusable and handles a press", async () => {
+    const snapshot = await snapshotOf(
+      '<div id="card" tabindex="0">Open report</div><div tabindex="0">Scroll area</div><div id="plain">Plain</div><button><span id="icon" tabindex="0">Save</span></button>',
+      () => {
+        for (const id of ["card", "plain", "icon"]) {
+          // Where React keeps an element's handlers.
+          Object.assign(document.getElementById(id) as HTMLElement, {
+            __reactProps$test: { onClick: () => undefined },
+          });
+        }
+      },
+    );
+    expect(snapshot).toMatch(/- generic "Open report" \[ref=@e\d+\]/);
+    expect(snapshot.match(/ref=/g)).toHaveLength(2);
+  });
+
+  it("keeps a plain table as it was, and does not repeat a selectable data row's cells", async () => {
+    const plain = await snapshotOf(
+      "<table><tbody><tr><td>1042</td><td>Kim</td></tr></tbody></table><ul><li>Item</li></ul>",
+    );
+    expect(plain).not.toContain("ref=");
+    const selectable = await snapshotOf(
+      '<table role="grid"><tbody><tr aria-selected="false" tabindex="-1"><td>1042</td><td>Kim</td></tr><tr aria-selected="false"><td>1043</td><td>Lee</td></tr></tbody></table>',
+    );
+    expect(selectable).toMatch(/- row \[selected=false ref=@e\d+\]/);
+    expect(selectable.match(/ref=/g)).toHaveLength(1);
+  });
+});
+
 // A same-origin iframe is a separate realm in jsdom as in Chromium: its
 // elements fail `instanceof` against the top window's classes, which is the
 // mistake these tests guard against.
@@ -607,6 +682,20 @@ describe("appearing elements, background click order, and the input probe", () =
   it("says the page cancelled a form submit", async () => {
     const observed = await probedClick(null, wrapInCancellingForm);
     expect(observed.effect).toEqual({ kind: "submit-cancelled" });
+  });
+
+  // Delta 182: Enter in a typed field fires change first, then submits.
+  it("waits past a text field's change event for what comes after it", async () => {
+    const field = document.createElement("input");
+    const commit = () => field.dispatchEvent(new Event("change", { bubbles: true }));
+    const place = (button: HTMLButtonElement) => button.after(field);
+    expect((await probedClick(commit, place)).effect).toEqual({ kind: "value" });
+
+    const thenSubmit = await probedClick(commit, (button) => {
+      wrapInCancellingForm(button);
+      place(button);
+    });
+    expect(thenSubmit.effect).toEqual({ kind: "submit-cancelled" });
   });
 });
 

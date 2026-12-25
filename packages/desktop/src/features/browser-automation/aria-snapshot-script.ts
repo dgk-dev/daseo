@@ -107,6 +107,37 @@ export const ARIA_SHARED_SOURCE = String.raw`
     'treeitem'
   ]);
 
+  // Daseo delta 182. Roles that take a press only when the page says so: the rows of a React Aria
+  // menu (HYM Office's side menu is a treegrid) are pressed like links but have no such role. A
+  // row or cell of a plain table carries none of the marks below and stays without a ref.
+  const PRESSABLE_ROLES = new Set(['row', 'gridcell', 'listitem', 'generic']);
+
+  function hasPressHandler(element) {
+    if (element.onclick || element.onpointerdown || element.onmousedown) return true;
+    const key = Object.keys(element).find((name) => name.startsWith('__reactProps$'));
+    const props = key ? element[key] : null;
+    return Boolean(props && (props.onClick || props.onPointerDown || props.onMouseDown));
+  }
+
+  function isPressable(element) {
+    // React Aria writes data-react-aria-pressable only on what its press handling is attached to,
+    // and a row carries data-href when pressing it opens a link.
+    if (element.hasAttribute('data-react-aria-pressable') || element.hasAttribute('data-href')) return true;
+    const focusable = element.hasAttribute('tabindex');
+    if (element.hasAttribute('aria-expanded')) return focusable || hasPressHandler(element);
+    if (!focusable) return false;
+    return element.hasAttribute('aria-selected') || (element.tabIndex >= 0 && hasPressHandler(element));
+  }
+
+  // Whether a ref on this element gives a click somewhere to go.
+  function takesPress(element, role) {
+    if (ACTIONABLE_ROLES.has(role)) return true;
+    if (!PRESSABLE_ROLES.has(role) || !isPressable(element)) return false;
+    // The icon or label inside a button or link is pressed through it.
+    return role !== 'generic' ||
+      !(element.parentElement && element.parentElement.closest('button, a[href], [role="button"], [role="link"], [data-react-aria-pressable]'));
+  }
+
   ${FIELD_WRITES_SOURCE}
 
   // An input whose value is text somebody entered, as opposed to a button's caption or a state.
@@ -326,7 +357,10 @@ export const ARIA_SHARED_SOURCE = String.raw`
   }
 
   function roleFor(element) {
-    return explicitRole(element) || implicitRole(element);
+    const role = explicitRole(element) || implicitRole(element);
+    if (role) return role;
+    // An element without a role is listed only when it takes a press.
+    return takesPress(element, 'generic') ? 'generic' : null;
   }
 
   // Label and aria-labelledby targets live in the element's own tree, which
@@ -367,9 +401,20 @@ export const ARIA_SHARED_SOURCE = String.raw`
       tag === 'input' && !isTextField(element) ? element.value : null,
       role === 'button' || role === 'link' || role === 'heading' || ACTIONABLE_ROLES.has(role)
         ? textOf(element)
-        : null
+        : pressableText(element, role)
     ];
     return normalizeText(pieces.find((piece) => normalizeText(piece).length > 0) || '');
+  }
+
+  const MAX_PRESSABLE_NAME = 80;
+
+  // A pressable row, cell, or box is named by its text when that reads as one label. A data row
+  // the page lets you select keeps its cells' text below it only, not a second time as its name.
+  function pressableText(element, role) {
+    if (!PRESSABLE_ROLES.has(role) || !takesPress(element, role)) return null;
+    if (role === 'row' && element.querySelectorAll('[role="gridcell"], [role="cell"], [role="rowheader"], td, th').length > 1) return null;
+    const text = normalizeText(textOf(element));
+    return text.length <= MAX_PRESSABLE_NAME ? text : null;
   }
 
   function fingerprintNameFor(element, role, name) {
@@ -387,7 +432,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
   }
 
   function isActionable(element, role) {
-    if (!role || !ACTIONABLE_ROLES.has(role)) return false;
+    if (!role || !takesPress(element, role)) return false;
     if (visibilityFor(element) !== 'box') return false;
     if (inheritedDisabled(element)) return false;
     return true;

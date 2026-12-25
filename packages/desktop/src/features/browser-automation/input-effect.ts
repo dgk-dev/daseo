@@ -358,6 +358,13 @@ export function buildInputProbeArmScript(elementExpression: string, probeId: str
       const changed = event.target;
       if (!changed || changed.nodeType !== 1 || !(changed === element || near.contains(changed) || element.contains(changed))) return;
       const kind = String(changed.getAttribute('type') || '').toLowerCase();
+      // Enter commits a typed field (a change event, nothing new to see) right before it submits
+      // the form; the submit and the page it opens are the effect.
+      const textField = changed.tagName === 'TEXTAREA' || (changed.tagName === 'INPUT' && kind !== 'checkbox' && kind !== 'radio');
+      if (event.type === 'change' && textField) {
+        if (!probe.fallback) probe.fallback = { kind: 'value' };
+        return;
+      }
       settle(kind === 'checkbox' || kind === 'radio' ? { kind: 'value', checked: Boolean(changed.checked) } : { kind: 'value' });
     };
     listen(view, 'input', onValue);

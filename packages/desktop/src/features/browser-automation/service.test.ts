@@ -1753,6 +1753,75 @@ describe("executeAutomationCommand", () => {
       });
     });
 
+    test("a click that opens a confirm does not wait for the blocked page to stop watching (delta 182)", async () => {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = formElements();
+      requireSnapshotRefs(await browser.snapshot());
+      const released: string[] = [];
+      let watchers = 0;
+      // As TabNetworkCapture behind a page blocked by its dialog: Network.disable never answers.
+      Object.assign(browser.tab, {
+        getNetworkCapture: () => ({
+          trackInflightRequests: async () => {
+            watchers += 1;
+            return {
+              inflight: () => 0,
+              requests: () => ({
+                waiting: 0,
+                longOpen: 0,
+                sent: 0,
+                earlierBackground: 0,
+              }),
+              lost: () => false,
+              release: () => {
+                released.push(browser.tab.pageDialogs.current() ? "while open" : "after");
+                return new Promise<void>(() => undefined);
+              },
+            };
+          },
+        }),
+      });
+      browser.tab.dialogOnScript = { needle: "performance.now()", type: "confirm", message: "Go?" };
+      const startedAt = Date.now();
+
+      const click = await browser.execute({
+        command: "click",
+        args: { browserId: BROWSER_A, ref: "@e1", snapshot: true },
+      });
+
+      expect(Date.now() - startedAt).toBeLessThan(500);
+      expect(click).toMatchObject({ ok: true, openDialog: { type: "confirm", message: "Go?" } });
+      expect(browser.tab.pageDialogs.current()).toMatchObject({ holder: "agent" });
+      // The watch outlives the click, so the answer's requests are seen from the start.
+      expect(released).toEqual([]);
+
+      const answered = await browser.execute({
+        command: "handle_dialog",
+        args: { browserId: BROWSER_A, accept: true, snapshot: true },
+      });
+      expect(answered).toMatchObject({ ok: true, pageAfter: { settled: true } });
+      expect(answered.ok ? answered.pageAfter : null).not.toHaveProperty("networkWatched");
+      expect(watchers).toBe(2);
+      expect(released).toEqual(["after", "after"]);
+    });
+
+    test("a click that showed no effect is watched longer for its first sign (delta 182)", async () => {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = formElements();
+      requireSnapshotRefs(await browser.snapshot());
+      const settledIn = async (effect: unknown) => {
+        browser.tab.inputProbeEffect = effect;
+        const click = await browser.execute({
+          command: "click",
+          args: { browserId: BROWSER_A, ref: "@e1", snapshot: true },
+        });
+        return click.ok ? (click.pageAfter?.elapsedMs ?? 0) : 0;
+      };
+
+      expect(await settledIn({ kind: "text" })).toBeLessThan(800);
+      expect(await settledIn({ kind: "none" })).toBeGreaterThanOrEqual(1_450);
+    });
+
     test("a failed action returns its failure and no page", async () => {
       const browser = new BrowserAutomationHarness();
 
@@ -2137,6 +2206,7 @@ describe("executeAutomationCommand", () => {
     });
     expect(browser.tab.inputEvents).toEqual([
       { type: "keyDown", keyCode: "Enter", skipIfUnhandled: true },
+      { type: "char", keyCode: "Enter", skipIfUnhandled: true },
       { type: "keyUp", keyCode: "Enter", skipIfUnhandled: true },
     ]);
     expect(browser.tab.debugCommands).toEqual([]);
@@ -2174,6 +2244,7 @@ describe("executeAutomationCommand", () => {
     expect(browser.tab.insertedTexts).toEqual(["remote text"]);
     expect(browser.tab.inputEvents).toEqual([
       { type: "keyDown", keyCode: "Enter", skipIfUnhandled: true },
+      { type: "char", keyCode: "Enter", skipIfUnhandled: true },
       { type: "keyUp", keyCode: "Enter", skipIfUnhandled: true },
     ]);
     expect(browser.tab.debugCommands).toEqual([]);
@@ -2252,12 +2323,35 @@ describe("executeAutomationCommand", () => {
         skipIfUnhandled: true,
       },
       {
+        type: "char",
+        keyCode: "Enter",
+        skipIfUnhandled: true,
+      },
+      {
         type: "keyUp",
         keyCode: "Enter",
         skipIfUnhandled: true,
       },
     ]);
     expect(browser.tab.debugCommands).toEqual([]);
+  });
+
+  test("Enter without a ref reports what it did to the focused element (delta 182)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.inputProbeEffect = { kind: "content", near: true };
+
+    const enter = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, key: "Enter" },
+    });
+    const arrow = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, key: "ArrowDown" },
+    });
+
+    expect(enter).toMatchObject({ result: { effect: "content changed near the element" } });
+    expect(arrow.ok ? arrow.result : null).not.toHaveProperty("effect");
+    expect(browser.tab.inputEvents.filter((event) => event.type === "char")).toHaveLength(1);
   });
 
   test("keypress focuses a non-editable ref without clicking before the trusted key", async () => {
@@ -2280,6 +2374,11 @@ describe("executeAutomationCommand", () => {
     expect(browser.tab.inputEvents).toEqual([
       {
         type: "keyDown",
+        keyCode: "Enter",
+        skipIfUnhandled: true,
+      },
+      {
+        type: "char",
         keyCode: "Enter",
         skipIfUnhandled: true,
       },
@@ -3120,7 +3219,7 @@ describe("executeAutomationCommand", () => {
     }
   });
 
-  test("overlapping screenshots serialize through the shared capture queue", async () => {
+  test("overlapping screenshots of one tab run one after another", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.deferCaptures = true;
 
@@ -3152,7 +3251,7 @@ describe("executeAutomationCommand", () => {
     expect(browser.tab.actions).toEqual(["invalidate", "capture", "invalidate", "capture"]);
   });
 
-  test("overlapping screenshots across browser tabs serialize through the shared capture queue", async () => {
+  test("a tab whose capture hangs does not hold another tab's screenshot (delta 182)", async () => {
     const registry = new FakeRegistry();
     const firstTab = new FakeTab(1, "https://a.test", "A");
     const secondTab = new FakeTab(2, "https://b.test", "B");
@@ -3180,21 +3279,12 @@ describe("executeAutomationCommand", () => {
       ),
       registry,
     );
-    await Promise.resolve();
-
-    expect(firstTab.actions).toEqual(["invalidate", "capture"]);
-    expect(secondTab.actions).toEqual([]);
+    await secondTab.waitForCaptureStart(1);
+    secondTab.finishNextCapture();
+    await expect(second).resolves.toMatchObject({ requestId: "req-screenshot-2", ok: true });
 
     firstTab.finishNextCapture();
-    await secondTab.waitForCaptureStart(1);
-
-    expect(firstTab.actions).toEqual(["invalidate", "capture"]);
-    expect(secondTab.actions).toEqual(["invalidate", "capture"]);
-
-    secondTab.finishNextCapture();
     await expect(first).resolves.toMatchObject({ requestId: "req-screenshot", ok: true });
-    await expect(second).resolves.toMatchObject({ requestId: "req-screenshot-2", ok: true });
-    expect(secondTab.actions).toEqual(["invalidate", "capture"]);
   });
 
   test("screenshot with fullPage returns the captured page image", async () => {

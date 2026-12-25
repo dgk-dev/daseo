@@ -64,6 +64,7 @@ import {
   describeInputEffect,
   observeInputEffect,
   type HostInputEffect,
+  type InputEffect,
   type InputEffectHostSignals,
   type NavigationEnd,
 } from "./input-effect.js";
@@ -88,6 +89,7 @@ import {
   dispatchTrustedDrag,
   dispatchTrustedHover,
   dispatchTrustedKey,
+  isActivationKey,
   dispatchTrustedScroll,
   type ClickInputOptions,
   type IsolatedKeyboardInputEvent,
@@ -179,7 +181,7 @@ export interface TabContents {
 
 export type TabPageDialogs = Pick<
   PageDialogController,
-  "current" | "runCommand" | "answer" | "refuseCommand" | "dismissForNavigation"
+  "current" | "whenClosed" | "runCommand" | "answer" | "refuseCommand" | "dismissForNavigation"
 > &
   Partial<Pick<PageDialogController, "onOpening">>;
 
@@ -248,7 +250,10 @@ const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
 const MAX_EVALUATE_RESULT_JSON_LENGTH = 80_000;
 const MAX_EVALUATE_RESULT_PREVIEW_LENGTH = 79_000;
 const MAX_EVALUATE_ERROR_MESSAGE_LENGTH = 2_000;
-let pixelCaptureQueue: Promise<void> = Promise.resolve();
+// Captures of one tab run one after another: a full-page capture scrolls the page it reads. Daseo
+// delta 182: one queue per tab. A single queue for all of them came from the time a capture changed
+// the shared host surface; a tab that did not paint then held every other agent's for 5 s.
+const pixelCaptureQueues = new Map<number, Promise<void>>();
 
 function fail(
   requestId: string,
@@ -545,22 +550,25 @@ async function withPixelCaptureTimeout<T>(input: {
   }
 }
 
-async function runSerializedPixelCapture<T>(capture: () => Promise<T>): Promise<T> {
-  const previous = pixelCaptureQueue;
+async function runSerializedPixelCapture<T>(
+  contentsId: number,
+  capture: () => Promise<T>,
+): Promise<T> {
+  const previous = pixelCaptureQueues.get(contentsId) ?? Promise.resolve();
   let releaseCurrent = () => {};
   const current = new Promise<void>((resolve) => {
     releaseCurrent = resolve;
   });
   const tail = previous.catch(() => {}).then(() => current);
-  pixelCaptureQueue = tail;
+  pixelCaptureQueues.set(contentsId, tail);
 
   await previous.catch(() => {});
   try {
     return await capture();
   } finally {
     releaseCurrent();
-    if (pixelCaptureQueue === tail) {
-      pixelCaptureQueue = Promise.resolve();
+    if (pixelCaptureQueues.get(contentsId) === tail) {
+      pixelCaptureQueues.delete(contentsId);
     }
   }
 }
@@ -629,7 +637,7 @@ async function runPaintedPixelCapture<T>(
   capture: (signal: AbortSignal) => Promise<T>,
   options?: PixelCaptureOptions,
 ): Promise<T> {
-  return runSerializedPixelCapture(() =>
+  return runSerializedPixelCapture(contents.id, () =>
     contents.withFrameProduction(async () => {
       const deadline = Date.now() + (options?.timeoutMs ?? PIXEL_CAPTURE_TIMEOUT_MS);
       await waitForPaint(contents, deadline);
@@ -691,6 +699,7 @@ export function executeAutomationCommand(
   const snapshotEngine = options?.snapshotEngine ?? defaultSnapshotEngine;
   const handler = commandHandlers[command.command];
 
+  let inputEffect: InputEffect | null = null;
   const run = () =>
     handler({
       request,
@@ -700,6 +709,9 @@ export function executeAutomationCommand(
       registry,
       snapshotEngine,
       streamSink: options?.streamSink,
+      onInputEffect: (effect) => {
+        inputEffect = effect;
+      },
     });
   const tabDialogs = resolveTabPageDialogs(command, workspaceId, registry);
   const runCommand = () =>
@@ -711,6 +723,7 @@ export function executeAutomationCommand(
         snapshotEngine,
         dialogs: tabDialogs?.dialogs ?? null,
         runCommand,
+        inputEffect: () => inputEffect,
       })
     : runCommand();
   if (!(payload instanceof Promise)) {
@@ -745,6 +758,8 @@ async function runWithPageAfter(input: {
   snapshotEngine: BrowserSnapshotEngine;
   dialogs: TabPageDialogs | null;
   runCommand: () => AutomationCommandPayload | Promise<AutomationCommandPayload>;
+  /** What the click or activation key was seen to do, once `runCommand` answered. */
+  inputEffect: () => InputEffect | null;
 }): Promise<AutomationCommandPayload> {
   const { request, registry, snapshotEngine, dialogs } = input;
   const { requestId, workspaceId, command } = request;
@@ -755,8 +770,12 @@ async function runWithPageAfter(input: {
   }
   // A navigation replaces the document the observer would sit in, and a page held by a dialog
   // runs no script until it is answered.
+  const navigates = NAVIGATION_COMMANDS.has(command.command);
+  const pageBlocked = dialogs?.current() != null;
   const watch = await watchPageSettle(target.contents, {
-    observeDom: !NAVIGATION_COMMANDS.has(command.command) && dialogs?.current() == null,
+    observeDom: !navigates && !pageBlocked,
+    beforeAction: !navigates,
+    pageBlocked,
   });
   try {
     const payload = await input.runCommand();
@@ -770,6 +789,7 @@ async function runWithPageAfter(input: {
         target,
         watch,
         timeoutMs: BROWSER_AUTOMATION_SNAPSHOT_SETTLE_TIMEOUT_MS,
+        expectFirstSign: awaitsFirstSign(command, input.inputEffect()),
         snapshot: true,
         registry,
         snapshotEngine,
@@ -794,8 +814,35 @@ async function runWithPageAfter(input: {
       ...(open ? { openDialog: openDialogInfo(target.browserId, open) } : {}),
     };
   } finally {
-    await watch.release();
+    releaseSettleWatch(watch, dialogs);
   }
+}
+
+/**
+ * Daseo delta 182. Ending the watch sends Network.disable, which a page blocked by its own confirm
+ * does not answer: awaiting it held the click that opened the dialog for the CDP queue's 10 s. The
+ * answer never waits for it, and while a dialog is open the watch stays, so the browser_handle_dialog
+ * that answers it sees the requests the page sends at that moment.
+ */
+function releaseSettleWatch(watch: PageSettleWatch, dialogs: TabPageDialogs | null): void {
+  void (dialogs?.whenClosed() ?? Promise.resolve()).then(() => watch.release());
+}
+
+// A submit the page took over has nothing to show for it yet either.
+const UNSEEN_EFFECTS: ReadonlySet<InputEffect["kind"]> = new Set([
+  "none",
+  "focus",
+  "submit-cancelled",
+  "submitted",
+]);
+
+/**
+ * A click or key after which nothing happened yet, or a confirm just accepted: the page may start
+ * its request a second later, and until then it looks finished with the old content.
+ */
+function awaitsFirstSign(command: BrowserAutomationCommand, effect: InputEffect | null): boolean {
+  if (command.command === "handle_dialog") return command.args.accept;
+  return effect !== null && UNSEEN_EFFECTS.has(effect.kind);
 }
 
 // Daseo delta 104: browser_wait settled, and the snapshot of a tab browser_new_tab opened.
@@ -827,7 +874,7 @@ async function executeSettle(
       }),
     };
   } finally {
-    await watch.release();
+    releaseSettleWatch(watch, target.contents.pageDialogs ?? null);
   }
 }
 
@@ -837,6 +884,7 @@ async function settleTab(input: {
   target: ResolvedTabTarget;
   watch: PageSettleWatch;
   timeoutMs: number;
+  expectFirstSign?: boolean;
   snapshot: boolean;
   registry: BrowserRegistry;
   snapshotEngine: BrowserSnapshotEngine;
@@ -845,6 +893,7 @@ async function settleTab(input: {
   const { target } = input;
   const outcome = await input.watch.settle({
     deadline: Date.now() + input.timeoutMs,
+    ...(input.expectFirstSign ? { expectFirstSign: true } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
   });
   const result: BrowserAutomationSettleResult = {
@@ -909,6 +958,8 @@ interface CommandHandlerContext {
   registry: BrowserRegistry;
   snapshotEngine: BrowserSnapshotEngine;
   streamSink: BrowserStreamSink | undefined;
+  /** Told what an observed click or activation key did (delta 182). */
+  onInputEffect: (effect: InputEffect | null) => void;
 }
 
 type CommandHandler = (
@@ -933,7 +984,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       snapshotEngine,
     );
   },
-  click: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
+  click: ({ command, requestId, workspaceId, registry, snapshotEngine, onInputEffect }) => {
     const clickCommand = command as Extract<BrowserAutomationCommand, { command: "click" }>;
     return executeClick(
       requestId,
@@ -947,6 +998,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       },
       registry,
       snapshotEngine,
+      onInputEffect,
     );
   },
   fill: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
@@ -993,7 +1045,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       snapshotEngine,
     );
   },
-  keypress: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
+  keypress: ({ command, requestId, workspaceId, registry, snapshotEngine, onInputEffect }) => {
     const keypressCommand = command as Extract<BrowserAutomationCommand, { command: "keypress" }>;
     return executeKeypress(
       requestId,
@@ -1003,6 +1055,7 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       keypressCommand.args.key,
       registry,
       snapshotEngine,
+      onInputEffect,
     );
   },
   navigate: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
@@ -2143,6 +2196,7 @@ async function executeClick(
   options: ClickInputOptions,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
+  onInputEffect: CommandHandlerContext["onInputEffect"],
 ): Promise<AutomationCommandPayload> {
   const target = resolveTabTarget({ requestId, workspaceId, browserId, registry });
   if ("ok" in target) {
@@ -2187,6 +2241,7 @@ async function executeClick(
   if (!observed.dispatched) {
     return staleRefFailure(requestId, ref);
   }
+  onInputEffect(observed.effect);
   return {
     requestId,
     ok: true,
@@ -2238,8 +2293,13 @@ function inputEffectSignals(contents: TabContents): InputEffectHostSignals {
   };
 }
 
-// Daseo delta 100: keys that activate the focused element report their effect like a click.
-const ACTIVATION_KEYS: ReadonlySet<string> = new Set(["Enter", "Space", " "]);
+// The element a key without a ref goes to, for the effect it reports; a cross-origin frame's inside
+// is out of reach here, and its own frame element stands for it.
+const FOCUSED_ELEMENT_EXPRESSION = String.raw`(() => {
+  let element = document.activeElement;
+  while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+})()`;
 
 async function executeFill(
   requestId: string,
@@ -3330,6 +3390,45 @@ async function recordTypedField(
   })()`);
 }
 
+/**
+ * Daseo delta 100: a key that activates the focused element reports its effect like a click. The
+ * watch is armed after focusing, so moving focus is not counted. Delta 182: also without a ref,
+ * since Enter submits the focused field's form and must answer once the new page is in.
+ */
+async function pressActivationKey(input: {
+  requestId: string;
+  target: ResolvedTabTarget;
+  route: Exclude<KeyboardRoute, { kind: "unreachable" }>;
+  key: string;
+  page: BrowserRefTarget["page"];
+  elementExpression: string;
+  aimedAt?: { ref: string; x: number; y: number };
+  onInputEffect: CommandHandlerContext["onInputEffect"];
+}): Promise<AutomationCommandPayload> {
+  const { contents, browserId } = input.target;
+  const { effect } = await observeInputEffectToCommit(contents, {
+    page: input.page,
+    elementExpression: input.elementExpression,
+    signals: inputEffectSignals(contents),
+    dispatch: async () => {
+      await sendKeyAlong(contents, input.route, input.key);
+      return true;
+    },
+  });
+  input.onInputEffect(effect);
+  return {
+    requestId: input.requestId,
+    ok: true,
+    result: {
+      command: "keypress",
+      browserId,
+      key: input.key,
+      ...input.aimedAt,
+      ...(effect ? { effect: describeInputEffect(effect, "key") } : {}),
+    },
+  };
+}
+
 async function executeKeypress(
   requestId: string,
   workspaceId: string | undefined,
@@ -3338,6 +3437,7 @@ async function executeKeypress(
   key: string,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
+  onInputEffect: CommandHandlerContext["onInputEffect"],
 ): Promise<AutomationCommandPayload> {
   const target = resolveTabTarget({ requestId, workspaceId, browserId, registry });
   if ("ok" in target) {
@@ -3373,35 +3473,34 @@ async function executeKeypress(
     if (route.kind === "unreachable") {
       return unreachableFocusFailure(requestId, "browser_keypress");
     }
-    if (ACTIVATION_KEYS.has(key)) {
-      // Armed after focusing, so moving focus to the element is not counted as the key's effect.
-      const observed = await observeInputEffectToCommit(target.contents, {
+    if (isActivationKey(key)) {
+      return pressActivationKey({
+        requestId,
+        target,
+        route,
+        key,
         page: refTarget.page,
         elementExpression,
-        signals: inputEffectSignals(target.contents),
-        dispatch: async () => {
-          await sendKeyAlong(target.contents, route, key);
-          return true;
-        },
+        aimedAt: { ref, x: actionable.target.point.x, y: actionable.target.point.y },
+        onInputEffect,
       });
-      return {
-        requestId,
-        ok: true,
-        result: {
-          command: "keypress",
-          browserId: target.browserId,
-          key,
-          ref,
-          ...(actionable?.ok ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
-          ...(observed.effect ? { effect: describeInputEffect(observed.effect, "key") } : {}),
-        },
-      };
     }
     await sendKeyAlong(target.contents, route, key);
   } else {
     const route = await keyboardRoute(target.contents, undefined);
     if (route.kind === "unreachable") {
       return unreachableFocusFailure(requestId, "browser_keypress");
+    }
+    if (isActivationKey(key) && route.kind === "tab") {
+      return pressActivationKey({
+        requestId,
+        target,
+        route,
+        key,
+        page: target.contents,
+        elementExpression: FOCUSED_ELEMENT_EXPRESSION,
+        onInputEffect,
+      });
     }
     await sendKeyAlong(target.contents, route, key);
   }

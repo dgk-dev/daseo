@@ -124,6 +124,14 @@ class FakeBrowserBridge {
     return this.resizePopupResult;
   };
 
+  /** Delta 182: whether the tab's page took the size; main measures it. */
+  public tabSizeOutcome: "applied" | "not-applied" | "unknown" = "applied";
+  public readonly settledTabSizes: Array<{ browserId: string; width: number; height: number }> = [];
+  public settleTabSize = async (input: { browserId: string; width: number; height: number }) => {
+    this.settledTabSizes.push(input);
+    return this.tabSizeOutcome;
+  };
+
   /** Delta 160: main's `browser.maxAgentTabsPerWorkspace`; null makes the app use its default. */
   public agentTabLimitSetting: number | null = null;
 
@@ -622,6 +630,31 @@ describe("mountBrowserAutomationHandler", () => {
       height: 768,
     });
     expect(browser.browser.executedRequests).toHaveLength(1);
+  });
+
+  test("browser_resize fails when the tab's page kept its old size (delta 182)", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({ serverId: "server-1" });
+    browser.receive(browserNewTabRequest());
+    await flushAsyncWork();
+    const { browserId } = newTabResultFrom(browser.client.payloadAt(0));
+    browser.browser.tabSizeOutcome = "not-applied";
+
+    browser.receive(browserResizeRequest(browserId, { mobile: true }));
+    await waitForRegistrationTimeout();
+
+    expect(browser.browser.settledTabSizes).toEqual([{ browserId, width: 1024, height: 768 }]);
+    expect(browser.client.payloadAt(1)).toMatchObject({
+      ok: false,
+      error: {
+        code: "browser_timeout",
+        message: expect.stringContaining("did not take the size 1024x768"),
+        retryable: true,
+      },
+    });
+    expect(browser.browser.executedRequests.map((entry) => entry.command.command)).not.toContain(
+      "resize",
+    );
   });
 
   test("browser_resize sends device emulation to the desktop host and turns it off later", async () => {

@@ -1095,6 +1095,31 @@ describe("registerBrowserTools", () => {
     );
   });
 
+  test("a settle names requests it did not wait for because they were open too long (delta 182)", async () => {
+    const harness = new BrowserToolHarness();
+    harness.broker.setResponse({
+      requestId: "req-settle",
+      ok: true,
+      result: {
+        command: "settle",
+        browserId: BROWSER_ID,
+        settled: true,
+        elapsedMs: 10_210,
+        inflightRequests: 1,
+      },
+    });
+
+    const response = await harness.execute("browser_wait", {
+      browserId: BROWSER_ID,
+      settled: true,
+      timeoutMs: 20_000,
+    });
+
+    expect(response.content[0]?.text).toBe(
+      "Browser wait matched settled: the page settled in 10210ms, not waiting for 1 request open for over 10s.",
+    );
+  });
+
   test("wait settled that times out is a browser_timeout naming what kept the page busy (delta 104)", async () => {
     const harness = new BrowserToolHarness();
     harness.broker.setResponse({

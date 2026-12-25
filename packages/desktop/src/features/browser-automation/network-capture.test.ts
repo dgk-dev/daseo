@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_BODY_CHARS,
   MAX_CAPTURED_REQUESTS,
@@ -26,6 +26,7 @@ function sent(
     postData?: string;
     hasPostData?: boolean;
     timestamp?: number;
+    initialPriority?: string;
     redirectResponse?: Record<string, unknown>;
   } = {},
 ): [string, Record<string, unknown>] {
@@ -39,6 +40,7 @@ function sent(
         headers: input.headers ?? {},
         ...(input.postData !== undefined ? { postData: input.postData } : {}),
         ...(input.hasPostData ? { hasPostData: true } : {}),
+        ...(input.initialPriority ? { initialPriority: input.initialPriority } : {}),
       },
       type: input.type ?? "Fetch",
       timestamp: input.timestamp ?? 100,
@@ -314,6 +316,123 @@ describe("TabNetworkCapture", () => {
 
     await tracker.release();
     expect(commands.map(([method]) => method)).toEqual(["Network.enable", "Network.disable"]);
+  });
+
+  it("tells streams, background, and long-open requests from what the page waits for (delta 182)", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    try {
+      const { capture } = captureWith({});
+      const tracker = await capture.trackInflightRequests();
+      const none = { from: 0, to: 0 };
+      deliver(capture, [
+        sent("list", { type: "Fetch", initialPriority: "High" }),
+        sent("script", { type: "Script", initialPriority: "Low" }),
+        sent("prefetch", { type: "Fetch", initialPriority: "Low" }),
+        sent("hinted", { type: "Other", headers: { "Sec-Purpose": "prefetch;prerender" } }),
+        sent("beacon", { type: "Ping" }),
+        sent("events", { type: "EventSource" }),
+        sent("fetched-events", { type: "Fetch" }),
+        received("fetched-events", 200, "text/event-stream"),
+      ]);
+      expect(tracker.inflight()).toBe(7);
+      const quiet = { longOpen: 0, earlierBackground: 0 };
+      expect(tracker.requests(none)).toEqual({ ...quiet, waiting: 2, sent: 3 });
+      // Sent by the action itself: the page may be waiting for its own prefetch.
+      expect(tracker.requests({ from: 900, to: 1_001 })).toEqual({ ...quiet, waiting: 5, sent: 3 });
+      // Open since before the action.
+      expect(tracker.requests({ from: 1_500, to: 1_600 })).toEqual({
+        waiting: 2,
+        longOpen: 0,
+        sent: 3,
+        earlierBackground: 3,
+      });
+
+      vi.setSystemTime(12_000);
+      deliver(capture, [finished("script")]);
+      expect(tracker.requests({ from: 1_500, to: 1_600 })).toEqual({
+        waiting: 0,
+        longOpen: 1,
+        sent: 3,
+        earlierBackground: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hold a page for what cannot bring it text (delta 182)", async () => {
+    const { capture } = captureWith({});
+    const tracker = await capture.trackInflightRequests();
+    const counts = () => tracker.requests({ from: 0, to: 0 });
+    const headers = (mode: string, dest: string) => ({
+      "Sec-Fetch-Mode": mode,
+      "Sec-Fetch-Dest": dest,
+    });
+    deliver(capture, [
+      sent("picture", { type: "Image" }),
+      sent("video", { type: "Media" }),
+      sent("font", { type: "Font" }),
+      sent("ad", { type: "Fetch", initialPriority: "High" }),
+      [
+        "Network.requestWillBeSentExtraInfo",
+        { requestId: "ad", headers: headers("no-cors", "empty") },
+      ],
+      sent("pixel", { type: "Fetch" }),
+      received("pixel", 200, "image/gif"),
+    ]);
+    expect(counts()).toMatchObject({ waiting: 0 });
+
+    deliver(capture, [
+      sent("list", { type: "XHR" }),
+      [
+        "Network.requestWillBeSentExtraInfo",
+        { requestId: "list", headers: headers("cors", "empty") },
+      ],
+      received("list"),
+      sent("script", { type: "Script" }),
+      [
+        "Network.requestWillBeSentExtraInfo",
+        { requestId: "script", headers: headers("no-cors", "script") },
+      ],
+      sent("frame", { type: "Document" }),
+    ]);
+    expect(counts()).toMatchObject({ waiting: 3 });
+    // Another site's frame: its loadingFinished goes to the frame's own process.
+    deliver(capture, [
+      ["Network.responseReceived", { requestId: "frame", type: "Document", response: {} }],
+    ]);
+    expect(counts()).toMatchObject({ waiting: 2 });
+  });
+
+  it("keeps counting open prefetches after a release until they end (delta 182)", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    try {
+      const { capture, commands } = captureWith({});
+      const first = await capture.trackInflightRequests();
+      deliver(capture, [
+        sent("a", { initialPriority: "Low" }),
+        sent("b", { initialPriority: "Low" }),
+      ]);
+      await first.release();
+      expect(commands.map(([method]) => method)).toEqual(["Network.enable"]);
+
+      const click = await capture.trackInflightRequests();
+      expect(click.requests({ from: 2_000, to: 2_001 }).earlierBackground).toBe(2);
+      deliver(capture, [finished("a")]);
+      await click.release();
+      expect(commands).toHaveLength(1);
+      deliver(capture, [finished("b")]);
+      expect(commands.map(([method]) => method)).toEqual(["Network.enable", "Network.disable"]);
+
+      // One that never ends is given up after ten seconds.
+      const second = await capture.trackInflightRequests();
+      deliver(capture, [sent("c", { initialPriority: "Low" })]);
+      await second.release();
+      await vi.advanceTimersByTimeAsync(10_100);
+      expect(commands.at(-1)?.[0]).toBe("Network.disable");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the domain on for a running capture or another watcher", async () => {
