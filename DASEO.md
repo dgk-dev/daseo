@@ -5131,6 +5131,33 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/app/src/agent-stream/strategy-native.tsx`,
        `packages/app/src/composer/input/input.tsx`,
        `packages/app/src/timeline/viewed-timeline-sync.ts`, `patches/`.
+178. **Attached photos keep the order the owner gave them, and show it as numbers** (delta 181) — the
+     owner's request on 2026-12-25: "the first image …, number 3 …" must mean the same photo in the
+     composer, in the sent message, and for the agent.
+     - **Number.** It is the image's position in the sent `images` list, a browser element's
+       screenshot included. `getSubmittedImage` decides what enters that list for the submit split,
+       the tray, and the sent message alike. A single image shows none. A sent message with a
+       missing preview shows none either: present images are listed first there, so a position would
+       be a guess. That is the case on another device and after an app restart.
+     - **Picker (phone).** `orderedSelection: true`: Android numbers the taps too, although
+       expo-image-picker documents it for iOS only. Photos over the image budget still go up as
+       files, without a number.
+     - **Drag.** Images reorder among themselves; every other attachment keeps its place. Web:
+       dnd-kit with `rectSortingStrategy`; Shift+Arrow moves the focused image, because dnd-kit's
+       keyboard sensor starts on Enter and Space, which open it. Phone: a long press on one gesture
+       that belongs to the tray, not to the image, so an image that moves or goes away cannot take
+       the touch with it; the remove button's corner never starts a drag.
+     - **Drop (phone).** The tray is laid out in the new order during the drag and a preview follows
+       the finger. The preview is unmounted by the commit that shows the image in its slot. Hiding
+       it from the UI thread left one frame without the image.
+     - **Concurrent edits.** The list changes only at the drop, as one move on the draft as it is
+       then, so an import that finished or a synced draft (delta 139) that arrived meanwhile is kept.
+       Locking the composer or removing the dragged image ends the drag.
+     - **Checks.** `image-order.test.ts` (numbers against the submit split), `tray-geometry.test.ts`,
+       `tray.web.test.tsx`, `use-image-attachment-picker.test.ts`,
+       `e2e/browser/composer-image-order.spec.ts` (compares image bytes).
+     - **Key files:** `packages/app/src/composer/attachments/{image-order,tray.web,tray.native,tray-geometry}`,
+       `packages/app/src/components/attachment-pill.tsx`.
 
 ## Build & ship (Mac mini)
 

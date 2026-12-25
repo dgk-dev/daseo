@@ -78,6 +78,15 @@ describe("image-attachment-picker", () => {
     ]);
   });
 
+  it("keeps the picker's order", async () => {
+    const uris = ["file:///c.png", "data:image/png;base64,AAEC", "file:///a.png"];
+    const result = await normalizePickedImageAssets(
+      uris.map((uri, index) => ({ uri, mimeType: "image/png", fileName: `${index}.png` })),
+    );
+    expect(result.map((image) => image.fileName)).toEqual(["0.png", "1.png", "2.png"]);
+    expect(result.map((image) => image.source.kind)).toEqual(["file_uri", "blob", "file_uri"]);
+  });
+
   it("converts data urls into blob sources when no file path exists", async () => {
     const result = await normalizePickedImageAssets([
       {

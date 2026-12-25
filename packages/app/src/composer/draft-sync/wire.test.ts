@@ -64,6 +64,21 @@ describe("composer draft wire mapping", () => {
     });
   });
 
+  it("carries an image order to the other device as a changed draft", () => {
+    const second: UserComposerAttachment = {
+      ...uploadedImage,
+      metadata: {
+        ...uploadedImage.metadata,
+        id: "img9",
+        hostUpload: { uploadId: "upload_y", mimeType: "image/png", thumbnail: null },
+      },
+    };
+    const before = { text: "hi", attachments: [uploadedImage, file, second] };
+    const after = { text: "hi", attachments: [second, file, uploadedImage] };
+    expect(wireDraftKey(toWireDraft(after))).not.toBe(wireDraftKey(toWireDraft(before)));
+    expect(fromWireDraft(toWireDraft(after), before, "srv").attachments).toEqual(after.attachments);
+  });
+
   it("shows another device's image as a host upload with its thumbnail", () => {
     const wire = toWireDraft({ text: "hi", attachments: [uploadedImage, file, workspaceFile] });
     const draft = fromWireDraft(wire, undefined, "srv");

@@ -177,6 +177,9 @@ export function useImageAttachmentPicker(
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"] as ImagePicker.MediaType[],
         allowsMultipleSelection: true,
+        // Daseo delta 181: the picker numbers the taps and returns the photos in that order. Works
+        // on Android too (ImageLibraryContract.kt), although its docs name iOS only.
+        orderedSelection: true,
         quality: 0.8,
       });
 

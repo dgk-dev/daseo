@@ -42,6 +42,38 @@ vi.mock("@/hooks/image-attachment-picker", () => ({
 
 import { useImageAttachmentPicker } from "./use-image-attachment-picker";
 
+describe("useImageAttachmentPicker order", () => {
+  it("asks the picker for the tapped order and returns the photos in it", async () => {
+    mocks.launch.mockReset();
+    mocks.readBytes.mockReset();
+    mocks.readBytes.mockResolvedValue(new Uint8Array([1]));
+    const photo = (name: string) => ({
+      uri: `file:///${name}.jpg`,
+      fileName: `${name}.jpg`,
+      width: 100,
+      height: 100,
+    });
+    const oversized = { ...photo("big"), width: 16_384, height: 12_288 };
+    mocks.launch.mockResolvedValue({
+      canceled: false,
+      assets: [photo("c"), oversized, photo("a"), photo("b")],
+    });
+    const { result } = renderHook(() => useImageAttachmentPicker());
+
+    let picked: Awaited<ReturnType<typeof result.current.pickImages>> = null;
+    await act(async () => {
+      picked = await result.current.pickImages();
+    });
+
+    expect(mocks.launch).toHaveBeenCalledWith(
+      expect.objectContaining({ allowsMultipleSelection: true, orderedSelection: true }),
+    );
+    expect(picked).toMatchObject(
+      ["c", "a", "b"].map((name) => ({ source: { uri: `file:///${name}.jpg` } })),
+    );
+  });
+});
+
 describe("useImageAttachmentPicker isProcessingSelection", () => {
   beforeEach(() => {
     mocks.launch.mockReset();

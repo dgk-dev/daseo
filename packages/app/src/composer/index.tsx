@@ -4,6 +4,7 @@ import {
   Pressable,
   Text,
   StyleSheet as RNStyleSheet,
+  type AccessibilityActionEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import type { TFunction } from "i18next";
@@ -135,7 +136,10 @@ import type {
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import type { PickedFile } from "@/attachments/picked-file";
+import { moveImageAttachment } from "@/composer/attachments/image-order";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
+import { AttachmentTray } from "@/composer/attachments/tray";
+import type { AttachmentTrayPill } from "@/composer/attachments/tray.types";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { droppedItemsToPickedFiles } from "@/composer/attachments/drop";
@@ -358,43 +362,13 @@ function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
   );
 }
 
-interface RenderAttachmentTrayArgs {
-  selectedAttachments: ComposerAttachment[];
-  isComposerLocked: boolean;
-  handleOpenAttachment: (attachment: ComposerAttachment) => void;
-  handleRemoveAttachment: (index: number) => void;
-  labels: {
-    openImage: string;
-    removeImage: string;
-    removeFile: string;
-    openGithub: (kind: string, numberLabel: string) => string;
-    removeGithub: (kind: string, numberLabel: string) => string;
-  };
-}
-
-function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | null {
-  const {
-    selectedAttachments,
-    isComposerLocked,
-    handleOpenAttachment,
-    handleRemoveAttachment,
-    labels,
-  } = args;
-  if (selectedAttachments.length === 0) return null;
-  return (
-    <View style={styles.attachmentTray} testID="composer-attachment-tray">
-      {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
-      )}
-    </View>
-  );
+interface ComposerAttachmentLabels {
+  openImage: string;
+  removeImage: string;
+  removeFile: string;
+  numbered: (label: string, number: number) => string;
+  openGithub: (kind: string, numberLabel: string) => string;
+  removeGithub: (kind: string, numberLabel: string) => string;
 }
 
 interface RenderQueueTrackArgs {
@@ -439,17 +413,15 @@ function renderQueueTrack(args: RenderQueueTrackArgs): ReactElement | null {
   );
 }
 
-interface RenderComposerAttachmentPillArgs {
-  attachment: ComposerAttachment;
-  index: number;
+interface RenderComposerAttachmentPillArgs extends AttachmentTrayPill {
   disabled: boolean;
   onOpen: (attachment: ComposerAttachment) => void;
   onRemove: (index: number) => void;
-  labels: RenderAttachmentTrayArgs["labels"];
+  labels: ComposerAttachmentLabels;
 }
 
 function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): ReactElement {
-  const { attachment, index, disabled, onOpen, onRemove, labels } = args;
+  const { attachment, index, imageNumber, disabled, onOpen, onRemove, labels } = args;
   if (attachment.kind === "image") {
     return (
       <ImageAttachmentPill
@@ -459,7 +431,13 @@ function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): R
         disabled={disabled}
         onOpen={onOpen}
         onRemove={onRemove}
-        openLabel={labels.openImage}
+        imageNumber={imageNumber}
+        isLifted={args.isLifted}
+        onMoveEarlier={args.onMoveEarlier}
+        onMoveLater={args.onMoveLater}
+        openLabel={
+          imageNumber === null ? labels.openImage : labels.numbered(labels.openImage, imageNumber)
+        }
         removeLabel={labels.removeImage}
       />
     );
@@ -492,6 +470,7 @@ function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): R
     return composerWorkspaceAttachment.renderPill({
       attachment,
       index,
+      imageNumber,
       disabled,
       onOpen,
       onRemove,
@@ -770,9 +749,8 @@ function QueuedMessageRow({ item, onEdit, onSendNow, onDiscard, labels }: Queued
   );
 }
 
-interface ImageAttachmentPillProps {
+interface ImageAttachmentPillProps extends Omit<AttachmentTrayPill, "attachment"> {
   attachment: Extract<ComposerAttachment, { kind: "image" }>;
-  index: number;
   disabled: boolean;
   onOpen: (attachment: ComposerAttachment) => void;
   onRemove: (index: number) => void;
@@ -783,18 +761,44 @@ interface ImageAttachmentPillProps {
 function ImageAttachmentPill({
   attachment,
   index,
+  imageNumber,
+  isLifted,
+  onMoveEarlier,
+  onMoveLater,
   disabled,
   onOpen,
   onRemove,
   openLabel,
   removeLabel,
 }: ImageAttachmentPillProps) {
+  const { t } = useTranslation();
   const handleOpen = useCallback(() => {
     onOpen(attachment);
   }, [onOpen, attachment]);
   const handleRemove = useCallback(() => {
     onRemove(index);
   }, [onRemove, index]);
+  const canMoveEarlier = onMoveEarlier !== null;
+  const canMoveLater = onMoveLater !== null;
+  // Screen readers on the phone cannot drag; the web tray takes Shift+Arrow instead.
+  const accessibilityActions = useMemo(
+    () => [
+      ...(canMoveEarlier
+        ? [{ name: "moveEarlier", label: t("composer.attachments.moveImageEarlier") }]
+        : []),
+      ...(canMoveLater
+        ? [{ name: "moveLater", label: t("composer.attachments.moveImageLater") }]
+        : []),
+    ],
+    [canMoveEarlier, canMoveLater, t],
+  );
+  const handleAccessibilityAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (event.nativeEvent.actionName === "moveEarlier") onMoveEarlier?.();
+      if (event.nativeEvent.actionName === "moveLater") onMoveLater?.();
+    },
+    [onMoveEarlier, onMoveLater],
+  );
   return (
     <AttachmentPill
       testID="composer-image-attachment-pill"
@@ -803,6 +807,10 @@ function ImageAttachmentPill({
       openAccessibilityLabel={openLabel}
       removeAccessibilityLabel={removeLabel}
       disabled={disabled}
+      imageNumber={imageNumber}
+      isLifted={isLifted}
+      accessibilityActions={accessibilityActions}
+      onAccessibilityAction={handleAccessibilityAction}
     >
       <AttachmentThumbnail metadata={attachment.metadata} />
     </AttachmentPill>
@@ -2006,6 +2014,15 @@ export function Composer({
     [githubAutoAttach, removeAttachment, selectedAttachments, setSelectedAttachments],
   );
 
+  // The move is applied to the draft as it is when it arrives, so an image that finished importing
+  // or a draft synced from another device during the drag is kept.
+  const handleMoveImage = useCallback(
+    (key: string, position: number) => {
+      setSelectedAttachments((prev) => moveImageAttachment(prev, key, position));
+    },
+    [setSelectedAttachments],
+  );
+
   const handleOpenAttachment = useCallback(
     (attachment: ComposerAttachment) => {
       openComposerAttachment({
@@ -2625,24 +2642,41 @@ export function Composer({
     [isComposerLocked],
   );
 
+  const attachmentLabels = useMemo<ComposerAttachmentLabels>(
+    () => ({
+      openImage: t("composer.attachments.openImage"),
+      removeImage: t("composer.attachments.removeImage"),
+      removeFile: t("composer.attachments.removeFile"),
+      numbered: (label, number) => t("composer.attachments.numbered", { label, number }),
+      openGithub: (kind, numberLabel) =>
+        t("composer.attachments.openGithub", { kind, number: numberLabel }),
+      removeGithub: (kind, numberLabel) =>
+        t("composer.attachments.removeGithub", { kind, number: numberLabel }),
+    }),
+    [t],
+  );
+  const renderAttachmentPill = useCallback(
+    (pill: AttachmentTrayPill) =>
+      renderComposerAttachmentPill({
+        ...pill,
+        disabled: isComposerLocked,
+        onOpen: handleOpenAttachment,
+        onRemove: handleRemoveAttachment,
+        labels: attachmentLabels,
+      }),
+    [attachmentLabels, handleOpenAttachment, handleRemoveAttachment, isComposerLocked],
+  );
   const attachmentTray = useMemo(
     () =>
-      renderAttachmentTray({
-        selectedAttachments,
-        isComposerLocked,
-        handleOpenAttachment,
-        handleRemoveAttachment,
-        labels: {
-          openImage: t("composer.attachments.openImage"),
-          removeImage: t("composer.attachments.removeImage"),
-          removeFile: t("composer.attachments.removeFile"),
-          openGithub: (kind: string, numberLabel: string) =>
-            t("composer.attachments.openGithub", { kind, number: numberLabel }),
-          removeGithub: (kind: string, numberLabel: string) =>
-            t("composer.attachments.removeGithub", { kind, number: numberLabel }),
-        },
-      }),
-    [handleOpenAttachment, handleRemoveAttachment, isComposerLocked, selectedAttachments, t],
+      selectedAttachments.length === 0 ? null : (
+        <AttachmentTray
+          attachments={selectedAttachments}
+          disabled={isComposerLocked}
+          onMoveImage={handleMoveImage}
+          renderPill={renderAttachmentPill}
+        />
+      ),
+    [handleMoveImage, isComposerLocked, renderAttachmentPill, selectedAttachments],
   );
 
   const queueList = useMemo(
@@ -2884,11 +2918,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   realtimeVoiceButtonActive: {
     backgroundColor: theme.colors.palette.green[600],
     borderColor: theme.colors.palette.green[800],
-  },
-  attachmentTray: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
   },
   tooltipRow: {
     flexDirection: "row",

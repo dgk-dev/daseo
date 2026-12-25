@@ -234,6 +234,7 @@ function useWorkspaceAttachmentBinding({
 interface RenderWorkspaceAttachmentPillArgs {
   attachment: WorkspaceComposerAttachment;
   index: number;
+  imageNumber: number | null;
   disabled: boolean;
   onOpen: (attachment: ComposerAttachment) => void;
   onRemove: (index: number) => void;
@@ -249,6 +250,7 @@ interface WorkspaceAttachmentPillProps extends Omit<
 function WorkspaceAttachmentPill({
   attachment,
   index,
+  imageNumber,
   disabled,
   onOpen,
   onRemove,
@@ -261,16 +263,27 @@ function WorkspaceAttachmentPill({
   const handleRemove = useCallback(() => {
     onRemove(index);
   }, [onRemove, index]);
+  const openLabel = getOpenAccessibilityLabel(attachment, t);
   return (
     <AttachmentPill
       testID={getPillTestID(attachment)}
       onOpen={handleOpen}
       onRemove={handleRemove}
-      openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
+      openAccessibilityLabel={
+        imageNumber === null
+          ? openLabel
+          : t("composer.attachments.numbered", { label: openLabel, number: imageNumber })
+      }
       removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
       disabled={disabled}
+      imageNumber={imageNumber}
     >
-      <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
+      <AttachmentLabel
+        icon={content.icon}
+        title={content.title}
+        subtitle={content.subtitle}
+        hasImageNumber={imageNumber !== null}
+      />
     </AttachmentPill>
   );
 }

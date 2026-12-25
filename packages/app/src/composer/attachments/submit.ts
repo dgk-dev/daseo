@@ -11,6 +11,7 @@ import {
 } from "@/utils/review-attachments";
 import { workspaceFileAttachmentToAgentAttachment } from "@/attachments/workspace-file";
 import { pluginResourceAttachmentToAgentAttachment } from "@/plugins/attachments";
+import { getSubmittedImage } from "./image-order";
 
 export type ComposerAttachmentSubmitFormat = "forge" | "legacy-github";
 
@@ -41,10 +42,9 @@ export function splitComposerAttachmentsForSubmit(
       : buildForgeAttachmentFromSearchItem;
 
   for (const attachment of attachments) {
-    if (attachment.kind === "image") {
-      images.push(attachment.metadata);
-      continue;
-    }
+    const image = getSubmittedImage(attachment);
+    if (image) images.push(image);
+    if (attachment.kind === "image") continue;
 
     if (attachment.kind === "file") {
       agentAttachments.push(attachment.attachment);
@@ -62,9 +62,6 @@ export function splitComposerAttachmentsForSubmit(
     }
 
     if (isWorkspaceAttachment(attachment)) {
-      if (attachment.kind === "browser_element" && attachment.attachment.screenshot) {
-        images.push(attachment.attachment.screenshot);
-      }
       const workspaceAttachment = workspaceAttachmentToSubmitAttachment(attachment);
       if (workspaceAttachment) {
         agentAttachments.push(workspaceAttachment);

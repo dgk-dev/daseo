@@ -90,6 +90,7 @@ import {
   getAgentAttachmentPillContent,
   getUnavailableImagePillContent,
 } from "@/attachments/attachment-pill-content";
+import { getSentImageNumber } from "@/composer/attachments/image-order";
 import { PlanCard } from "./plan-card";
 import { useToolCallSheet } from "./tool-call-sheet";
 import { ToolCallDetailsContent } from "./tool-call-details";
@@ -453,15 +454,25 @@ const UserMessageDeliveryLabel = memo(function UserMessageDeliveryLabel({
 interface UserMessageImagePillProps {
   image: UserMessageImageAttachment;
   onOpen: (image: UserMessageImageAttachment) => void;
-  accessibilityLabel: string;
+  imageNumber: number | null;
 }
 
-function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessageImagePillProps) {
+function UserMessageImagePill({ image, onOpen, imageNumber }: UserMessageImagePillProps) {
+  const { t } = useTranslation();
+  const openLabel = t("composer.attachments.openImage");
   const handlePress = useCallback(() => {
     onOpen(image);
   }, [onOpen, image]);
   return (
-    <AttachmentFrame onPress={handlePress} accessibilityLabel={accessibilityLabel}>
+    <AttachmentFrame
+      onPress={handlePress}
+      accessibilityLabel={
+        imageNumber === null
+          ? openLabel
+          : t("composer.attachments.numbered", { label: openLabel, number: imageNumber })
+      }
+      imageNumber={imageNumber}
+    >
       <AttachmentThumbnail metadata={image} />
     </AttachmentFrame>
   );
@@ -629,12 +640,12 @@ export const UserMessage = memo(function UserMessage({
           ) : null}
           {hasImages ? (
             <View style={imagePreviewContainerStyle}>
-              {images.map((image) => (
+              {images.map((image, index) => (
                 <UserMessageImagePill
                   key={image.id}
                   image={image}
                   onOpen={setLightboxMetadata}
-                  accessibilityLabel={t("composer.attachments.openImage")}
+                  imageNumber={getSentImageNumber({ index, imageCount, missingImageCount })}
                 />
               ))}
               {Array.from({ length: missingImageCount }, (_, index) => (

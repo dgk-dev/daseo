@@ -478,6 +478,22 @@ describe("pickAndPersistImages", () => {
     expect(result).toHaveLength(1);
   });
 
+  it("keeps the picked order when a later photo is saved first", async () => {
+    const persister = createFakePersister();
+    const persistFromFileUri = persister.persistFromFileUri;
+    persister.persistFromFileUri = async (input) => {
+      if (input.uri === "/tmp/c.jpg") await new Promise((resolve) => setTimeout(resolve, 5));
+      return { ...(await persistFromFileUri(input)), id: input.uri };
+    };
+    const uris = ["/tmp/c.jpg", "/tmp/a.jpg", "/tmp/b.jpg"];
+    const result = await pickAndPersistImages({
+      pickImages: async () =>
+        uris.map((uri) => ({ source: { kind: "file_uri" as const, uri }, mimeType: "image/jpeg" })),
+      persister,
+    });
+    expect(result.map((image) => image.id)).toEqual(uris);
+  });
+
   it("rolls back persisted siblings when one selected image cannot be saved", async () => {
     const persister = createFakePersister();
     persister.persistFromFileUri = async () => {
@@ -1199,6 +1215,25 @@ describe("editQueuedComposerMessage", () => {
     });
     expect(result).toBeNull();
     expect(queue.state.get("agent")).toHaveLength(1);
+  });
+
+  it("brings reordered images back from the queue in their order", async () => {
+    const attachments = ["c", "a", "b"].map((id) => ({
+      kind: "image" as const,
+      metadata: {
+        id,
+        mimeType: "image/png",
+        storageType: "web-indexeddb" as const,
+        storageKey: id,
+        createdAt: 0,
+      },
+    }));
+    const queue = createFakeQueue();
+    const outbox = createFakeOutbox();
+    const target = { serverId: "server", agentId: "agent", queue, outbox };
+    const { queued } = await queueComposerMessage({ ...target, text: "look", attachments });
+    const restored = await editQueuedComposerMessage({ ...target, messageId: queued?.id ?? "" });
+    expect(restored?.attachments).toEqual(attachments);
   });
 
   it("resolves an uncertain receipt as discarded before restoring the draft", async () => {
