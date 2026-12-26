@@ -238,7 +238,9 @@ describe("PiCliRuntime", () => {
         () => "stopped",
         (error: unknown) => error,
       );
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(1_700);
+      expect(child.killedSignals).toEqual([]);
+      await vi.advanceTimersByTimeAsync(100);
       expect(child.killedSignals).toEqual(["SIGTERM"]);
       await expect(abort).resolves.toBe("stopped");
       expect(exits).toEqual(["process_exit"]);
@@ -258,7 +260,7 @@ describe("PiCliRuntime", () => {
     const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
     try {
       const rejection = expect(session.abort()).rejects.toThrow("termination was not confirmed");
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(4_800);
       expect(child.killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
       await rejection;
     } finally {

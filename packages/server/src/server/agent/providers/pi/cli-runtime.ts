@@ -43,7 +43,12 @@ const DEFAULT_COMMANDS_RPC_NAME = "get_commands";
  */
 const PI_PROMPT_REQUEST_TIMEOUT_MS = JSONL_RPC_NO_TIMEOUT;
 const PI_COMPACT_REQUEST_TIMEOUT_MS = JSONL_RPC_NO_TIMEOUT;
-const PI_ABORT_REQUEST_TIMEOUT_MS = 1_000;
+/**
+ * Pi answers an abort once it is idle, and right after a send its extensions can still be busy for
+ * more than a second. Killing it then also ends its background waits without a word. It stays
+ * below the manager's `INTERRUPT_SESSION_TIMEOUT_MS` (2 s).
+ */
+const PI_ABORT_REQUEST_TIMEOUT_MS = 1_800;
 
 export interface PiCliRuntimeOptions {
   logger: Logger;
