@@ -5555,7 +5555,8 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
   `node packages/desktop/scripts/daseo-activate-once.mjs /absolute/path/to/activate-daseo-<version>.sh`,
   after both artifacts are published: it runs the paired-release check first and queues the APK
   for the Fold after arming (see "Product version policy").
-  The launcher removes any ambient `FORCE_NOW` inherited through an older Daseo process; pass the
+  The launcher removes any ambient `FORCE_NOW` and `DASEO_PHONE_ADB` inherited through an older
+  Daseo process (the new app hands its environment to every session); pass the
   explicit `--force-now` flag only after immediate restart approval. It detaches one unsupervised
   process so it survives the current daemon stopping and
   exits permanently with the script. Never use `launchctl submit` or `KeepAlive` for activation;

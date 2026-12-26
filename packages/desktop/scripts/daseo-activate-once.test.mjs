@@ -26,11 +26,11 @@ describe("Daseo one-shot activation", () => {
     const pid = launchDaseoActivationOnce({
       scriptPath,
       spawnProcess,
-      inheritedEnv: { PATH: "/usr/bin", FORCE_NOW: "1" },
+      inheritedEnv: { PATH: "/usr/bin", FORCE_NOW: "1", DASEO_PHONE_ADB: "/usr/bin/false" },
     });
 
-    // Then: one unsupervised zsh process owns the activation and inherited force state cannot
-    // bypass the script's idle gate.
+    // Then: one unsupervised zsh process owns the activation, inherited force state cannot bypass
+    // the script's idle gate, and a one-run adb override does not reach the new app.
     expect(pid).toBe(4242);
     expect(spawnProcess).toHaveBeenCalledOnce();
     expect(spawnProcess).toHaveBeenCalledWith("/bin/zsh", [scriptPath], {

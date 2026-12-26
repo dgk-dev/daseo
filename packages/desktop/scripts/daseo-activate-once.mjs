@@ -33,6 +33,9 @@ export function launchDaseoActivationOnce({
   }
 
   const env = { ...inheritedEnv };
+  // The new app, its daemon, and every session inherit this environment. A test adb meant for one
+  // arming run stayed in all of them, so later phone installs read as "not reachable" (2026-12-27).
+  delete env.DASEO_PHONE_ADB;
   // The activation script runs the repository's activation gate with this Node (delta 44).
   env.DASEO_NODE ??= process.execPath;
   if (forceNow) {
