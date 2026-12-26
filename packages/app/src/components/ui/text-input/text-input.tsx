@@ -95,6 +95,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           if (input) {
             replaceNativeInputText(input, nextText, selection);
           }
+          // A replacement sent from an effect (a draft synced from another device) follows a render
+          // that still carried the old text as `defaultValue`. Fabric runs the command before that
+          // render's mount items, so the old text would land last and stay on screen.
+          bumpTextRevision();
         },
         reset: () => {
           textRef.current = "";

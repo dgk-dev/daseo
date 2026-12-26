@@ -126,6 +126,17 @@ describe("native composer input (Daseo delta 159)", () => {
     expect(first.props.defaultValue).toBe("긴 프롬프트\n둘째 줄");
   });
 
+  it("carries a replacement as the input's text, so the render before it cannot leave the old one", () => {
+    const handle = renderInput(vi.fn(), { initialValue: "맥에서 쓴 앞부분" });
+    const first = latest();
+
+    act(() => handle.current?.replaceText("맥에서 쓴 앞부분과 뒷부분"));
+
+    expect(latest()).toBe(first);
+    expect(first.replaceText).toHaveBeenCalledWith("맥에서 쓴 앞부분과 뒷부분", 14, 14);
+    expect(first.props.defaultValue).toBe("맥에서 쓴 앞부분과 뒷부분");
+  });
+
   it("reset swaps in a new empty input and carries focus to it", () => {
     const onChangeText = vi.fn();
     const handle = renderInput(onChangeText);

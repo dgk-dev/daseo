@@ -4123,7 +4123,13 @@ history-query-worker,history-query-protocol,history-search-service,history-index
      so later sends did not reach the logged native-clear branch. (Delta 178: the text itself was
      clearing, 19 of 19 emulator sends on 0.5.193; the log line was cancelled whenever the
      focus callback changed identity, and the prompt that seemed to stay was the composer stranded
-     at the open-keyboard offset.) - **Key
+     at the open-keyboard offset.) - **A replacement
+     renders too (2026-12-27).** Text written on the Mac showed one update behind in a chat open on
+     the phone until its input was tapped (Fold 7, 0.5.204): a synced draft renders the composer
+     first and sends its replace command from an effect, and since the per-edit render that first
+     render carries the old text as `defaultValue`. Fabric runs the command before the render's
+     mount items, so the old text landed last. `replaceText` now renders the leaf again. The draft
+     itself was always right. - **Key
      files:** `packages/app/src/components/ui/text-input/{text-input.tsx,types.ts}`,
      `packages/app/src/composer/input/input.tsx`, test `text-input.native.test.tsx`.
 
