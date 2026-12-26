@@ -17,6 +17,7 @@ import {
   isEditingKeyInput,
   type BrowserTabDiscardBlockReason,
 } from "./discard.js";
+import { getPressGuard } from "../browser-automation/press-guard.js";
 import { FocusEmulationHold } from "./popup-painting.js";
 import { restoreDiscardedBrowserContents } from "./restore.js";
 import { measureProcessFootprints } from "./renderer-footprint.js";
@@ -668,8 +669,13 @@ export function preparePaseoBrowserWebContents(
   focusEmulationHoldsByWebContentsId.set(webContentsId, focusHold);
   browserTabLifecycle.track(toLifecycleTarget(contents, discardable, focusHold, popup));
   if (discardable) {
+    const hostId = contents.hostWebContents?.id;
     discardable.on("before-input-event", (_event, input) => {
       if (isEditingKeyInput(input)) markEditedByInputEvent(webContentsId);
+      // Delta 187: no agent press while the person types into a page either.
+      if (input.type === "keyDown" && !runningAgentCommands.has(webContentsId) && hostId) {
+        getPressGuard().notePersonKey(hostId);
+      }
     });
     // The context menu's Cut and Paste edit a field without a key press.
     discardable.on("context-menu", (_event, params) => {
@@ -716,6 +722,18 @@ export function setPaseoBrowserPresented(input: {
   if (input.presented) presentedBrowserKeys.add(key);
   else presentedBrowserKeys.delete(key);
   syncPresentationHold(input.hostWebContentsId, input.browserId);
+}
+
+/** Delta 187: the page keeps its focus through an agent's press; resolves once it is told so. */
+export async function holdPaseoBrowserPageFocus(webContentsId: number): Promise<void> {
+  const hold = focusEmulationHoldsByWebContentsId.get(webContentsId);
+  hold?.setPressed(true);
+  await hold?.whenSettled();
+}
+
+/** The person took the tab: it has real focus from here on. */
+export function releasePaseoBrowserPageFocus(webContentsId: number): void {
+  focusEmulationHoldsByWebContentsId.get(webContentsId)?.setPressed(false);
 }
 
 /** Popup targets are native views; main knows their visibility directly. */

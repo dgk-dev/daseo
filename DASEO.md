@@ -5438,6 +5438,51 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/app/src/screens/workspace/workspace-screen.tsx`. Checks: the tests beside them and
        `packages/app/e2e/browser/sidebar-now-line.spec.ts` (`NOW_LINE_SHOTS_DIR` saves pictures).
 
+184. **An agent's click is a real click in every tab, and the person typing notices nothing** (delta 187) —
+     PO 2026-12-26: "한국 사이트 특성상 클릭이나 타이핑 어려운것들도 지난 내역들 싹다 봐서 개선할 것 또
+     있나". In a tab nobody was in, every click was made by page script (`isTrusted` false), which
+     security keypads, some date boxes and maps ignore. A real press takes the keyboard into the
+     clicked tab, so it was only used where the person already was. The idea of the focus guard is
+     upstream #11158; the mechanism is our own, because theirs refuses the click while an input
+     method composes and proves itself with synthetic typing.
+     - **The guard.** Main asks the app page before each press; the page refuses while a key came in
+       the last second, a composition is open, a mouse button is held, or the person is in another
+       tab's page. Otherwise it gives the keyboard back about a millisecond after the press and stops
+       the focus events at the window, so the composer keeps its popover, selection and scroll. A
+       press waits up to 1.5 s for a free moment, then makes the page-made click of before, and the
+       result says "page-made click because …".
+     - **Measured first.** `webContents.focus()` on the host does not take the keyboard back, though
+       typing sent with `sendInputEvent` looks as if it did; focus given back inside the blur event
+       does nothing. Without the rule, clicks during Hangul typing turned 한글입력 into ㅎㅏㄴㄱㅡㄹ….
+     - **Where a real press is not made.** The element is clipped or lets clicks through (page-made
+       events still reach it, delta 24), a `<select>` (it would open a native list on the owner's
+       screen), and the browser's own drag and drop. A covered element still fails and names the
+       cover. An agent's right click no longer opens the app's context menu.
+     - **Cross-origin frames.** A press goes through the frame's own DevTools target: the tab's own
+       mouse events do not reach a frame of a parked tab. Hover too, and `browser_drag` now takes
+       two refs of one such frame.
+     - **A tab on screen beside the composer** keeps reporting focus after an agent's press, or the
+       menu it opened would close; the person's click into the tab ends that.
+     - **Typing.** A named field that put its old value back gets the text once more key by key, and
+       the command fails when that did not help either; a focusable box that is no text input gets
+       keys. The browser's own date and time boxes are left out (their key order is the locale's).
+     - **Upload.** A control without a file input is pressed and the file chooser it opens is
+       answered instead of shown.
+     - **Tabs a page opens.** `window.open` without window features was handled only by the workspace
+       on screen, so an agent elsewhere was told "opened a new tab" and never found it (WEHAGO's
+       voucher window, 2026-12-10). It now opens in its own workspace, and in the background when an
+       agent's input opened it, as popups already did.
+     - **Off switch.** `browser.realClicks: false` in `desktop-settings.json`, read at app start.
+     - **Checks.** `browser-real-clicks.electron.mjs` in the browser-tabs E2E: the same list in a
+       parked and a split-pane tab, with exact outcomes; with `PASEO_DESKTOP_BROWSER_REAL_KEYS=1`
+       real macOS keys and Hangul composition go into the composer while an agent clicks. `main.log`
+       has one `[browser-press]` line per click (`real` or `page-made` with the reason) and one per
+       return of the keyboard (`focus-back` with its time, `focus-lost`).
+     - **Key files:** `packages/app/src/desktop/browser/automation/press-guard.ts`,
+       `packages/desktop/src/features/browser-automation/{press-guard,element-press,file-chooser,typed-value,actionability,ipc,service}.ts`,
+       `packages/app/src/desktop/browser/new-tab-requests/index.ts`. The one-call security keypad
+       lives in pi-local (`extensions/browser-credential-broker/keypad.ts`).
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

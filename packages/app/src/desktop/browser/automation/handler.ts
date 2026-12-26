@@ -35,6 +35,11 @@ import {
   listUnseenAgentOpenedTabs,
 } from "@/desktop/browser/provenance/state";
 import { logBrowserTabStage } from "@/desktop/browser/tab-stage-log";
+import {
+  isHandledByWorkspaceScreen,
+  readDesktopBrowserNewTabRequest,
+} from "@/desktop/browser/new-tab-requests";
+import { installPressGuard } from "./press-guard";
 import { noteScreenshotFollowsPane } from "./screenshot-viewport";
 
 type BrowserAutomationExecuteRequest = Extract<
@@ -132,6 +137,7 @@ export const BROWSER_HOST_PING_TIMEOUT_MS = 2_000;
 export function mountBrowserAutomationHandler(
   options: BrowserAutomationHandlerOptions,
 ): () => void {
+  installPressGuard();
   const getHost = options.getHost ?? getDesktopHost;
   const sendStreamFrame = options.client.sendBrowserStreamFrame?.bind(options.client);
   const unsubscribeStreamFrames =
@@ -159,6 +165,7 @@ export function mountBrowserAutomationHandler(
       hostPingTimeoutMs: options.hostPingTimeoutMs ?? BROWSER_HOST_PING_TIMEOUT_MS,
     });
   });
+  const unsubscribeNewTabs = watchBackgroundNewTabs(options, getHost());
   // Delta 98: the desktop app closes agent-opened tabs nobody looked at (on by default, delta 160).
   const fetchAgent = options.client.fetchAgent?.bind(options.client);
   const fetchAgents = options.client.fetchAgents?.bind(options.client);
@@ -188,6 +195,7 @@ export function mountBrowserAutomationHandler(
       : undefined;
   return () => {
     unmountAutoClose?.();
+    unsubscribeNewTabs();
     unsubscribeStreamFrames?.();
     unsubscribe();
   };
@@ -910,6 +918,57 @@ function findWorkspaceBrowserTab(input: {
       })
     : null;
   return tab ? { workspaceKey, tabId: tab.tabId } : null;
+}
+
+function watchBackgroundNewTabs(
+  options: BrowserAutomationHandlerOptions,
+  host: DesktopHostBridge | null,
+): () => void {
+  const { serverId } = options;
+  if (!serverId) return () => {};
+  const subscription = host?.events?.on?.("browser-new-tab-request", (payload) =>
+    openRequestedTabInBackground({
+      payload,
+      serverId,
+      ensureResidentBrowserWebview:
+        options.ensureResidentBrowserWebview ?? ensureResidentBrowserWebviewDefault,
+    }),
+  );
+  return () => {
+    void Promise.resolve(subscription).then((dispose) => dispose?.());
+  };
+}
+
+/**
+ * Daseo delta 187: a tab a page opened for itself, when no workspace screen takes it: the page's
+ * workspace is not on screen, or an agent's input opened it. It belongs to the agent that was
+ * working in the page, so it closes with that agent's other unseen tabs.
+ */
+function openRequestedTabInBackground(input: {
+  payload: unknown;
+  serverId: string;
+  ensureResidentBrowserWebview: typeof ensureResidentBrowserWebviewDefault;
+}): void {
+  const request = readDesktopBrowserNewTabRequest(input.payload);
+  if (!request?.workspaceId || isHandledByWorkspaceScreen(input.payload)) return;
+  const source = findWorkspaceBrowserTab({
+    serverId: input.serverId,
+    workspaceId: request.workspaceId,
+    browserId: request.sourceBrowserId,
+  });
+  if (!source) return;
+  const { browserId, url } = createWorkspaceBrowser({ initialUrl: request.url });
+  useWorkspaceLayoutStore
+    .getState()
+    .openTabInBackground(source.workspaceKey, { kind: "browser", browserId });
+  const provenance = useBrowserProvenanceStore.getState();
+  const agentId = provenance.provenanceByBrowserId[request.sourceBrowserId]?.lastAgentId;
+  if (request.byAgent && agentId) provenance.agentOpened({ browserId, agentId });
+  input.ensureResidentBrowserWebview({ browserId, workspaceId: request.workspaceId, url });
+  logBrowserTabStage("page opened a tab in the background", {
+    browserId,
+    workspaceId: request.workspaceId,
+  });
 }
 
 async function openBrowserTabForRequest(params: {

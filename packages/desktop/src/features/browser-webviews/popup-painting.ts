@@ -33,13 +33,23 @@ export interface FocusEmulationHoldPort {
   setFocusEmulation(enabled: boolean): Promise<void>;
 }
 
-export function shouldHoldFocusEmulation(input: { awake: boolean; presented: boolean }): boolean {
-  return input.awake && !input.presented;
+export function shouldHoldFocusEmulation(input: {
+  awake: boolean;
+  presented: boolean;
+  pressed?: boolean;
+}): boolean {
+  return input.awake && (!input.presented || input.pressed === true);
 }
 
 export class FocusEmulationHold {
   private awake = false;
   private presented: boolean;
+  /**
+   * Delta 187: an agent pressed in a tab on screen while the person's keyboard was elsewhere. The
+   * page keeps its focus until the person clicks into the tab, or the menu the press opened would
+   * close when the keyboard goes back.
+   */
+  private pressed = false;
   /**
    * What the page was last told; null when unknown (a command failed). A debugger session starts
    * without focus emulation, so a new hold and a lost session both start from false.
@@ -64,7 +74,13 @@ export class FocusEmulationHold {
 
   /** The target is shown in the app window (true), or parked or in no pane (false). */
   public setPresented(presented: boolean): void {
+    if (presented !== this.presented) this.pressed = false;
     this.presented = presented;
+    this.sync();
+  }
+
+  public setPressed(pressed: boolean): void {
+    this.pressed = pressed;
     this.sync();
   }
 
@@ -92,7 +108,11 @@ export class FocusEmulationHold {
 
   private sync(): void {
     if (this.disposed) return;
-    const desired = shouldHoldFocusEmulation({ awake: this.awake, presented: this.presented });
+    const desired = shouldHoldFocusEmulation({
+      awake: this.awake,
+      presented: this.presented,
+      pressed: this.pressed,
+    });
     if (desired === this.applied) return;
     this.applied = desired;
     this.chain = this.chain.then(() => this.apply(desired));

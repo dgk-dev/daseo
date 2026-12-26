@@ -1,19 +1,28 @@
 import type { Rectangle } from "electron";
 import path from "node:path";
-import { app, ipcMain, nativeImage, webContents as electronWebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  nativeImage,
+  webContents as electronWebContents,
+} from "electron";
 import log from "electron-log/main";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserAutomationConsoleLogEntry } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { TabContents, BrowserRegistry } from "./service.js";
-import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
+import type { CdpInputStep, IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { collectElementStyles } from "./css-styles.js";
 import {
   findWebFrame,
   listTabFrames,
   planFrameInputSteps,
   sendFrameInputThroughTarget,
+  withFrameTarget,
   type WebFrameLike,
 } from "./frame-input.js";
+import { chooseFilesThroughPage } from "./file-chooser.js";
+import { getPressGuard, PRESS_GUARD_ANSWER_CHANNEL, type PressOutcome } from "./press-guard.js";
 import {
   clearPaseoBrowserClientHintOverride,
   setPaseoBrowserClientHintOverride,
@@ -60,6 +69,7 @@ import { logBrowserStage } from "./stage-log.js";
 import { startScreencast, stopScreencast } from "./screencast.js";
 import {
   clearPaseoBrowserAutomationActivity,
+  markPaseoBrowserAgentPress,
   markPaseoBrowserAutomationActivity,
 } from "./activity.js";
 import {
@@ -84,6 +94,7 @@ import {
   runPaseoBrowserCommandAs,
   reportPaseoBrowserTabs,
   getPaseoBrowserIdForWebContents,
+  holdPaseoBrowserPageFocus,
 } from "../browser-webviews/index.js";
 import { BROWSER_AUTOMATION_EDITING_COMMANDS } from "../browser-webviews/discard.js";
 
@@ -138,7 +149,18 @@ addPaseoBrowserFreezeExemption(
   (contentsId) => getPaseoBrowserPageDialogs(contentsId)?.current() != null,
 );
 
+// A page that answers its input late (a slow handler, a dialog it opened) does not hold the press.
+const PRESS_STEP_ANSWER_MS = 2_000;
+
+let realClicks = true;
+
+/** Delta 187: the desktop setting `browser.realClicks`. */
+export function setPaseoBrowserRealClicks(enabled: boolean): void {
+  realClicks = enabled;
+}
+
 interface IpcHandlerRegistry {
+  on?(channel: string, listener: (event: unknown, ...args: unknown[]) => void): unknown;
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
@@ -375,7 +397,23 @@ export function paseoBrowserTabUsesChromeIdentity(contentsId: number): boolean {
   return chromeIdentityTabs.usesChromeIdentity(contentsId);
 }
 
-export function adaptWebContents(contents: BrowserAutomationWebContents): TabContents {
+interface PressHostWebContents {
+  readonly id: number;
+  isDestroyed(): boolean;
+  send(channel: string, payload: unknown): void;
+}
+
+/** The app window a command came from, for a real press in one of its tabs (delta 187). */
+export interface PressHostInput {
+  contents: PressHostWebContents;
+  browserId: string;
+  isWindowFocused(): boolean;
+}
+
+export function adaptWebContents(
+  contents: BrowserAutomationWebContents,
+  pressHost?: PressHostInput,
+): TabContents {
   const contentsId = contents.id;
   observeConsoleMessages(contents, contentsId);
   observeTabLoading({
@@ -393,8 +431,95 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
   const cdpQueue = getCdpQueue(contentsId);
   const pageDialogs = attachPaseoBrowserPageDialogs(contents);
   rendererHealth.observe(contents);
+  const send = async (command: string, params?: Record<string, unknown>, sessionId?: string) => {
+    if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+    return contents.debugger.sendCommand(command, params ?? {}, sessionId);
+  };
+  /** One input step, answered, or left behind by a page that opened a dialog or is busy. */
+  const sendPressStep = async (sending: Promise<unknown>): Promise<void> => {
+    let stop: () => void = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const left = new Promise<void>((resolve) => {
+      stop = pageDialogs.onOpening(() => resolve());
+      timer = setTimeout(resolve, PRESS_STEP_ANSWER_MS);
+    });
+    try {
+      await Promise.race([sending, left]);
+    } finally {
+      clearTimeout(timer);
+      stop();
+    }
+  };
+  const press = (
+    host: PressHostInput,
+    steps: CdpInputStep[],
+    sendStep: (step: CdpInputStep) => Promise<unknown>,
+  ): Promise<PressOutcome> =>
+    getPressGuard().run({
+      host: host.contents,
+      browserId: host.browserId,
+      windowFocused: () => host.isWindowFocused(),
+      press: async ({ ownPage, stillQuiet }) => {
+        if (!ownPage) await holdPaseoBrowserPageFocus(contentsId);
+        if (!stillQuiet()) return false;
+        markPaseoBrowserAutomationActivity(contentsId);
+        markPaseoBrowserAgentPress(contentsId);
+        markPaseoBrowserUserGesture(contentsId);
+        for (const step of steps) await sendPressStep(sendStep(step));
+        return true;
+      },
+      onDone: ({ awayMs, restored }) =>
+        logBrowserStage("browser-press", restored ? "focus-back" : "focus-lost", {
+          webContentsId: contentsId,
+          awayMs: Math.round(awayMs * 10) / 10,
+        }),
+    });
   return {
     id: contentsId,
+    ...(pressHost && realClicks
+      ? {
+          realPress: {
+            waitForQuiet: (timeoutMs: number) =>
+              getPressGuard().waitForQuiet(
+                {
+                  host: pressHost.contents,
+                  browserId: pressHost.browserId,
+                  windowFocused: () => pressHost.isWindowFocused(),
+                },
+                timeoutMs,
+              ),
+            // One queue slot for the whole press, so no capture runs while the keyboard is away.
+            run: (steps: CdpInputStep[], frameId?: number) =>
+              cdpQueue.run(
+                async () => {
+                  if (frameId === undefined) {
+                    return press(pressHost, steps, (step) => send(step.command, step.params));
+                  }
+                  const frame = findWebFrame(contents.mainFrame, frameId);
+                  if (!frame) throw new Error("The iframe is gone.");
+                  return withFrameTarget({
+                    frame,
+                    send,
+                    use: (sendInFrame) => press(pressHost, steps, sendInFrame),
+                  });
+                },
+                { label: "press" },
+              ),
+          },
+        }
+      : {}),
+    chooseFiles: (files, pressControl) =>
+      chooseFilesThroughPage({
+        files,
+        press: pressControl,
+        send: (command, params) => cdpQueue.run(() => send(command, params), { label: command }),
+        subscribe: (listener) => {
+          const handler = (_event: unknown, method: string, params?: Record<string, unknown>) =>
+            listener(method, params);
+          contents.debugger.on?.("message", handler);
+          return () => contents.debugger.removeListener?.("message", handler);
+        },
+      }),
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     canGoBack: () => contents.navigationHistory.canGoBack(),
@@ -659,6 +784,15 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
           if (userGesture) markPaseoBrowserUserGesture(contentsId);
         },
       }),
+    sendFrameSteps: (frameId, steps) =>
+      cdpQueue.run(
+        async () => {
+          const frame = findWebFrame(contents.mainFrame, frameId);
+          if (!frame) throw new Error("The iframe is gone.");
+          await sendFrameInputThroughTarget({ frame, steps, send });
+        },
+        { label: "frame input" },
+      ),
     sendFrameInput: (frameId, input) => {
       markPaseoBrowserAutomationActivity(contentsId);
       const steps = planFrameInputSteps(input);
@@ -826,12 +960,23 @@ function normalizeConsoleMessage(input: {
 }
 
 function createRegistry(hostWebContentsId: number): BrowserRegistry {
+  const hostContents = electronWebContents.fromId(hostWebContentsId);
+  if (hostContents) watchPersonKeys(hostContents);
   return {
     listRegisteredBrowserIds: listRegisteredPaseoBrowserIds,
     listRegisteredBrowserIdsForWorkspace: listRegisteredPaseoBrowserIdsForWorkspace,
     getTabContents(browserId: string): TabContents | null {
       const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId);
-      return contents ? adaptWebContents(contents) : null;
+      if (!contents) return null;
+      return adaptWebContents(
+        contents,
+        hostContents && {
+          contents: hostContents,
+          browserId,
+          isWindowFocused: () =>
+            BrowserWindow.fromWebContents(hostContents)?.isFocused() ?? hostContents.isFocused(),
+        },
+      );
     },
     getBrowserWorkspaceId: getPaseoBrowserWorkspaceId,
     getBrowserTargetMetadata: getPaseoBrowserTargetMetadata,
@@ -865,6 +1010,22 @@ function createRegistry(hostWebContentsId: number): BrowserRegistry {
       return Boolean(target && electronWebContents.getFocusedWebContents()?.id === target.id);
     },
   };
+}
+
+const keyWatchedHosts = new Set<number>();
+
+/** Delta 187: main sees a key before any page does; no press follows one for a second. */
+function watchPersonKeys(host: Electron.WebContents): void {
+  const hostId = host.id;
+  if (keyWatchedHosts.has(hostId)) return;
+  keyWatchedHosts.add(hostId);
+  host.on("before-input-event", (_event, input) => {
+    if (input.type === "keyDown") getPressGuard().notePersonKey(hostId);
+  });
+  host.once("destroyed", () => {
+    keyWatchedHosts.delete(hostId);
+    getPressGuard().forgetHost(hostId);
+  });
 }
 
 const TAB_SIZE_WAIT_MS = 1_500;
@@ -949,6 +1110,11 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
   // Delta 92: the renderer pings while a command is unanswered. The reply needs nothing but a
   // free main thread, so a missing reply means main is blocked, not that the page is slow.
   ipc.handle("paseo:browser:ping", () => true);
+
+  ipc.on?.(PRESS_GUARD_ANSWER_CHANNEL, (event, reply: unknown) => {
+    const host = (event as { sender?: HostWebContents }).sender;
+    if (host) getPressGuard().receive(host.id, reply);
+  });
 
   ipc.handle("paseo:browser:settle-tab-size", (event, rawInput: unknown) => {
     const host = (event as { sender?: HostWebContents }).sender;

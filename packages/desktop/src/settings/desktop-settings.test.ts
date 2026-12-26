@@ -92,6 +92,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
   });
@@ -121,6 +122,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
     expect(files).toEqual(["desktop-settings.json"]);
@@ -295,6 +297,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
     expect(ignoredSecondMigration).toEqual(migrated);
@@ -344,6 +347,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
   });
@@ -367,6 +371,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
   });
@@ -383,6 +388,7 @@ describe("desktop-settings", () => {
         autoCloseAgentTabs: "on",
         autoCloseAgentTabsAfterHours: 24,
         maxAgentTabsPerWorkspace: 20,
+        realClicks: true,
       },
     });
     await expect(

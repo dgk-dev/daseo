@@ -77,6 +77,7 @@ import {
   isPaseoBrowserWebviewAttach,
   PendingBrowserWindowOpenRequests,
   preparePaseoBrowserWebContents,
+  releasePaseoBrowserPageFocus,
   startPaseoBrowserTabDiscarder,
   setPaseoBrowserTabIdleDiscardAfterMinutes,
   registerBrowserWebviewNavigationGuards,
@@ -144,6 +145,7 @@ import {
   preparePaseoBrowserSiteIdentity,
   paseoBrowserTabUsesChromeIdentity,
   registerBrowserAutomationIpc,
+  setPaseoBrowserRealClicks,
 } from "./features/browser-automation/ipc.js";
 import { noteRequestedTabUrl } from "./features/browser-automation/load-tracker.js";
 import { getPaseoBrowserPageDialogs } from "./features/browser-automation/page-dialog-hook.js";
@@ -159,6 +161,7 @@ import {
 } from "./features/browser-automation/passkeys.js";
 import {
   wasPaseoBrowserAgentDriven,
+  wasPaseoBrowserPressedByAgent,
   wasPaseoBrowserRecentlyAutomated,
 } from "./features/browser-automation/activity.js";
 import {
@@ -461,6 +464,7 @@ function showBrowserWebviewContextMenu(
   contents: Electron.WebContents,
   params: Electron.ContextMenuParams,
 ): void {
+  if (wasPaseoBrowserPressedByAgent(contents.id)) return;
   const menu = Menu.buildFromTemplate([
     ...buildStandardContextMenuItems(contents, params),
     ...(app.isPackaged
@@ -653,6 +657,8 @@ function installBrowserWindowOpenHandler(input: {
       mainWindow.webContents.send(BROWSER_NEW_TAB_REQUEST_EVENT, {
         sourceBrowserId,
         url: decision.url,
+        workspaceId: getPaseoBrowserWorkspaceId(sourceBrowserId),
+        byAgent: wasPaseoBrowserRecentlyAutomated(contents.id),
       });
       // Delta 92: the agent hears that the page opened a tab (browser_list_tabs shows its id).
       getPaseoBrowserTabEvents().record(
@@ -840,6 +846,7 @@ ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => 
     event.sender.send(BROWSER_NEW_TAB_REQUEST_EVENT, {
       sourceBrowserId: input.browserId,
       url,
+      workspaceId: input.workspaceId,
     });
   }
 });
@@ -1137,6 +1144,7 @@ ipcMain.handle("paseo:browser:focus", (event, browserId: unknown): boolean => {
     });
   }
   contents.focus();
+  releasePaseoBrowserPageFocus(contents.id);
   return true;
 });
 
@@ -1685,6 +1693,7 @@ async function configureBrowserTabLifecycle(): Promise<void> {
   try {
     const settings = await getDesktopSettingsStore().get();
     getPaseoBrowserTabLifecycle().setEnabled(settings.browser.suspendIdleTabs);
+    setPaseoBrowserRealClicks(settings.browser.realClicks);
     setPaseoBrowserTabIdleDiscardAfterMinutes(settings.browser.discardIdleTabsAfterMinutes);
   } catch (error) {
     log.warn(

@@ -33,9 +33,19 @@ import {
   waitForActionableRefTarget,
   waitForActionableTarget,
   type ActionabilityResult,
+  type ActionableTarget,
 } from "./actionability.js";
 import { summarizeElementStyles, type RawElementStyles } from "./css-styles.js";
 import type { DeviceEmulation } from "./device-emulation.js";
+import {
+  clickElement,
+  describePageMadeClick,
+  dragWithRealMouse,
+  type PageMadeReason,
+  readyForPress,
+  type RealPress,
+} from "./element-press.js";
+import type { FileChoice } from "./file-chooser.js";
 import { dispatchFocusIsolatedClick, dispatchFocusIsolatedDrag } from "./focus-isolated-input.js";
 import type { ScreencastFramePayload, ScreencastOptions } from "./screencast.js";
 import { planStreamInputCdpSteps } from "./stream-input.js";
@@ -78,6 +88,13 @@ import {
 } from "./snapshot-engine.js";
 import { FIELD_WRITES_SOURCE } from "./aria-snapshot-script.js";
 import {
+  armTypedValueScript,
+  KEYS_WAIT_MS,
+  readTypedOutcome,
+  takesTextScript,
+  TEXT_WAIT_MS,
+} from "./typed-value.js";
+import {
   FOCUSED_FRAME_SCRIPT,
   FrameLocator,
   runFrameScript,
@@ -91,6 +108,8 @@ import {
   dispatchTrustedKey,
   isActivationKey,
   dispatchTrustedScroll,
+  planHover,
+  type CdpInputStep,
   type ClickInputOptions,
   type IsolatedKeyboardInputEvent,
 } from "./trusted-input.js";
@@ -126,6 +145,12 @@ export interface TabContents {
   /** Daseo delta 93: the tab's page-dialog owner (page-dialogs.ts). */
   pageDialogs?: TabPageDialogs;
   sendDebugCommand?(command: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Daseo delta 187: real mouse input with the person's keyboard kept (element-press.ts). */
+  realPress?: RealPress;
+  /** Daseo delta 187: presses a control and answers the file chooser it opens. */
+  chooseFiles?(files: string[], press: () => Promise<boolean>): Promise<FileChoice>;
+  /** Daseo delta 187: input steps into a frame of another process, in its own coordinates. */
+  sendFrameSteps?(frameId: number, steps: CdpInputStep[]): Promise<void>;
   /**
    * Calls `listener` when the main frame commits a cross-document navigation, with the HTTP
    * response that committed it when there was one; returns an unsubscribe.
@@ -2207,12 +2232,12 @@ async function executeClick(
     return staleRefFailure(requestId, ref);
   }
   const { elementExpression } = refTarget;
-  const trustedInput = registry.isBrowserInputFocused(target.browserId);
-  const actionable = await waitForActionableRefTarget({
-    tab: target.contents,
-    refTarget,
-    pointerDelivered: trustedInput,
-  });
+  // With real presses off, only a tab the person is in gets them, as before delta 187.
+  const trustedInput =
+    !target.contents.realPress && registry.isBrowserInputFocused(target.browserId);
+  const actionable = trustedInput
+    ? await waitForActionableRefTarget({ tab: target.contents, refTarget, pointerDelivered: true })
+    : await readyForPress({ contents: target.contents, refTarget });
   if (!actionable.ok) {
     return actionabilityFailure(requestId, ref, actionable);
   }
@@ -2220,6 +2245,7 @@ async function executeClick(
   if (trustedInput && !sendDebugCommand) {
     return fail(requestId, "browser_unsupported", "browser_click requires trusted browser input");
   }
+  let pageMade: PageMadeReason | null = null;
   // Daseo delta 100: the result names what the click caused.
   const observed = await observeInputEffectToCommit(target.contents, {
     page: refTarget.page,
@@ -2230,18 +2256,30 @@ async function executeClick(
         await dispatchTrustedClick(cdpSender(target.contents), actionable.target.point, options);
         return true;
       }
-      return dispatchFocusIsolatedClick(
-        refTarget.page,
-        elementExpression,
-        actionable.target.framePoint,
+      const clicked = await clickElement({
+        contents: target.contents,
+        refTarget,
+        target: actionable.target,
         options,
-      );
+      });
+      pageMade = clicked.pageMade;
+      return clicked.dispatched;
     },
   });
   if (!observed.dispatched) {
     return staleRefFailure(requestId, ref);
   }
   onInputEffect(observed.effect);
+  const effect = [
+    observed.effect && describeInputEffect(observed.effect, "click"),
+    target.contents.realPress && describePageMadeClick(pageMade, observed.effect),
+  ]
+    .filter(Boolean)
+    .join("; ");
+  target.contents.logBrowserStage?.("browser-press", pageMade ? "page-made" : "real", {
+    browserId: target.browserId,
+    ...(pageMade ? { reason: pageMade } : {}),
+  });
   return {
     requestId,
     ok: true,
@@ -2251,7 +2289,7 @@ async function executeClick(
       ref,
       x: actionable.target.point.x,
       y: actionable.target.point.y,
-      ...(observed.effect ? { effect: describeInputEffect(observed.effect, "click") } : {}),
+      ...(effect ? { effect } : {}),
     },
   };
 }
@@ -2457,7 +2495,12 @@ async function executeHover(
   if (!actionable.ok) {
     return actionabilityFailure(requestId, ref, actionable);
   }
-  await dispatchTrustedHover(cdpSender(target.contents), actionable.target.point);
+  const { pressFrame } = actionable.target;
+  if (pressFrame && target.contents.sendFrameSteps) {
+    await target.contents.sendFrameSteps(pressFrame.frameId, planHover(pressFrame.point));
+  } else {
+    await dispatchTrustedHover(cdpSender(target.contents), actionable.target.point);
+  }
   return {
     requestId,
     ok: true,
@@ -2489,6 +2532,14 @@ async function executeDrag(
   if (!sourceTarget || !dropRefTarget) {
     return staleRefFailure(requestId, `${sourceRef}/${targetRef}`);
   }
+  const dragged = await dragWithRealMouse({
+    contents: target.contents,
+    source: sourceTarget,
+    target: dropRefTarget,
+  });
+  if (dragged) {
+    return dragSuccess(requestId, target.browserId, { sourceRef, targetRef }, dragged);
+  }
   if (sourceTarget.frame || dropRefTarget.frame) {
     return frameRefUnsupported(
       requestId,
@@ -2498,7 +2549,8 @@ async function executeDrag(
   }
   const sourceExpression = sourceTarget.elementExpression;
   const targetExpression = dropRefTarget.elementExpression;
-  const trustedInput = registry.isBrowserInputFocused(target.browserId);
+  const trustedInput =
+    !target.contents.realPress && registry.isBrowserInputFocused(target.browserId);
   const source = await waitForActionableTarget({
     page: target.contents,
     elementExpression: sourceExpression,
@@ -2525,29 +2577,42 @@ async function executeDrag(
       dropTarget.target.point,
     );
   } else {
-    const dragged = await dispatchFocusIsolatedDrag(
+    const dropped = await dispatchFocusIsolatedDrag(
       target.contents,
       sourceExpression,
       targetExpression,
       source.target.framePoint,
       dropTarget.target.framePoint,
     );
-    if (!dragged) {
+    if (!dropped) {
       return staleRefFailure(requestId, `${sourceRef}/${targetRef}`);
     }
   }
+  return dragSuccess(
+    requestId,
+    target.browserId,
+    { sourceRef, targetRef },
+    { source: source.target, target: dropTarget.target },
+  );
+}
+
+function dragSuccess(
+  requestId: string,
+  browserId: string,
+  refs: { sourceRef: string; targetRef: string },
+  ends: { source: ActionableTarget; target: ActionableTarget },
+): AutomationCommandPayload {
   return {
     requestId,
     ok: true,
     result: {
       command: "drag",
-      browserId: target.browserId,
-      sourceRef,
-      targetRef,
-      sourceX: source.target.point.x,
-      sourceY: source.target.point.y,
-      targetX: dropTarget.target.point.x,
-      targetY: dropTarget.target.point.y,
+      browserId,
+      ...refs,
+      sourceX: ends.source.point.x,
+      sourceY: ends.source.point.y,
+      targetX: ends.target.point.x,
+      targetY: ends.target.point.y,
     },
   };
 }
@@ -3291,6 +3356,10 @@ async function typeIntoTarget(input: {
   replaceContents?: boolean;
 }): Promise<{ failure: FailurePayload } | { point?: { x: number; y: number } }> {
   const { requestId, target, ref, text, registry, snapshotEngine } = input;
+  // The trusted click before typing goes with a tab the person is in; real presses replace it.
+  const clicksFirst =
+    !target.contents.realPress && registry.isBrowserInputFocused(target.browserId);
+  let keysOnly = false;
   let actionable: ActionabilityResult | null = null;
   let refTarget: BrowserRefTarget | null = null;
   if (ref) {
@@ -3298,11 +3367,15 @@ async function typeIntoTarget(input: {
     if (!refTarget) {
       return { failure: staleRefFailure(requestId, ref) };
     }
+    // Daseo delta 187: a focusable box that is no text input listens to keys.
+    keysOnly =
+      (await refTarget.page.executeJavaScript(takesTextScript(refTarget.elementExpression))) ===
+      false;
     actionable = await waitForActionableRefTarget({
       tab: target.contents,
       refTarget,
-      editable: true,
-      pointerDelivered: registry.isBrowserInputFocused(target.browserId),
+      editable: !keysOnly,
+      pointerDelivered: clicksFirst,
     });
     if (!actionable.ok) {
       return { failure: actionabilityFailure(requestId, ref, actionable) };
@@ -3311,7 +3384,7 @@ async function typeIntoTarget(input: {
     if (focused === "stale_ref") {
       return { failure: staleRefFailure(requestId, ref) };
     }
-    if (registry.isBrowserInputFocused(target.browserId)) {
+    if (clicksFirst) {
       if (!target.contents.sendDebugCommand) {
         return {
           failure: fail(
@@ -3344,8 +3417,49 @@ async function typeIntoTarget(input: {
   }
   // Before the text goes in, so no snapshot can catch a credential tool's text unmarked.
   await recordTypedField(target.contents, refTarget, text, input.valueVisible);
-  await sendTextAlong(target.contents, route, text);
+  if (keysOnly) {
+    await sendKeysAlong(target.contents, route, text);
+    return actionable?.ok ? { point: actionable.target.point } : {};
+  }
+  const typed = await typeAndCheck({ contents: target.contents, route, refTarget, text });
+  if (typed === "refused") {
+    return {
+      failure: fail(
+        requestId,
+        "browser_unknown_error",
+        `${ref ?? "The focused field"} did not keep the text: the page put its old value back, also when it was typed key by key. Look at the field and use the page's own control for it.`,
+      ),
+    };
+  }
   return actionable?.ok ? { point: actionable.target.point } : {};
+}
+
+/**
+ * Delta 187: types the text in one piece, and key by key when the field did not take it (nothing
+ * on the page changed). "refused" when it still holds what it held before.
+ */
+async function typeAndCheck(input: {
+  contents: TabContents;
+  route: Exclude<KeyboardRoute, { kind: "unreachable" }>;
+  refTarget: BrowserRefTarget | null;
+  text: string;
+}): Promise<"taken" | "refused"> {
+  const { contents, route, refTarget, text } = input;
+  const page = refTarget?.page ?? contents;
+  // Only a field that is named is checked: without a ref the text follows the page's focus, which
+  // may be a terminal or an editor that keeps no value.
+  const arm = async () =>
+    refTarget !== null &&
+    text.length > 0 &&
+    (await page.executeJavaScript(armTypedValueScript(refTarget.elementExpression))) === true;
+  const watched = await arm();
+  await sendTextAlong(contents, route, text);
+  if (!watched || (await readTypedOutcome(page, { waitMs: TEXT_WAIT_MS })) === "taken") {
+    return "taken";
+  }
+  const watchedAgain = await arm();
+  await sendKeysAlong(contents, route, text);
+  return watchedAgain ? readTypedOutcome(page, { waitMs: KEYS_WAIT_MS, settled: true }) : "taken";
 }
 
 /**
@@ -3459,7 +3573,11 @@ async function executeKeypress(
     if (focused === "stale_ref") {
       return staleRefFailure(requestId, ref);
     }
-    if (focused === "editable" && registry.isBrowserInputFocused(target.browserId)) {
+    if (
+      focused === "editable" &&
+      !target.contents.realPress &&
+      registry.isBrowserInputFocused(target.browserId)
+    ) {
       if (!target.contents.sendDebugCommand) {
         return fail(
           requestId,
@@ -4022,11 +4140,11 @@ async function executeUpload(
     if (!message.includes("not a file input")) {
       throw error;
     }
-    return fail(
-      requestId,
-      "browser_unsupported",
-      `Browser element ${input.ref} is not a file input and neither labels nor contains exactly one. Pass the ref of the upload control's file input, or of the button or dropzone that wraps it.`,
-    );
+    const refused = await uploadThroughChooser(requestId, target.contents, refTarget, {
+      ref: input.ref,
+      filePaths,
+    });
+    if (refused) return refused;
   }
   return {
     requestId,
@@ -4038,6 +4156,38 @@ async function executeUpload(
       filePaths,
     },
   };
+}
+
+/** Delta 187: an upload button without a file input of its own is pressed and its chooser answered. */
+async function uploadThroughChooser(
+  requestId: string,
+  contents: TabContents,
+  refTarget: BrowserRefTarget,
+  input: { ref: string; filePaths: string[] },
+): Promise<FailurePayload | null> {
+  const notAnUpload = `Browser element ${input.ref} is not a file input and neither labels nor contains exactly one`;
+  if (!contents.chooseFiles) {
+    return fail(requestId, "browser_unsupported", `${notAnUpload}.`);
+  }
+  const actionable = await readyForPress({ contents, refTarget });
+  if (!actionable.ok) return actionabilityFailure(requestId, input.ref, actionable);
+  const choice = await contents.chooseFiles(input.filePaths, async () => {
+    const clicked = await clickElement({
+      contents,
+      refTarget,
+      target: actionable.target,
+      options: {},
+    });
+    return clicked.dispatched;
+  });
+  if (choice === "chosen") return null;
+  return fail(
+    requestId,
+    "browser_unsupported",
+    choice === "single-file-only"
+      ? `The file chooser behind ${input.ref} takes one file; no file was chosen.`
+      : `${notAnUpload}, and pressing it opened no file chooser. Pass the ref of the upload control's file input, or of the button that opens the chooser.`,
+  );
 }
 
 function resolveUploadWorkspaceRoot(cwd: string | undefined): string | null {
@@ -4385,7 +4535,7 @@ function frameRefUnsupported(requestId: string, tool: string, ref: string): Fail
   return fail(
     requestId,
     "browser_unsupported",
-    `${tool} does not reach elements inside a cross-origin iframe (${ref}). Click, fill, type, select, hover, keypress, scroll, evaluate, and read do; or open the iframe's src in its own tab.`,
+    `${tool} does not reach elements inside a cross-origin iframe (${ref}). Click, fill, type, select, hover, keypress, scroll, evaluate, and read do, and drag does while the owner is not typing in the app; or open the iframe's src in its own tab.`,
   );
 }
 
@@ -4453,6 +4603,16 @@ async function sendTextAlong(
     return;
   }
   await contents.insertText(text);
+}
+
+async function sendKeysAlong(
+  contents: TabContents,
+  route: Exclude<KeyboardRoute, { kind: "unreachable" }>,
+  text: string,
+): Promise<void> {
+  for (const character of text) {
+    await sendKeyAlong(contents, route, character === "\n" ? "Enter" : character);
+  }
 }
 
 async function sendKeyAlong(

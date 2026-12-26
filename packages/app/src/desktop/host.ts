@@ -142,6 +142,10 @@ export type DesktopBrowserShortcutEvent =
 export interface DesktopBrowserNewTabRequestEvent {
   sourceBrowserId: string;
   url: string;
+  /** The workspace of the page that opened the tab. */
+  workspaceId?: string;
+  /** Delta 187: an agent's input made the page open it; it opens in the background. */
+  byAgent?: boolean;
 }
 
 export interface DesktopAttachedBrowserRegistration {
@@ -306,6 +310,8 @@ export interface DesktopBrowserBridge {
     url?: string;
   }) => Promise<boolean>;
   focus?: (browserId: string) => Promise<boolean>;
+  /** Delta 187: the page's half of a press guard answers main (automation/press-guard.ts). */
+  answerPressGuard?: (reply: { token: string; answer?: unknown; ended?: unknown }) => void;
   openDevTools?: (browserId: string) => Promise<unknown>;
   clearProfile?: (legacyBrowserIds: string[]) => Promise<void>;
   executeAutomationCommand?: (

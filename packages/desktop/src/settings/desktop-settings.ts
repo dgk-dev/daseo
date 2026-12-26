@@ -42,6 +42,12 @@ export interface DesktopSettings {
      * open never is. Whole number, at least 1. File-only; no UI.
      */
     maxAgentTabsPerWorkspace: number;
+    /**
+     * Daseo delta 187: agents click, double-click, and drag with real mouse input in every tab,
+     * with the keyboard given back at once. False restores page-made clicks in tabs the person is
+     * not in. Read at app start. File-only; no UI.
+     */
+    realClicks: boolean;
   };
 }
 
@@ -75,6 +81,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     autoCloseAgentTabs: "on",
     autoCloseAgentTabsAfterHours: 24,
     maxAgentTabsPerWorkspace: 20,
+    realClicks: true,
   },
 };
 
@@ -116,6 +123,7 @@ const BrowserSchema = z
       .int()
       .positive()
       .catch(DEFAULT_DESKTOP_SETTINGS.browser.maxAgentTabsPerWorkspace),
+    realClicks: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.browser.realClicks),
   })
   .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.browser }));
 
@@ -207,8 +215,42 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
       autoCloseAgentTabs: stored.browser.autoCloseAgentTabs,
       autoCloseAgentTabsAfterHours: stored.browser.autoCloseAgentTabsAfterHours,
       maxAgentTabsPerWorkspace: stored.browser.maxAgentTabsPerWorkspace,
+      realClicks: stored.browser.realClicks,
     },
   };
+}
+
+function coerceBrowserPatch(input: Record<string, unknown>): Partial<DesktopSettings["browser"]> {
+  const browserPatch: Partial<DesktopSettings["browser"]> = {};
+  const suspendIdleTabs = coerceBoolean(input.suspendIdleTabs);
+  if (suspendIdleTabs !== null) {
+    browserPatch.suspendIdleTabs = suspendIdleTabs;
+  }
+  const discardIdleTabsAfterMinutes = coerceNonNegativeInteger(input.discardIdleTabsAfterMinutes);
+  if (discardIdleTabsAfterMinutes !== null) {
+    browserPatch.discardIdleTabsAfterMinutes = discardIdleTabsAfterMinutes;
+  }
+  const autoCloseAgentTabs = input.autoCloseAgentTabs;
+  if (
+    autoCloseAgentTabs === "off" ||
+    autoCloseAgentTabs === "rehearse" ||
+    autoCloseAgentTabs === "on"
+  ) {
+    browserPatch.autoCloseAgentTabs = autoCloseAgentTabs;
+  }
+  const autoCloseAgentTabsAfterHours = coerceNonNegativeInteger(input.autoCloseAgentTabsAfterHours);
+  if (autoCloseAgentTabsAfterHours !== null && autoCloseAgentTabsAfterHours > 0) {
+    browserPatch.autoCloseAgentTabsAfterHours = autoCloseAgentTabsAfterHours;
+  }
+  const maxAgentTabsPerWorkspace = coerceNonNegativeInteger(input.maxAgentTabsPerWorkspace);
+  if (maxAgentTabsPerWorkspace !== null && maxAgentTabsPerWorkspace > 0) {
+    browserPatch.maxAgentTabsPerWorkspace = maxAgentTabsPerWorkspace;
+  }
+  const realClicks = coerceBoolean(input.realClicks);
+  if (realClicks !== null) {
+    browserPatch.realClicks = realClicks;
+  }
+  return browserPatch;
 }
 
 function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
@@ -245,37 +287,7 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
   }
 
   if (isRecord(input.browser)) {
-    const browserPatch: Partial<DesktopSettings["browser"]> = {};
-    const suspendIdleTabs = coerceBoolean(input.browser.suspendIdleTabs);
-    if (suspendIdleTabs !== null) {
-      browserPatch.suspendIdleTabs = suspendIdleTabs;
-    }
-    const discardIdleTabsAfterMinutes = coerceNonNegativeInteger(
-      input.browser.discardIdleTabsAfterMinutes,
-    );
-    if (discardIdleTabsAfterMinutes !== null) {
-      browserPatch.discardIdleTabsAfterMinutes = discardIdleTabsAfterMinutes;
-    }
-    const autoCloseAgentTabs = input.browser.autoCloseAgentTabs;
-    if (
-      autoCloseAgentTabs === "off" ||
-      autoCloseAgentTabs === "rehearse" ||
-      autoCloseAgentTabs === "on"
-    ) {
-      browserPatch.autoCloseAgentTabs = autoCloseAgentTabs;
-    }
-    const autoCloseAgentTabsAfterHours = coerceNonNegativeInteger(
-      input.browser.autoCloseAgentTabsAfterHours,
-    );
-    if (autoCloseAgentTabsAfterHours !== null && autoCloseAgentTabsAfterHours > 0) {
-      browserPatch.autoCloseAgentTabsAfterHours = autoCloseAgentTabsAfterHours;
-    }
-    const maxAgentTabsPerWorkspace = coerceNonNegativeInteger(
-      input.browser.maxAgentTabsPerWorkspace,
-    );
-    if (maxAgentTabsPerWorkspace !== null && maxAgentTabsPerWorkspace > 0) {
-      browserPatch.maxAgentTabsPerWorkspace = maxAgentTabsPerWorkspace;
-    }
+    const browserPatch = coerceBrowserPatch(input.browser);
     if (Object.keys(browserPatch).length > 0) {
       patch.browser = browserPatch;
     }

@@ -1625,4 +1625,62 @@ describe("mountBrowserAutomationHandler", () => {
       events: [event],
     });
   });
+
+  test("a tab a page opens lands in its own workspace, in the background, as its agent's (delta 187)", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    let announce: (payload: unknown) => void = () => {};
+    let watching = true;
+    browser.mount({
+      serverId: "server-1",
+      host: {
+        browser: browser.browser,
+        events: {
+          on: async (event: string, handler: (payload: unknown) => void) => {
+            if (event === "browser-new-tab-request") announce = handler;
+            return () => {
+              watching = false;
+            };
+          },
+        },
+      },
+    });
+    const [sourceBrowserId] = await openAgentTabs(browser, 1);
+    const workspaceKey = buildWorkspaceTabPersistenceKey({
+      serverId: "server-1",
+      workspaceId: "wks_workspace_a",
+    })!;
+    const browserIds = () =>
+      useWorkspaceLayoutStore
+        .getState()
+        .getWorkspaceTabs(workspaceKey)
+        .flatMap((tab) => (tab.target.kind === "browser" ? [tab.target.browserId] : []));
+    const before = browserIds();
+
+    announce({
+      sourceBrowserId,
+      url: "https://shop.example/voucher",
+      workspaceId: "wks_workspace_a",
+      byAgent: true,
+    });
+    const opened = browserIds().filter((id) => !before.includes(id));
+    expect(opened).toHaveLength(1);
+    expect(getBrowserRecord(opened[0]!)?.url).toBe("https://shop.example/voucher");
+    expect(useBrowserProvenanceStore.getState().provenanceByBrowserId[opened[0]!]).toMatchObject({
+      openedBy: "agent",
+      creatorAgentId: "agent-1",
+      humanTouched: false,
+    });
+
+    // Another workspace's page, and a page nobody knows, open nothing here.
+    for (const payload of [
+      { sourceBrowserId, url: "https://shop.example/", workspaceId: "wks_other" },
+      { sourceBrowserId: "gone", url: "https://shop.example/", workspaceId: "wks_workspace_a" },
+    ]) {
+      announce(payload);
+    }
+    expect(browserIds()).toHaveLength(before.length + 1);
+    browser.unmount();
+    await flushAsyncWork();
+    expect(watching).toBe(false);
+  });
 });

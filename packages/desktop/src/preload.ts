@@ -155,6 +155,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       url?: string;
     }) => ipcRenderer.invoke("paseo:browser:popup-target-action", input),
     focus: (browserId: string) => ipcRenderer.invoke("paseo:browser:focus", browserId),
+    answerPressGuard: (reply: { token: string }) =>
+      ipcRenderer.send("paseo:browser:press-guard-answer", reply),
     openDevTools: (browserId: string) =>
       ipcRenderer.invoke("paseo:browser:open-devtools", browserId),
     clearProfile: (legacyBrowserIds: string[]) =>

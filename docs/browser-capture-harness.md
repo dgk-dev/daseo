@@ -227,11 +227,29 @@ before each attempt, and retries known first-frame failures, all inside one dead
 screenshots retain the 5-second budget and use `capturePage({ stayHidden:false })`.
 
 CDP pointer presses on an embedded guest move host DOM focus into the `<webview>`, even when its
-parked surface has `pointer-events:none`. CDP `Input.insertText` follows Chromium's active focus
-chain and can therefore write into a host textarea instead of the requested guest. Main considers
-pointer input trusted only when the target browser owns both logical and Electron focus. Background
-pointer actions use page-local user-gesture execution, text uses the target
+parked surface has `pointer-events:none`, and with it the keyboard. CDP `Input.insertText` follows
+Chromium's active focus chain and can therefore write into a host textarea instead of the requested
+guest. The app still presses for real in every tab (delta 187): main asks the host page for a free
+moment, and the host page gives focus back within a millisecond and hides the bounce from the app
+(`packages/app/src/desktop/browser/automation/press-guard.ts`). Three facts it rests on:
+
+- Focus given back before the guest has taken it does nothing, so it goes back in a task after the
+  window's `blur`. `document.hasFocus()` in the host page is the only signal of where the keyboard
+  is; `webContents.isFocused()` stays true for a guest under focus emulation, and typing sent with
+  `sendInputEvent` to the host reaches it wherever the keyboard is, so it proves nothing.
+- `webContents.focus()` on the host does not take the keyboard back from a guest.
+- A press during an input method's composition breaks the syllable into its letters.
+
+A mouse event for the tab does not reach a cross-origin frame of a parked tab; it goes through the
+frame's own DevTools target, in the frame's coordinates. This harness gives its tabs no app page to
+ask, so here pointer actions keep the earlier rule: real input only when the target browser owns
+both logical and Electron focus, page-local user-gesture events otherwise. Text uses the target
 `WebContents.insertText`, and key input stays target-contained with `skipIfUnhandled`.
+
+`npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop` covers the real presses in the built
+app. `PASEO_DESKTOP_BROWSER_E2E_ONLY=real-clicks` runs that part alone, and
+`PASEO_DESKTOP_BROWSER_REAL_KEYS=1` adds real macOS key events, Hangul included, while an agent
+clicks: it brings the test app to the front and needs nobody at the Mac.
 
 Electron guest `captureBeyondViewport` repeats the current compositor viewport below the fold,
 so full-page capture uses a bounded 30-second scroll-and-stitch path. It verifies the scroll before

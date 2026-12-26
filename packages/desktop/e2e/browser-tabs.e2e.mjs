@@ -15,6 +15,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { chromium } from "playwright";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
+import { answerRealClickPage, runRealClickRegression } from "./browser-real-clicks.electron.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -243,7 +244,7 @@ const HTML = { "content-type": "text/html; charset=utf-8" };
  * Daseo delta 176: pages that change what is entered, and answers that bring no page. Tells whether
  * it answered.
  */
-function answerTruthPage(requestUrl, response) {
+function answerTruthPage(requestUrl, request, response) {
   if (requestUrl.pathname === "/no-content") {
     response.writeHead(204);
     response.end();
@@ -292,7 +293,7 @@ function answerTruthPage(requestUrl, response) {
       </html>`);
     return true;
   }
-  return false;
+  return answerRealClickPage(requestUrl, request, response);
 }
 
 async function startTargetPage() {
@@ -302,7 +303,7 @@ async function startTargetPage() {
     // is answered at once: the popup checks read a page right after it opened.
     const after = Number(requestUrl.searchParams.get("after") ?? 0);
     if (after > 0) await delay(after);
-    if (answerTruthPage(requestUrl, response)) return;
+    if (answerTruthPage(requestUrl, request, response)) return;
     response.writeHead(200, HTML);
     if (requestUrl.pathname === "/popup") {
       const label = requestUrl.searchParams.get("label") ?? "Popup";
@@ -2787,7 +2788,8 @@ async function main() {
     settings: { browser: { autoCloseAgentTabs: "on" } },
   });
 
-  const [daemonPort, expoPort, cdpPort] = await Promise.all([
+  const [daemonPort, expoPort, cdpPort, inspectorPort] = await Promise.all([
+    reservePort(),
     reservePort(),
     reservePort(),
     reservePort(),
@@ -2826,6 +2828,7 @@ async function main() {
     const desktopArgs = [
       process.execPath,
       devRunner,
+      `--inspect=127.0.0.1:${inspectorPort}`,
       ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     ];
     const desktopCommand = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
@@ -2886,6 +2889,27 @@ async function main() {
       ),
     );
     backgroundClient = await experimental_createMCPClient({ transport: backgroundTransport });
+    const checkRealClicks = async () =>
+      runRealClickRegression({
+        page,
+        client,
+        call: (name, args) => callBrowserTool(client, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        artifactDir,
+        inspectorPort,
+        browserWorkspaceId: workspaceIds[0],
+        callerAgentId,
+        typingAgent: { workspaceId: workspaceIds[1], agentId: backgroundCallerAgentId },
+        workspaceDir: path.join(workspaceRoot, "workspace-1"),
+      });
+    // The new part alone, for work on it: PASEO_DESKTOP_BROWSER_E2E_ONLY=real-clicks.
+    if (process.env.PASEO_DESKTOP_BROWSER_E2E_ONLY === "real-clicks") {
+      const realClicks = await checkRealClicks();
+      writeJson(path.join(artifactDir, "result.json"), { realClicks });
+      console.log(`Real click regression passed: ${JSON.stringify(realClicks)}`);
+      return;
+    }
     const report = await runRegression({
       page,
       client,
@@ -2901,6 +2925,8 @@ async function main() {
       workspaceId: workspaceIds[0],
       targetUrl: target.url,
     });
+    report.realClicks = await checkRealClicks();
+    console.log(`Real click regression passed: ${JSON.stringify(report.realClicks)}`);
     console.log(`Browser call order regression passed: ${JSON.stringify(report.callOrder)}`);
     const agentItself = await connectAsAgentItself(daemonPort, paseoHome);
     try {

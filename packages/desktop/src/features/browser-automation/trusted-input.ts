@@ -35,65 +35,71 @@ const ELECTRON_KEY_CODE_ALIASES: Record<string, string> = {
   ArrowUp: "Up",
 };
 
+export interface CdpInputStep {
+  command: string;
+  params: Record<string, unknown>;
+}
+
+function mouseStep(params: Record<string, unknown>): CdpInputStep {
+  return { command: "Input.dispatchMouseEvent", params };
+}
+
+async function sendSteps(send: CdpCommandSender, steps: CdpInputStep[]): Promise<void> {
+  for (const step of steps) await send(step.command, step.params);
+}
+
+export function planHover(point: ActionablePoint): CdpInputStep[] {
+  return [mouseStep({ type: "mouseMoved", x: point.x, y: point.y, button: "none" })];
+}
+
+export function planClick(point: ActionablePoint, options: ClickInputOptions = {}): CdpInputStep[] {
+  const button = options.button ?? "left";
+  const modifiers = modifierMask(options.modifiers);
+  const at = { x: point.x, y: point.y };
+  const click = (clickCount: number): CdpInputStep[] => [
+    mouseStep({
+      type: "mousePressed",
+      ...at,
+      button,
+      buttons: mouseButtonMask(button),
+      clickCount,
+      modifiers,
+    }),
+    mouseStep({ type: "mouseReleased", ...at, button, buttons: 0, clickCount, modifiers }),
+  ];
+  return [
+    mouseStep({ type: "mouseMoved", ...at, button: "none", modifiers }),
+    ...click(1),
+    ...(options.doubleClick ? click(2) : []),
+  ];
+}
+
+export function planDrag(source: ActionablePoint, target: ActionablePoint): CdpInputStep[] {
+  const from = { x: source.x, y: source.y };
+  const to = { x: target.x, y: target.y };
+  const middle = { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 };
+  return [
+    mouseStep({ type: "mouseMoved", ...from, button: "none" }),
+    mouseStep({ type: "mousePressed", ...from, button: "left", buttons: 1, clickCount: 1 }),
+    mouseStep({ type: "mouseMoved", ...middle, button: "left", buttons: 1 }),
+    mouseStep({ type: "mouseMoved", ...to, button: "left", buttons: 1 }),
+    mouseStep({ type: "mouseReleased", ...to, button: "left", buttons: 0, clickCount: 1 }),
+  ];
+}
+
 export async function dispatchTrustedClick(
   send: CdpCommandSender,
   point: ActionablePoint,
   options: ClickInputOptions = {},
 ): Promise<void> {
-  const button = options.button ?? "left";
-  const modifiers = modifierMask(options.modifiers);
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: point.x,
-    y: point.y,
-    button: "none",
-    modifiers,
-  });
-  if (options.doubleClick) {
-    await dispatchTrustedMouseClick(send, point, button, modifiers, 1);
-    await dispatchTrustedMouseClick(send, point, button, modifiers, 2);
-    return;
-  }
-  await dispatchTrustedMouseClick(send, point, button, modifiers, 1);
-}
-
-async function dispatchTrustedMouseClick(
-  send: CdpCommandSender,
-  point: ActionablePoint,
-  button: MouseButton,
-  modifiers: number,
-  clickCount: number,
-): Promise<void> {
-  await send("Input.dispatchMouseEvent", {
-    type: "mousePressed",
-    x: point.x,
-    y: point.y,
-    button,
-    buttons: mouseButtonMask(button),
-    clickCount,
-    modifiers,
-  });
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    x: point.x,
-    y: point.y,
-    button,
-    buttons: 0,
-    clickCount,
-    modifiers,
-  });
+  await sendSteps(send, planClick(point, options));
 }
 
 export async function dispatchTrustedHover(
   send: CdpCommandSender,
   point: ActionablePoint,
 ): Promise<void> {
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: point.x,
-    y: point.y,
-    button: "none",
-  });
+  await sendSteps(send, planHover(point));
 }
 
 export async function dispatchTrustedDrag(
@@ -101,42 +107,7 @@ export async function dispatchTrustedDrag(
   source: ActionablePoint,
   target: ActionablePoint,
 ): Promise<void> {
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: source.x,
-    y: source.y,
-    button: "none",
-  });
-  await send("Input.dispatchMouseEvent", {
-    type: "mousePressed",
-    x: source.x,
-    y: source.y,
-    button: "left",
-    buttons: 1,
-    clickCount: 1,
-  });
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: (source.x + target.x) / 2,
-    y: (source.y + target.y) / 2,
-    button: "left",
-    buttons: 1,
-  });
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: target.x,
-    y: target.y,
-    button: "left",
-    buttons: 1,
-  });
-  await send("Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    x: target.x,
-    y: target.y,
-    button: "left",
-    buttons: 0,
-    clickCount: 1,
-  });
+  await sendSteps(send, planDrag(source, target));
 }
 
 export async function dispatchTrustedScroll(
@@ -297,11 +268,6 @@ function cdpKeyDefinition(key: string): CdpKeyDefinition | null {
     return { key, code: `Digit${key}`, keyCode: key.charCodeAt(0) };
   }
   return { key, code: "", keyCode: 0 };
-}
-
-export interface CdpInputStep {
-  command: string;
-  params: Record<string, unknown>;
 }
 
 /** The DevTools commands that put one key into a frame; null for a key name it does not know. */

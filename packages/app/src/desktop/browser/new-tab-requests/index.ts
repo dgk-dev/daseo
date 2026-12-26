@@ -17,7 +17,7 @@ function isAllowedBrowserNewTabUrl(value: string): boolean {
   }
 }
 
-function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest | null {
+export function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest | null {
   if (!payload || typeof payload !== "object") {
     return null;
   }
@@ -31,6 +31,8 @@ function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest
   return {
     sourceBrowserId: candidate.sourceBrowserId,
     url: candidate.url,
+    ...(typeof candidate.workspaceId === "string" ? { workspaceId: candidate.workspaceId } : {}),
+    ...(candidate.byAgent === true ? { byAgent: true } : {}),
   };
 }
 
@@ -51,7 +53,7 @@ export function resolveBrowserNewTabRequest(input: {
   workspaceLayout: WorkspaceLayout | null | undefined;
 }): BrowserNewTabRequest | null {
   const request = readDesktopBrowserNewTabRequest(input.payload);
-  if (!request) {
+  if (!request || request.byAgent) {
     return null;
   }
   if (
@@ -63,6 +65,26 @@ export function resolveBrowserNewTabRequest(input: {
     return null;
   }
   return request;
+}
+
+type NewTabRequestScreen = (payload: unknown) => boolean;
+
+const mountedScreens = new Set<NewTabRequestScreen>();
+
+/**
+ * Daseo delta 187: whether a workspace screen opens this request itself. Only mounted screens hear
+ * requests, and before this one from any other workspace was dropped: the page said it opened a
+ * window (WEHAGO's voucher window, 2026-12-10) that no tab list ever showed.
+ */
+export function isHandledByWorkspaceScreen(payload: unknown): boolean {
+  return Array.from(mountedScreens).some((handles) => handles(payload));
+}
+
+export function registerNewTabRequestScreen(screen: NewTabRequestScreen): () => void {
+  mountedScreens.add(screen);
+  return () => {
+    mountedScreens.delete(screen);
+  };
 }
 
 export function useDesktopBrowserNewTabRequests(input: {
@@ -80,6 +102,15 @@ export function useDesktopBrowserNewTabRequests(input: {
     }
     input.openUrl(request.url);
   });
+  const handlesRequest = useStableEvent(
+    (payload: unknown) =>
+      resolveBrowserNewTabRequest({ payload, workspaceLayout: input.workspaceLayout }) !== null,
+  );
+
+  useEffect(() => {
+    if (!input.enabled || !getIsElectron()) return;
+    return registerNewTabRequestScreen(handlesRequest);
+  }, [handlesRequest, input.enabled]);
 
   useEffect(() => {
     if (!input.enabled || !getIsElectron()) {

@@ -49,7 +49,19 @@ export function wasPaseoBrowserRecentlyAutomated(webContentsId: number): boolean
   return browserAutomationActivity.wasRecent(webContentsId);
 }
 
+// Delta 187: a real right click of an agent must not open the app's own menu on the owner's screen.
+const agentPresses = new BrowserAutomationActivityTracker();
+
+export function markPaseoBrowserAgentPress(webContentsId: number): void {
+  agentPresses.mark(webContentsId);
+}
+
+export function wasPaseoBrowserPressedByAgent(webContentsId: number): boolean {
+  return agentPresses.wasRecent(webContentsId);
+}
+
 export function clearPaseoBrowserAutomationActivity(webContentsId: number): void {
+  agentPresses.clear(webContentsId);
   browserAutomationActivity.clear(webContentsId);
   agentDrivenActivity.clear(webContentsId);
 }

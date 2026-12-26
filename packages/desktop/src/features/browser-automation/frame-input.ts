@@ -91,15 +91,15 @@ export function planFrameInputSteps(input: FrameInput): CdpInputStep[] {
 }
 
 /**
- * Sends the input through the DevTools target of `frame`, a frame in another renderer process
- * (a local root). Targets are browser-wide, so the right one is told apart by a key the frame's own
- * script set a moment before, not by its URL, which another tab can share.
+ * Runs `use` with the DevTools target of `frame`, a frame in another renderer process (a local
+ * root). Targets are browser-wide, so the right one is told apart by a key the frame's own script
+ * set a moment before, not by its URL, which another tab can share.
  */
-export async function sendFrameInputThroughTarget(input: {
+export async function withFrameTarget<T>(input: {
   frame: WebFrameLike;
   send: DebuggerSend;
-  steps: CdpInputStep[];
-}): Promise<void> {
+  use: (send: (step: CdpInputStep) => Promise<unknown>) => Promise<T>;
+}): Promise<T> {
   const { frame, send } = input;
   const key = randomUUID();
   await frame.executeJavaScript(
@@ -125,14 +125,25 @@ export async function sendFrameInputThroughTarget(input: {
         sessionId,
       )) as { result?: { value?: unknown } };
       if (evaluated.result?.value === key) {
-        for (const step of input.steps) {
-          await send(step.command, step.params, sessionId);
-        }
-        return;
+        return await input.use((step) => send(step.command, step.params, sessionId));
       }
     } finally {
       await send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
     }
   }
   throw new Error("The iframe's DevTools target was not found.");
+}
+
+export async function sendFrameInputThroughTarget(input: {
+  frame: WebFrameLike;
+  send: DebuggerSend;
+  steps: CdpInputStep[];
+}): Promise<void> {
+  await withFrameTarget({
+    frame: input.frame,
+    send: input.send,
+    use: async (send) => {
+      for (const step of input.steps) await send(step);
+    },
+  });
 }

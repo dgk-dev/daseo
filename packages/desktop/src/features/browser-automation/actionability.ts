@@ -27,7 +27,20 @@ export interface ActionableTarget {
    * parent's `window.frames`, which the parent uses to find the iframe element.
    */
   windowIndex?: number;
+  /**
+   * Daseo delta 187: why a real press at the point would not do what an event sent to the element
+   * does. `clipped`: it lands on a container of the element, or passes through it. `select`: it
+   * opens the browser's own list on the owner's screen. Absent when the press lands on the element.
+   */
+  pressMiss?: "clipped" | "select";
+  /** The element is dragged by the browser's own drag and drop (draggable, a link, an image). */
+  dragsNatively?: boolean;
+  /** For an element in another renderer process: where its press goes, in that frame's viewport. */
+  pressFrame?: { frameId: number; point: ActionablePoint };
 }
+
+/** `center` as every action does; the others keep two elements of one drag on screen together. */
+export type ActionScroll = "center" | "nearest" | "none";
 
 export type ActionabilityResult =
   | { ok: true; target: ActionableTarget }
@@ -45,6 +58,7 @@ export async function waitForActionableTarget(input: {
    * events). Only then does an ancestor hit mean the element is unreachable.
    */
   pointerDelivered?: boolean;
+  scroll?: ActionScroll;
   timeoutMs?: number;
 }): Promise<ActionabilityResult> {
   const result = await input.page.executeJavaScript(
@@ -52,6 +66,7 @@ export async function waitForActionableTarget(input: {
       elementExpression: input.elementExpression,
       editable: input.editable === true,
       pointerDelivered: input.pointerDelivered === true,
+      scroll: input.scroll ?? "center",
       timeoutMs: input.timeoutMs ?? DEFAULT_ACTIONABILITY_TIMEOUT_MS,
     }),
   );
@@ -203,6 +218,24 @@ const POINT_HELPERS_SOURCE = String.raw`
       if (elementLabel && elementLabel.contains(hit)) return null;
       return 'covered by <' + describeBlocker(hit) + '>';
     };
+    // Daseo delta 187: whether a real press at the point reaches the element. Stricter than
+    // blockerAt, which lets events sent to the element itself pass through a container.
+    const pressMissAt = (element, point) => {
+      let hit = element.ownerDocument.elementFromPoint(point.x, point.y);
+      while (hit && hit.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(point.x, point.y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit) return 'clipped';
+      const list = hit.closest ? hit.closest('select') : null;
+      if (list && !list.multiple && !(list.size > 1)) return 'select';
+      for (let node = hit; node; node = composedParent(node)) if (node === element) return undefined;
+      const label = hit.closest ? hit.closest('label') : null;
+      const other = hit.closest ? hit.closest('a,button,input,select,textarea') : null;
+      const sameLabel = label && (label.control === element || label.contains(element));
+      return sameLabel && (!other || other === element) ? undefined : 'clipped';
+    };
     // A frame's viewport starts at its content box. The scale covers CSS
     // transforms that resize the frame: offsetWidth ignores them, the
     // bounding rect does not.
@@ -222,12 +255,14 @@ function buildActionabilityScript(input: {
   elementExpression: string;
   editable: boolean;
   pointerDelivered: boolean;
+  scroll?: ActionScroll;
   timeoutMs: number;
 }): string {
   return String.raw`(async () => {
     const deadline = performance.now() + ${JSON.stringify(input.timeoutMs)};
     const requiresEditable = ${JSON.stringify(input.editable)};
     const pointerDelivered = ${JSON.stringify(input.pointerDelivered)};
+    const scroll = ${JSON.stringify(input.scroll ?? "center")};
 
     ${POINT_HELPERS_SOURCE}
     const isDisabled = (element) => {
@@ -275,6 +310,7 @@ function buildActionabilityScript(input: {
     // is on screen and not covered there, by the same rules as the element.
     const carryToTop = (chain, framePoint) => {
       let point = framePoint;
+      let pressMiss;
       for (const frame of chain) {
         point = toParentPoint(frame, point);
         const view = viewOf(frame);
@@ -286,8 +322,9 @@ function buildActionabilityScript(input: {
         }
         const blocker = blockerAt(frame, point);
         if (blocker) return { blocker: blocker + ' (over its iframe)' };
+        pressMiss = pressMiss || pressMissAt(frame, point);
       }
-      return { point };
+      return { point, pressMiss };
     };
     ${WINDOW_PATH_SOURCE}
     const resolveElement = () => (${input.elementExpression});
@@ -317,7 +354,7 @@ function buildActionabilityScript(input: {
         continue;
       }
 
-      element.scrollIntoView?.({ block: 'center', inline: 'center' });
+      if (scroll !== 'none') element.scrollIntoView?.({ block: scroll, inline: scroll });
       await waitForLayout();
       const firstRect = element.getBoundingClientRect();
       const firstFrames = frameRects(chain);
@@ -348,6 +385,8 @@ function buildActionabilityScript(input: {
       }
 
       const windowIndex = windowIndexInParent(window);
+      const pressMiss = pressMissAt(element, framePoint) || carried.pressMiss;
+      const dragged = element.closest?.('[draggable="true"],a[href],img');
       return {
         ok: true,
         target: {
@@ -355,6 +394,8 @@ function buildActionabilityScript(input: {
           framePoint,
           rect: rectPayload(secondRect),
           ...(windowIndex === null ? {} : { windowIndex }),
+          ...(pressMiss ? { pressMiss } : {}),
+          ...(dragged && dragged.draggable !== false ? { dragsNatively: true } : {}),
         },
       };
     }
@@ -370,7 +411,7 @@ function buildActionabilityScript(input: {
 // into its own viewport, until the point is in the tab's viewport, where trusted input lands.
 
 type FrameCarryResult =
-  | { ok: true; point: ActionablePoint }
+  | ({ ok: true; point: ActionablePoint } & Pick<ActionableTarget, "pressMiss" | "pressFrame">)
   | { ok: false; reason: "stale_ref" | "retry"; detail: string };
 
 const FRAME_CARRY_RETRY_MS = 25;
@@ -385,6 +426,7 @@ export async function waitForActionableRefTarget(input: {
   refTarget: BrowserRefTarget;
   editable?: boolean;
   pointerDelivered?: boolean;
+  scroll?: ActionScroll;
   timeoutMs?: number;
 }): Promise<ActionabilityResult> {
   const { refTarget } = input;
@@ -395,6 +437,7 @@ export async function waitForActionableRefTarget(input: {
       elementExpression: refTarget.elementExpression,
       ...(input.editable ? { editable: true } : {}),
       ...(input.pointerDelivered ? { pointerDelivered: true } : {}),
+      ...(input.scroll ? { scroll: input.scroll } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     });
   }
@@ -409,6 +452,7 @@ export async function waitForActionableRefTarget(input: {
           elementExpression: refTarget.elementExpression,
           editable: input.editable === true,
           pointerDelivered: input.pointerDelivered === true,
+          scroll: input.scroll ?? "center",
           timeoutMs: remaining,
         }),
         false,
@@ -429,7 +473,16 @@ export async function waitForActionableRefTarget(input: {
     });
     if (carried.ok) {
       const { windowIndex: _windowIndex, ...target } = inFrame.target;
-      return { ok: true, target: { ...target, point: carried.point } };
+      const pressMiss = target.pressMiss ?? carried.pressMiss;
+      return {
+        ok: true,
+        target: {
+          ...target,
+          point: carried.point,
+          ...(pressMiss ? { pressMiss } : {}),
+          ...(carried.pressFrame ? { pressFrame: carried.pressFrame } : {}),
+        },
+      };
     }
     if (carried.reason === "stale_ref") {
       return { ok: false, reason: "stale_ref", detail: carried.detail };
@@ -453,10 +506,15 @@ async function carryPointToTab(input: {
   let child: TabFrame | null = input.frame;
   let point = input.point;
   let windowIndex = input.windowIndex;
+  let pressMiss: ActionableTarget["pressMiss"];
+  let pressFrame: ActionableTarget["pressFrame"];
   for (let depth = 0; child && depth < 16; depth += 1) {
     if (windowIndex === undefined) {
       return { ok: false, reason: "stale_ref", detail: "its frame is gone" };
     }
+    // A mouse event for the tab reaches a frame of another process by the compositor's hit test,
+    // which a parked 1x1 tab cannot answer; the frame's own DevTools target takes it directly.
+    if (!pressFrame && child.outOfProcess) pressFrame = { frameId: child.id, point };
     const parent = locator.parentOf(child);
     if (child.parentId !== null && !parent) {
       return { ok: false, reason: "stale_ref", detail: "its frame is gone" };
@@ -473,16 +531,25 @@ async function carryPointToTab(input: {
       return result.result;
     }
     point = result.point;
+    pressMiss ??= result.pressMiss;
     windowIndex = result.windowIndex;
     child = parent;
   }
-  return { ok: true, point };
+  return {
+    ok: true,
+    point,
+    ...(pressMiss ? { pressMiss } : {}),
+    ...(pressFrame ? { pressFrame } : {}),
+  };
 }
 
-function readFrameCarryResult(
-  value: unknown,
-):
-  | { ok: true; point: ActionablePoint; windowIndex: number | undefined }
+function readFrameCarryResult(value: unknown):
+  | {
+      ok: true;
+      point: ActionablePoint;
+      windowIndex: number | undefined;
+      pressMiss?: "clipped" | "select";
+    }
   | { ok: false; result: Extract<FrameCarryResult, { ok: false }> } {
   const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   if (record.ok === true && isPoint(record.point)) {
@@ -490,6 +557,7 @@ function readFrameCarryResult(
     return {
       ok: true,
       point: record.point,
+      ...(record.pressMiss === "clipped" ? { pressMiss: "clipped" as const } : {}),
       windowIndex:
         typeof windowIndex === "number" && Number.isInteger(windowIndex) && windowIndex >= 0
           ? windowIndex
@@ -554,6 +622,12 @@ function buildFrameCarryScript(input: {
     const blocker = blockerAt(frame, point);
     if (blocker) return { ok: false, detail: blocker + ' (over its iframe)' };
     const windowIndex = windowIndexInParent(window);
-    return { ok: true, point, ...(windowIndex === null ? {} : { windowIndex }) };
+    const pressMiss = pressMissAt(frame, point);
+    return {
+      ok: true,
+      point,
+      ...(windowIndex === null ? {} : { windowIndex }),
+      ...(pressMiss ? { pressMiss: 'clipped' } : {}),
+    };
   })()`;
 }

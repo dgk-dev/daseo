@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { createDefaultLayout } from "@/stores/workspace-layout-store";
 import { openTabInLayoutFocused } from "@/stores/workspace-layout-actions";
-import { resolveBrowserNewTabRequest, type BrowserNewTabRequest } from ".";
+import {
+  isHandledByWorkspaceScreen,
+  registerNewTabRequestScreen,
+  resolveBrowserNewTabRequest,
+  type BrowserNewTabRequest,
+} from ".";
 
 function createLayoutWithBrowser(browserId: string): WorkspaceLayout {
   return openTabInLayoutFocused({
@@ -50,5 +55,23 @@ describe("browser new-tab requests", () => {
     });
 
     expect(request).toBeNull();
+  });
+
+  it("leaves a tab an agent's input opened to the background, also in the current workspace", () => {
+    const payload = { sourceBrowserId: "browser-1", url: "https://example.com/", byAgent: true };
+    const workspaceLayout = createLayoutWithBrowser("browser-1");
+    expect(resolveBrowserNewTabRequest({ payload, workspaceLayout })).toBeNull();
+  });
+
+  it("knows whether a mounted screen opens the request itself (delta 187)", () => {
+    const workspaceLayout = createLayoutWithBrowser("browser-1");
+    const unregister = registerNewTabRequestScreen(
+      (payload) => resolveBrowserNewTabRequest({ payload, workspaceLayout }) !== null,
+    );
+    const from = (sourceBrowserId: string) => ({ sourceBrowserId, url: "https://example.com/" });
+    expect(isHandledByWorkspaceScreen(from("browser-1"))).toBe(true);
+    expect(isHandledByWorkspaceScreen(from("in-another-workspace"))).toBe(false);
+    unregister();
+    expect(isHandledByWorkspaceScreen(from("browser-1"))).toBe(false);
   });
 });
