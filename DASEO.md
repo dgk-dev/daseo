@@ -5394,7 +5394,7 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        and when Pi dies.
      - **A stop gives Pi 1.8 s, not 1 s, before its process is killed** (after 0.5.204). Pi answers an
        abort when it is idle, and right after a send its extensions (memory recall) can take over a
-       second; the kill also ended pending `wait_for` waits without a word. 11 of about 150 stops
+       second; the kill also ended pending `wait_for` waits without a word. 13 of 132 stops
        from 11-04 to 12-27 ended in a kill (`providers/pi/cli-runtime.ts`).
      - **Replica cache:** nothing thrown while a host is captured leaves the store subscription.
        The host keeps its last cached state (`isBehind`) and is tried again when its input
