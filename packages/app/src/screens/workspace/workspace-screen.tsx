@@ -13,7 +13,7 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "@react-navigation/native";
-import { BackHandler, Keyboard, Pressable, Text, View } from "react-native";
+import { BackHandler, Keyboard, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -35,6 +35,7 @@ import { SidebarMenuToggle } from "@/components/headers/menu-header";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
+import type { HostBadgeModel } from "@/hosts/appearance";
 import { HostBadge } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
@@ -1145,14 +1146,19 @@ function WorkspaceHeaderProjectRow({
   subtitle,
   isSubtitleDistinct,
   serverId,
+  nowLine,
 }: {
   subtitle: string;
   isSubtitleDistinct: boolean;
   serverId: string;
+  nowLine: string | null;
 }) {
   const isCompact = useIsCompactFormFactor();
   const hostBadge = useHostBadges({ enabled: isCompact }).get(serverId) ?? null;
   const showProject = isSubtitleDistinct || isCompact;
+  if (isCompact && nowLine) {
+    return <CompactHeaderNowRow nowLine={nowLine} subtitle={subtitle} hostBadge={hostBadge} />;
+  }
   if (!showProject && !hostBadge) {
     return null;
   }
@@ -1174,9 +1180,56 @@ function WorkspaceHeaderProjectRow({
   );
 }
 
+/**
+ * The compact header's second line when the session says where it stands (Daseo delta 186). That
+ * comes first and takes the width it needs; the project and the host follow while each still fits
+ * whole. The row wraps and shows only its first line, so what does not fit goes away together with
+ * its separator instead of leaving a stub.
+ */
+function CompactHeaderNowRow({
+  nowLine,
+  subtitle,
+  hostBadge,
+}: {
+  nowLine: string;
+  subtitle: string;
+  hostBadge: HostBadgeModel | null;
+}) {
+  const { fontScale } = useWindowDimensions();
+  const rowStyle = useMemo(
+    () => [styles.headerNowRow, { height: HEADER_NOW_ROW_HEIGHT * fontScale }],
+    [fontScale],
+  );
+  return (
+    <View style={rowStyle}>
+      <Text testID="workspace-header-now-line" style={styles.headerNowRowLine} numberOfLines={1}>
+        {nowLine}
+      </Text>
+      <View style={styles.headerNowRowItem}>
+        <Text style={styles.headerProjectSeparator}>·</Text>
+        <Text
+          testID="workspace-header-subtitle"
+          style={styles.headerNowRowProject}
+          numberOfLines={1}
+          dataSet={CODE_SURFACE_DATASET}
+        >
+          {subtitle}
+        </Text>
+      </View>
+      {hostBadge ? (
+        <View style={styles.headerNowRowItem}>
+          <Text style={styles.headerProjectSeparator}>·</Text>
+          <HostBadge badge={hostBadge} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 interface WorkspaceHeaderTitleBarProps {
   isLoading: boolean;
   title: string;
+  nowLine: string | null;
   subtitle: string;
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
@@ -1212,6 +1265,7 @@ interface WorkspaceHeaderTitleBarProps {
 function WorkspaceHeaderTitleBar({
   isLoading,
   title,
+  nowLine,
   subtitle,
   isSubtitleDistinct,
   currentBranchName,
@@ -1258,6 +1312,7 @@ function WorkspaceHeaderTitleBar({
             subtitle={subtitle}
             isSubtitleDistinct={isSubtitleDistinct}
             serverId={normalizedServerId}
+            nowLine={nowLine}
           />
         </View>
       )}
@@ -1298,6 +1353,12 @@ function WorkspaceHeaderTitleBar({
           />
         ) : null}
       </View>
+      {nowLine && !isMobile ? (
+        // Behind the menu, so a new line never moves the button.
+        <Text testID="workspace-header-now-line" style={styles.headerNowLine} numberOfLines={1}>
+          {nowLine}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1385,6 +1446,7 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
 interface WorkspaceHeaderFields {
   isWorkspaceHeaderLoading: boolean;
   workspaceHeaderTitle: string;
+  workspaceHeaderNowLine: string | null;
   workspaceHeaderSubtitle: string;
   isWorkspaceHeaderSubtitleDistinct: boolean;
   isGitCheckout: boolean;
@@ -1420,6 +1482,7 @@ function deriveWorkspaceHeaderFields(input: {
     return {
       isWorkspaceHeaderLoading: true,
       workspaceHeaderTitle: "",
+      workspaceHeaderNowLine: null,
       workspaceHeaderSubtitle: "",
       isWorkspaceHeaderSubtitleDistinct: false,
       isGitCheckout: false,
@@ -1429,6 +1492,7 @@ function deriveWorkspaceHeaderFields(input: {
   return {
     isWorkspaceHeaderLoading: false,
     workspaceHeaderTitle: renderState.title,
+    workspaceHeaderNowLine: renderState.nowLine,
     workspaceHeaderSubtitle: renderState.subtitle,
     isWorkspaceHeaderSubtitleDistinct: renderState.isSubtitleDistinct,
     isGitCheckout: renderState.isGitCheckout,
@@ -1973,6 +2037,7 @@ function WorkspaceScreenContent({
   const {
     isWorkspaceHeaderLoading,
     workspaceHeaderTitle,
+    workspaceHeaderNowLine,
     workspaceHeaderSubtitle,
     isWorkspaceHeaderSubtitleDistinct,
     currentBranchName,
@@ -3840,6 +3905,7 @@ function WorkspaceScreenContent({
               <WorkspaceHeaderTitleBar
                 isLoading={isWorkspaceHeaderLoading}
                 title={workspaceHeaderTitle}
+                nowLine={workspaceHeaderNowLine}
                 subtitle={workspaceHeaderSubtitle}
                 isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
                 currentBranchName={currentBranchName}
@@ -3985,6 +4051,9 @@ function WorkspaceScreenContent({
   );
 }
 
+/** One line of `fontSize.xs`, the same as the host badge on that row. */
+const HEADER_NOW_ROW_HEIGHT = 16;
+
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
@@ -4056,6 +4125,35 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
+  headerNowRow: {
+    width: "100%",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignContent: "flex-start",
+    alignItems: "center",
+    columnGap: theme.spacing[1.5],
+    overflow: "hidden",
+  },
+  headerNowRowLine: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.xs,
+    lineHeight: HEADER_NOW_ROW_HEIGHT,
+    maxWidth: "100%",
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  headerNowRowItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    flexShrink: 0,
+  },
+  headerNowRowProject: {
+    fontFamily: theme.fontFamily.mono,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.xs,
+    lineHeight: HEADER_NOW_ROW_HEIGHT,
+  },
   headerProjectTitle: {
     fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
@@ -4070,6 +4168,16 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.xs,
     flexShrink: 0,
+  },
+  // Wide only: the width the name, the project and the menu leave over, so it is what gets cut.
+  headerNowLine: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    marginLeft: theme.spacing[2],
   },
   headerTitleSkeleton: {
     width: 220,

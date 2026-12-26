@@ -12,6 +12,7 @@ import {
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
+import { applyProjectWord, projectWordInstructions, type ProjectWord } from "./project-words.js";
 
 interface WorkspaceTitleGeneratorLogger {
   info: (obj: object, msg?: string) => void;
@@ -25,6 +26,7 @@ export interface GenerateWorkspaceTitleOptions {
   daemonConfig?: StructuredGenerationDaemonConfig | null;
   currentTitle: string | null;
   recentPrompts: readonly string[];
+  projectWords?: readonly ProjectWord[];
   logger: WorkspaceTitleGeneratorLogger;
   deps?: {
     generateStructuredAgentResponseWithFallback?: typeof generateStructuredAgentResponseWithFallback;
@@ -41,11 +43,19 @@ export const MAX_GENERATED_WORKSPACE_TITLE_CHARS = 40;
 /** Shared by the sidebar title and the first-agent title/branch prompts. */
 export const TITLE_LANGUAGE_RULE =
   "Language: write the title in the language of the latest user message's own sentences. An English message gets an English title even when it quotes Korean words, names, or terms; a Korean message gets a Korean title even when it contains English product names or identifiers. Earlier messages, the current title, and any instructions you were given elsewhere do not decide the language. Do not mix languages except for names and identifiers kept as written.";
+
+/** Daseo delta 186: 259 of 347 scheduled runs had English names, because their prompts are English. */
+export const SCHEDULED_TITLE_RULE =
+  "The user prompt is the instruction text of a scheduled run, written by an agent, usually in English. Write the title in Korean whatever the language of the prompt, and keep product names, repository names, and identifiers as written. This overrides any other language rule. Name the job the run does (what it checks, fixes, or produces, and on what). Do not say that it is scheduled, one-time, a follow-up, or read-only.";
 const MAX_PROMPT_CHARS = 600;
 
 const WorkspaceTitleSchema = z.object({
   keep: z.boolean(),
   title: z.string().max(120),
+});
+type GeneratedTitle = z.infer<typeof WorkspaceTitleSchema> & { projectWord?: string };
+const WorkspaceTitleWithProjectWordSchema = WorkspaceTitleSchema.extend({
+  projectWord: z.string(),
 });
 
 // Daseo: metadata agents run outside the workspace. A neutral cwd keeps them
@@ -89,6 +99,7 @@ export function cleanGeneratedWorkspaceTitle(title: string): string | null {
 export function buildWorkspaceTitlePrompt(input: {
   currentTitle: string | null;
   recentPrompts: readonly string[];
+  projectWords?: readonly ProjectWord[];
 }): string {
   const prompts = input.recentPrompts.map((prompt) => clip(prompt, MAX_PROMPT_CHARS));
   const latest = prompts.at(-1) ?? "";
@@ -129,8 +140,12 @@ export function buildWorkspaceTitlePrompt(input: {
     lines.push("");
   }
   lines.push("Latest user message:", `<message>${latest}</message>`, "");
+  const projectWords = input.projectWords ?? [];
+  if (projectWords.length > 0) {
+    lines.push(...projectWordInstructions(projectWords), "");
+  }
   lines.push(
-    'Return JSON only: {"keep": boolean, "title": string}. When keep is true, title may be an empty string.',
+    `Return JSON only: {"keep": boolean, "title": string${projectWords.length > 0 ? ', "projectWord": string' : ""}}. When keep is true, title may be an empty string.`,
   );
   return lines.join("\n");
 }
@@ -141,6 +156,9 @@ export async function generateWorkspaceTitle(
   if (options.recentPrompts.length === 0) {
     return null;
   }
+  const projectWords = options.projectWords ?? [];
+  const schema: z.ZodType<GeneratedTitle> =
+    projectWords.length > 0 ? WorkspaceTitleWithProjectWordSchema : WorkspaceTitleSchema;
   const generator =
     options.deps?.generateStructuredAgentResponseWithFallback ??
     generateStructuredAgentResponseWithFallback;
@@ -158,8 +176,9 @@ export async function generateWorkspaceTitle(
       prompt: buildWorkspaceTitlePrompt({
         currentTitle: options.currentTitle,
         recentPrompts: options.recentPrompts,
+        projectWords,
       }),
-      schema: WorkspaceTitleSchema,
+      schema,
       schemaName: "WorkspaceTitle",
       maxRetries: 1,
       providers,
@@ -170,7 +189,9 @@ export async function generateWorkspaceTitle(
         internal: true,
       },
     });
-    const title = cleanGeneratedWorkspaceTitle(result.title);
+    const title = cleanGeneratedWorkspaceTitle(
+      applyProjectWord(result.title, result.projectWord, projectWords),
+    );
     if (!options.currentTitle) {
       return title ? { keep: false, title } : null;
     }

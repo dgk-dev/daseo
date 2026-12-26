@@ -105,10 +105,20 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
+      nowLine: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
     });
+  });
+
+  it("carries where the session stands beside its name", () => {
+    expect(
+      resolveWorkspaceHeaderRenderState({
+        workspace: createWorkspaceDescriptor({ nowLine: " 초안 승인 대기 " }),
+        checkoutState: { kind: "pending" },
+      }),
+    ).toMatchObject({ title: "feat/workspace-sot", nowLine: "초안 승인 대기" });
   });
 
   it("renders known non-git workspace identity while checkout status is pending", () => {
@@ -126,6 +136,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "notes",
       subtitle: "Local folders",
+      nowLine: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
@@ -145,6 +156,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
+      nowLine: null,
       isSubtitleDistinct: true,
       isGitCheckout: true,
       currentBranchName: "feat/workspace-sot",
@@ -169,6 +181,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "notes",
       subtitle: "notes",
+      nowLine: null,
       isSubtitleDistinct: false,
       isGitCheckout: false,
       currentBranchName: null,
@@ -185,6 +198,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
+      nowLine: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,

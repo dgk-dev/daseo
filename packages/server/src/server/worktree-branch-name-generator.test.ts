@@ -152,6 +152,29 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     );
   });
 
+  test("a scheduled run is named in Korean; other prompts keep their own language", async () => {
+    const structured = createStructuredGenerator({ title: "배포 확인", branch: "check-deploy" });
+    const generate = (origin?: "user" | "schedule") =>
+      generateBranchNameFromFirstAgentContext({
+        agentManager: {} as AgentManager,
+        cwd: "/tmp/repo",
+        firstAgentContext: { prompt: "Check that the deploy is ready." },
+        origin,
+        logger: createLogger(),
+        deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+      });
+
+    await generate("schedule");
+    await generate();
+
+    const [scheduled, user] = structured.calls.map((call) => call.prompt);
+    expect(scheduled).toContain("Write the title in Korean whatever the language of the prompt");
+    expect(scheduled).toContain("Do not say that it is scheduled, one-time");
+    expect(scheduled).not.toContain("An English message gets an English title");
+    expect(user).toContain("An English message gets an English title");
+    expect(user).not.toContain("Write the title in Korean");
+  });
+
   test("uses attachment-only context", async () => {
     const structured = createStructuredGenerator({
       title: "Review flaky checkout",

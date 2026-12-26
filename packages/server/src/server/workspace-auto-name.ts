@@ -11,6 +11,7 @@ import {
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import type { ReadProjectWords } from "./project-words.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
   generateWorkspaceTitle,
@@ -19,6 +20,7 @@ import {
 } from "./workspace-title-generator.js";
 import {
   generateBranchNameFromFirstAgentContext,
+  type FirstPromptOrigin,
   type GeneratedWorkspaceName,
   type GenerateBranchNameFromFirstAgentContextOptions,
 } from "./worktree-branch-name-generator.js";
@@ -51,6 +53,7 @@ interface WorkspaceAutoNameOptions {
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
   emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   logger: pino.Logger;
+  readProjectWords?: ReadProjectWords;
   generateWorkspaceName?: WorkspaceNameGenerator;
   generateWorkspaceTitle?: WorkspaceTitleGenerator;
   now?: () => number;
@@ -58,6 +61,7 @@ interface WorkspaceAutoNameOptions {
 
 interface ScheduleContext {
   currentSelection?: CurrentSelection;
+  origin?: FirstPromptOrigin;
 }
 
 export class WorkspaceAutoName {
@@ -72,6 +76,7 @@ export class WorkspaceAutoName {
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
   private readonly generateWorkspaceTitle: WorkspaceTitleGenerator;
+  private readonly readProjectWords: ReadProjectWords;
   private readonly now: () => number;
   private readonly promptStates = new Map<string, PromptTitleState>();
 
@@ -88,6 +93,7 @@ export class WorkspaceAutoName {
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
     this.generateWorkspaceTitle = options.generateWorkspaceTitle ?? generateWorkspaceTitle;
+    this.readProjectWords = options.readProjectWords ?? (async () => []);
     this.now = options.now ?? Date.now;
   }
 
@@ -155,6 +161,7 @@ export class WorkspaceAutoName {
       daemonConfig: this.readDaemonConfig(),
       currentTitle,
       recentPrompts: [...state.recentPrompts],
+      projectWords: await this.readProjectWords(),
       logger: this.logger,
     });
     const nextTitle = generated && !generated.keep ? generated.title : null;
@@ -197,6 +204,7 @@ export class WorkspaceAutoName {
         this.maybeAutoNameWorkspaceBranchForFirstAgent({
           ...input,
           currentSelection: context.currentSelection ?? null,
+          origin: context.origin ?? "user",
         }),
       {
         cwd: input.workspace.cwd,
@@ -219,6 +227,7 @@ export class WorkspaceAutoName {
         this.maybeAutoNameDirectoryWorkspaceTitle({
           ...input,
           currentSelection: context.currentSelection ?? null,
+          origin: context.origin ?? "user",
         }),
       { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
     );
@@ -236,6 +245,7 @@ export class WorkspaceAutoName {
     workspace: PersistedWorkspaceRecord;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
+    origin: FirstPromptOrigin;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
     let generated: GeneratedWorkspaceName | null = null;
@@ -247,6 +257,7 @@ export class WorkspaceAutoName {
           cwd: input.workspace.cwd,
           firstAgentContext,
           currentSelection: input.currentSelection,
+          origin: input.origin,
         }).then((nextGenerated) => {
           generated = nextGenerated;
           return nextGenerated?.branch ?? null;
@@ -259,6 +270,7 @@ export class WorkspaceAutoName {
         cwd: input.workspace.cwd,
         firstAgentContext: input.firstAgentContext,
         currentSelection: input.currentSelection,
+        origin: input.origin,
       });
     }
     const generatedTitle = generated?.title ?? null;
@@ -286,11 +298,13 @@ export class WorkspaceAutoName {
     cwd: string;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
+    origin: FirstPromptOrigin;
   }): Promise<void> {
     const generated = await this.generateFromContext({
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
       currentSelection: input.currentSelection,
+      origin: input.origin,
     });
     const title = generated?.title ?? null;
     if (!title) {
@@ -329,12 +343,13 @@ export class WorkspaceAutoName {
     });
   }
 
-  private generateFromContext(input: {
+  private async generateFromContext(input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
     currentSelection: CurrentSelection;
+    origin: FirstPromptOrigin;
   }): Promise<GeneratedWorkspaceName | null> {
-    return this.generateWorkspaceName({
+    return await this.generateWorkspaceName({
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,
@@ -342,6 +357,8 @@ export class WorkspaceAutoName {
       daemonConfig: this.readDaemonConfig(),
       currentSelection: input.currentSelection ?? undefined,
       firstAgentContext: input.firstAgentContext,
+      origin: input.origin,
+      projectWords: await this.readProjectWords(),
       logger: this.logger,
     });
   }

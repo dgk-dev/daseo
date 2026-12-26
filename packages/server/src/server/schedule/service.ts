@@ -50,7 +50,7 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "@getpaseo/protocol/schedule/types";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, SCHEDULE_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 // A completed schedule stays in the list this long, then its file moves to schedules/archive
@@ -1614,7 +1614,7 @@ export class ScheduleService {
         workspaceId: workspace.workspaceId,
         title: resolveScheduleAgentTitle(config, schedule.prompt),
         labels: {
-          "paseo.schedule-id": schedule.id,
+          [SCHEDULE_ID_LABEL]: schedule.id,
           "paseo.schedule-run": runId,
         },
         mode: config.modeId,

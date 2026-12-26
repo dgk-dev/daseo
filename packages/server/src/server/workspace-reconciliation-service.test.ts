@@ -829,6 +829,7 @@ describe("WorkspaceReconciliationService", () => {
       title: null,
       titleSource: null,
       pinnedAt: null,
+      nowLine: null,
       branch: null,
       worktreeRoot: null,
       baseBranch: null,

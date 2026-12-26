@@ -293,6 +293,11 @@ function WorkspaceHoverCardContent({
             <Text style={styles.cardTitle} testID="hover-card-workspace-name">
               {workspace.name}
             </Text>
+            {workspace.nowLine ? (
+              <Text style={styles.cardNowLine} testID="hover-card-workspace-now-line">
+                {workspace.nowLine}
+              </Text>
+            ) : null}
           </View>
           {prHint ? <PrBadge hint={prHint} style={styles.cardInfoRow} /> : null}
           {workspace.diffStat ? (
@@ -592,9 +597,7 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 1000,
   },
   cardHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
+    gap: theme.spacing[0.5],
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[2],
   },
@@ -602,8 +605,10 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    flex: 1,
-    minWidth: 0,
+  },
+  cardNowLine: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.xs,
   },
   cardInfoRow: {
     flexDirection: "row",

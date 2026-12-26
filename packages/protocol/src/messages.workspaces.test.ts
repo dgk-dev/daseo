@@ -574,6 +574,28 @@ describe("workspace message schemas", () => {
     expect(parsed.worktreeSlug).toBe("feature");
   });
 
+  test("parses workspace descriptors with, without, and with a cleared now line", () => {
+    const fromOldDaemon = {
+      id: "1",
+      projectId: "1",
+      projectDisplayName: "repo",
+      projectRootPath: "/tmp/repo",
+      projectKind: "git",
+      workspaceKind: "worktree",
+      name: "repo",
+      status: "done",
+      activityAt: null,
+    };
+    expect(WorkspaceDescriptorPayloadSchema.parse(fromOldDaemon).nowLine).toBeUndefined();
+    expect(
+      WorkspaceDescriptorPayloadSchema.parse({ ...fromOldDaemon, nowLine: "초안 승인 대기" })
+        .nowLine,
+    ).toBe("초안 승인 대기");
+    expect(
+      WorkspaceDescriptorPayloadSchema.parse({ ...fromOldDaemon, nowLine: null }).nowLine,
+    ).toBeNull();
+  });
+
   test("defaults omitted workspace archiving state and preserves present timestamps", () => {
     const baseWorkspace = {
       id: "ws-archiving",

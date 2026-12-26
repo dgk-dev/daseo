@@ -1,4 +1,6 @@
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+/** Set on the agent of a scheduled run: the schedule that started it. */
+export const SCHEDULE_ID_LABEL = "paseo.schedule-id";
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 
 export function getOpenAgentTabLabel(clientId: string): string {

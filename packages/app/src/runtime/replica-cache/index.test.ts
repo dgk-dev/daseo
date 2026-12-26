@@ -1122,6 +1122,10 @@ describe("ReplicaCache", () => {
     const cache = new ReplicaCache(storage);
     cache.setHosts([SERVER_ID]);
     await cache.restore();
+    const readWorkspace = () =>
+      useSessionStore.getState().sessions[SERVER_ID]?.workspaces.get("workspace-1");
+    // These releases knew no now line (delta 186).
+    expect(readWorkspace()).toMatchObject({ name: "main", nowLine: null });
     const restored = readRows() ?? [];
     expect(restored.map((row) => row.id)).toEqual(["asked", "tool-1", "answer"]);
     expect(restored[1]).toMatchObject({ timelineCursor: { epoch: "epoch-1", seq: 4 } });
@@ -1134,12 +1138,17 @@ describe("ReplicaCache", () => {
       { ...message("later", "Later"), timelineCursor: { epoch: "epoch-1", seq: 6 } } as StreamItem,
     ];
     store.setAgentStreamTail(SERVER_ID, new Map([["agent-1", rows]]));
+    store.setWorkspaces(
+      SERVER_ID,
+      new Map([["workspace-1", { ...readWorkspace()!, nowLine: "초안 승인 대기" }]]),
+    );
     await cache.flush();
     store.clearSession(SERVER_ID);
     const reader = new ReplicaCache(storage);
     reader.setHosts([SERVER_ID]);
     await reader.restore();
     expect(readRows()).toEqual(rows);
+    expect(readWorkspace()).toMatchObject({ name: "main", nowLine: "초안 승인 대기" });
   });
 
   it("persists monotonic directory cursors with the complete host replica", async () => {

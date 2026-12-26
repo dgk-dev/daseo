@@ -694,7 +694,8 @@ exception: it uses `sh.paseo.dgk` for parallel install.
     auto title was re-evaluated on prompts of 12+ characters at most every 3 minutes). The
     persisted `titleSource` marks `auto` and `manual` titles; a rename sets `manual`, clearing
     the title lets the next prompt name it again, and legacy or prompt-derived titles (null
-    source) are never touched. Metadata agents run in `$TMPDIR/daseo-metadata`, so they
+    source) are never touched. Where the session stands now is the line under the name (delta
+    186). Metadata agents run in `$TMPDIR/daseo-metadata`, so they
     skip repository instructions and never feed the home-directory personal-memory extension.
     Key files: `packages/server/src/server/workspace-title-generator.ts`,
     `packages/server/src/server/workspace-auto-name.ts`.
@@ -5397,6 +5398,45 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Older pages:** a tool call merged across the seam keeps the cursor of its last update.
      - **Display redactors:** 비밀번호, 비번, 암호, 패스워드 before `:` or `=` count as secret names
        (also in pi-local `wait-for/redact.ts`).
+
+183. **A fixed session name plus a line that says where it stands now** (delta 186) — on 2026-11-19
+     David-Daniel had automatic retitling stopped ("걍 처음 프롬프트를 바탕으로만 제목 짓고 그다음에는
+     쭉 가는게 맞을 것 같아", delta 37). On 2026-12-26 the fixed name turned out to be only half of
+     it: "세션이 완전 다른 곳으로 흘러가서 ... 그 첨 한번만 제목 정하는 걸로 했는데 이것도 헷갈리고... 제목
+     문제가 아닌것 같기도 하고". So the name still never changes by itself, and a muted second line
+     under it (`nowLine` on the workspace) keeps up with the work.
+     - **When.** When a user prompt reaches a top-level agent, and when a turn ends with a report.
+       `WorkspaceNowLine` listens to the agent manager's stream, not to the senders, so a prompt from
+       the app, a schedule or another agent counts alike. Subagents, internal agents, system
+       prompts, built-in commands (`/compact`, `/model`), `[wait noted]` and turns without text do
+       nothing. A new workspace has no line until its first turn ends: its name was just made from
+       that prompt.
+     - **From what.** The last four user prompts and the last report (its first 700 characters, and
+       500 from `## 결정사항` or `## Decisions`), written by the title models (newest Luna, low; never
+       the session's own model). With the report, a row was found from the owner's latest request
+       59% of the time, against 49% from his prompts alone. Korean or English as he last wrote;
+       a scheduled run's line is Korean. Input and output pass `display-secrets.ts`.
+     - **Never outdated.** One generation per workspace at a time; the newest trigger wins and an
+       older answer that comes late is dropped. A failed, empty or hung (60 s) generation clears
+       the line. Archiving drops it; stopping the daemon leaves the stored line.
+     - **Not activity.** The record's `updatedAt` stays, so the line moves no row, marks nothing
+       unread and sends no push.
+     - **Names of scheduled runs are Korean** and say the job: 259 of 347 since 2026-12-12 were
+       English, because agents write those prompts in English. Other names keep delta 165's rule.
+     - **Project words.** `$PASEO_HOME/project-words.json`, `[{"word":"…","covers":"…"}]`: a new
+       session that clearly belongs to one starts its name with that word. The model picks, the
+       code checks the word against the file and adds it. Luna does not match a name written in
+       another script, so `covers` lists both spellings, such as `위하고(WEHAGO)`. No file, no words.
+     - **Where.** Every sidebar row, the hover card, the row's accessibility label, and the chat's
+       header, where it takes only the width the rest leaves (after the menu word on wide, so a new
+       line never moves the button). The compact header's second line starts with it, and it takes
+       the width it needs; the project and the host follow only while each fits whole.
+     - **Old versions.** The protocol field and the replica cache field are optional; caches of
+       0.5.199 and 0.5.201 load, and one with a line loads again.
+     - **Key files:** `packages/server/src/server/{workspace-now-line,workspace-now-line-generator,project-words}.ts`,
+       `packages/app/src/components/sidebar/sidebar-workspace-row-content.tsx`,
+       `packages/app/src/screens/workspace/workspace-screen.tsx`. Checks: the tests beside them and
+       `packages/app/e2e/browser/sidebar-now-line.spec.ts` (`NOW_LINE_SHOTS_DIR` saves pictures).
 
 ## Build & ship (Mac mini)
 

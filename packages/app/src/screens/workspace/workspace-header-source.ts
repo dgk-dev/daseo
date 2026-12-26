@@ -10,6 +10,8 @@ type WorkspaceHeaderRenderState =
   | {
       kind: "ready";
       title: string;
+      /** Where the session stands now (delta 186); null when nothing says it. */
+      nowLine: string | null;
       subtitle: string;
       /**
        * Whether the project name says anything the workspace name doesn't. It is the fact, not
@@ -69,6 +71,7 @@ export function resolveWorkspaceHeaderRenderState(input: {
   return {
     kind: "ready",
     title: header.title,
+    nowLine: trimNonEmpty(input.workspace.nowLine),
     subtitle: header.subtitle,
     isSubtitleDistinct: !areHeaderLabelsEquivalent(header.title, header.subtitle),
     isGitCheckout: checkout?.isGit ?? false,

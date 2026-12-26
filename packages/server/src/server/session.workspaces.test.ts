@@ -8219,6 +8219,46 @@ test("workspace.title.set.request stores the title and emits an updated descript
   });
 });
 
+test("a new now line reaches the client alone: same status, time and place", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
+  );
+  let workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-1",
+    projectId: "proj-1",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    title: "매장 안내",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.workspaceRegistry.list = async () => [workspace];
+  session.workspaceRegistry.get = async () => workspace;
+  session.workspaceUpdatesSubscription = {
+    subscriptionId: "sub-workspaces",
+    filter: {},
+    isBootstrapping: false,
+    lastEmittedByWorkspaceId: new Map(),
+    pendingUpdatesByWorkspaceId: new Map(),
+  };
+
+  await session.emitWorkspaceUpdatesForExternalWorkspaceIds(["ws-1"]);
+  workspace = { ...workspace, nowLine: "초안 승인 대기" };
+  await session.emitWorkspaceUpdatesForExternalWorkspaceIds(["ws-1"]);
+
+  const updates = emitted.flatMap((message) =>
+    message.type === "workspace_update" && message.payload.kind === "upsert"
+      ? [message.payload.workspace]
+      : [],
+  );
+  expect(updates).toHaveLength(2);
+  expect(updates[0]?.nowLine).toBeNull();
+  expect(updates[1]).toEqual({ ...updates[0], nowLine: "초안 승인 대기" });
+  expect(emitted.every((message) => message.type === "workspace_update")).toBe(true);
+});
+
 test("workspace.pin.set.request stores the pin timestamp and emits an updated descriptor", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(

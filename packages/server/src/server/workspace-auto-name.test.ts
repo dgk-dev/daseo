@@ -1,5 +1,5 @@
 import pino from "pino";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -13,6 +13,7 @@ import type {
   GenerateWorkspaceTitleOptions,
 } from "./workspace-title-generator.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import type { GenerateBranchNameFromFirstAgentContextOptions } from "./worktree-branch-name-generator.js";
 
 function deferred(): { promise: Promise<void>; resolve(): void } {
   let resolve!: () => void;
@@ -199,4 +200,38 @@ test("an auto title is never changed by a later prompt", async () => {
     title: "Daseo 세션 자동 이름",
     titleSource: "auto",
   });
+});
+
+test("a scheduled run's origin and the project words reach the name generator", async () => {
+  const calls: GenerateBranchNameFromFirstAgentContextOptions[] = [];
+  const projectWords = [{ word: "월마감", covers: "회계" }];
+  const autoName = new WorkspaceAutoName({
+    agentManager: {} as AgentManager,
+    workspaceRegistry: { update: async () => null, get: async () => null },
+    workspaceGitService: {} as WorkspaceGitService,
+    providerSnapshotManager: {} as ProviderSnapshotManager,
+    readDaemonConfig: () => ({}),
+    gitMutation: { notifyGitMutation: async () => {} },
+    emitWorkspaceUpdateForCwd: async () => {},
+    emitWorkspaceUpdateForWorkspaceId: async () => {},
+    readProjectWords: async () => projectWords,
+    logger: pino({ level: "silent" }),
+    generateWorkspaceName: async (options) => {
+      calls.push(options);
+      return null;
+    },
+  });
+  const input = {
+    workspaceId: "workspace-1",
+    cwd: "/workspace",
+    firstAgentContext: { prompt: "Check the deploy" },
+  };
+
+  autoName.scheduleForDirectory(input, { origin: "schedule" });
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  autoName.scheduleForDirectory(input);
+  await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+  expect(calls[0]).toMatchObject({ origin: "schedule", projectWords });
+  expect(calls[1]).toMatchObject({ origin: "user", projectWords });
 });

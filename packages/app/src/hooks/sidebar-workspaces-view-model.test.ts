@@ -17,6 +17,7 @@ import {
   type SidebarProjectEntry,
   type SidebarWorkspacePlacement,
 } from "./sidebar-workspaces-view-model";
+import { buildStatusGroups } from "./sidebar-status-view-model";
 
 function workspaceWithForge(forge: string | undefined, prUrl: string): WorkspaceDescriptor {
   return {
@@ -165,6 +166,52 @@ function workspace(input: {
     scripts: [],
   };
 }
+
+describe("the now line", () => {
+  it("changes only the line of its own row: not the status, the time or the place", () => {
+    const enteredAt = new Date("2026-12-26T01:00:00.000Z");
+    const rows = (nowLine: string | null) =>
+      ["ws-a", "ws-b", "ws-c"].map((id) =>
+        createSidebarWorkspaceEntry({
+          serverId: "srv",
+          workspace: {
+            ...workspace({
+              id,
+              name: id,
+              projectId: "project-1",
+              projectDisplayName: "Project 1",
+              status: "done",
+              statusEnteredAt: enteredAt,
+            }),
+            nowLine: id === "ws-c" ? nowLine : null,
+          },
+        }),
+      );
+
+    const before = rows("초안 검토 중");
+    const after = rows("초안 승인 대기");
+    expect(after[2]).toEqual({ ...before[2], nowLine: "초안 승인 대기" });
+    expect(after.slice(0, 2)).toEqual(before.slice(0, 2));
+    const order = (entries: typeof before) =>
+      buildStatusGroups(entries, new Map())
+        .flatMap((group) => group.rows)
+        .map((row) => row.workspaceId);
+    expect(order(after)).toEqual(order(before));
+  });
+
+  it("is null for a daemon that sends none", () => {
+    const entry = createSidebarWorkspaceEntry({
+      serverId: "srv",
+      workspace: workspace({
+        id: "ws-a",
+        name: "a",
+        projectId: "project-1",
+        projectDisplayName: "Project 1",
+      }),
+    });
+    expect(entry.nowLine).toBeNull();
+  });
+});
 
 describe("applyStoredOrdering", () => {
   it("keeps unknown items on the baseline while applying stored order", () => {

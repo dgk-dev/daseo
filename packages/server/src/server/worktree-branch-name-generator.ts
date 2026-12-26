@@ -14,7 +14,15 @@ import { buildAgentBranchNameSeed } from "./agent/prompt-attachments.js";
 import { buildMetadataPrompt } from "../utils/build-metadata-prompt.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
-import { resolveMetadataAgentCwd, TITLE_LANGUAGE_RULE } from "./workspace-title-generator.js";
+import { applyProjectWord, projectWordInstructions, type ProjectWord } from "./project-words.js";
+import {
+  resolveMetadataAgentCwd,
+  SCHEDULED_TITLE_RULE,
+  TITLE_LANGUAGE_RULE,
+} from "./workspace-title-generator.js";
+
+/** Who wrote the first prompt: the owner, or the agent that made a schedule. */
+export type FirstPromptOrigin = "user" | "schedule";
 
 interface BranchNameGeneratorLogger {
   info: (obj: object, msg?: string) => void;
@@ -34,6 +42,8 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
     thinkingOptionId?: string | null;
   };
   firstAgentContext: FirstAgentContext | undefined;
+  origin?: FirstPromptOrigin;
+  projectWords?: readonly ProjectWord[];
   logger: BranchNameGeneratorLogger;
   deps?: {
     generateStructuredAgentResponseWithFallback?: typeof generateStructuredAgentResponseWithFallback;
@@ -44,14 +54,21 @@ const BranchNameSchema = z.object({
   title: z.string().min(1).max(80),
   branch: z.string().min(1).max(100),
 });
+type GeneratedBranchName = z.infer<typeof BranchNameSchema> & { projectWord?: string };
+const BranchNameWithProjectWordSchema = BranchNameSchema.extend({
+  projectWord: z.string(),
+});
 
 async function buildPrompt(
   seed: string,
   options: {
     cwd: string;
     workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
+    origin: FirstPromptOrigin;
+    projectWords: readonly ProjectWord[];
   },
 ): Promise<string> {
+  const scheduled = options.origin === "schedule";
   return buildMetadataPrompt({
     cwd: options.cwd,
     workspaceGitService: options.workspaceGitService,
@@ -61,6 +78,8 @@ async function buildPrompt(
       "Do not read files, write files, run tools, or execute commands.",
       "The branch must be a valid git ref: lowercase letters, numbers, hyphens, and slashes only, with no spaces, no uppercase, no leading or trailing hyphen, and no consecutive hyphens.",
       "The branch is generated directly from the prompt — it is NEVER derived from or slugified from the title.",
+      ...(scheduled ? [SCHEDULED_TITLE_RULE] : []),
+      ...projectWordInstructions(options.projectWords),
     ].join("\n"),
     styles: [
       {
@@ -70,7 +89,7 @@ async function buildPrompt(
           "An actionable task label: requested operation + concrete target + strongest distinguishing anchor (sentence case, max 80 characters).",
           "Preserve explicit identifiers such as PR or issue numbers, file paths, packages, components, commands, and quoted names when they distinguish the task.",
           "Aim for about 4 words, but never drop a part needed to understand or distinguish the task.",
-          TITLE_LANGUAGE_RULE.replace("latest user message", "user prompt"),
+          ...(scheduled ? [] : [TITLE_LANGUAGE_RULE.replace("latest user message", "user prompt")]),
           'Example: "Refactor PR #2638 Playwright specs".',
         ].join("\n"),
       },
@@ -81,7 +100,10 @@ async function buildPrompt(
           "A short task-shaped slug preserving the operation, target, and explicit identifier when present.",
       },
     ],
-    after: "Return JSON only with fields 'title' and 'branch'.",
+    after:
+      options.projectWords.length > 0
+        ? "Return JSON only with fields 'title', 'branch' and 'projectWord'."
+        : "Return JSON only with fields 'title' and 'branch'.",
     trailing: seed,
   });
 }
@@ -99,6 +121,9 @@ export async function generateBranchNameFromFirstAgentContext(
     return null;
   }
 
+  const projectWords = options.projectWords ?? [];
+  const schema: z.ZodType<GeneratedBranchName> =
+    projectWords.length > 0 ? BranchNameWithProjectWordSchema : BranchNameSchema;
   const generator =
     options.deps?.generateStructuredAgentResponseWithFallback ??
     generateStructuredAgentResponseWithFallback;
@@ -118,8 +143,10 @@ export async function generateBranchNameFromFirstAgentContext(
       prompt: await buildPrompt(seed, {
         cwd: options.cwd,
         workspaceGitService: options.workspaceGitService,
+        origin: options.origin ?? "user",
+        projectWords,
       }),
-      schema: BranchNameSchema,
+      schema,
       schemaName: "BranchName",
       maxRetries: 2,
       providers,
@@ -131,7 +158,7 @@ export async function generateBranchNameFromFirstAgentContext(
       },
     });
     return {
-      title: result.title.trim() || null,
+      title: applyProjectWord(result.title, result.projectWord, projectWords).trim() || null,
       branch: result.branch.trim() || null,
     };
   } catch (error) {

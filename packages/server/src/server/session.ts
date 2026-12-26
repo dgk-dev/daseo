@@ -5063,6 +5063,7 @@ export class Session {
       name: resolveWorkspaceDisplayName(workspace),
       title: workspace.title,
       pinnedAt: workspace.pinnedAt,
+      nowLine: workspace.nowLine,
       archivingAt: null,
       status: "done",
       statusEnteredAt: null,
@@ -5154,6 +5155,7 @@ export class Session {
       }),
       title: result.workspace.title,
       pinnedAt: result.workspace.pinnedAt,
+      nowLine: result.workspace.nowLine,
       archivingAt: null,
       status: "done",
       statusEnteredAt: result.workspace.createdAt,
@@ -7799,8 +7801,8 @@ export class Session {
     }
   }
 
-  // Daseo: user prompts to a top-level agent can rename its workspace when the
-  // session moves to a different task. Subagent and internal traffic never do.
+  // Daseo: a user prompt to a top-level agent names its workspace while that is still
+  // untitled. Subagent and internal traffic never do.
   private scheduleWorkspaceTitleForUserPrompt(agentId: string, text: string): void {
     const agent = this.agentManager.getAgent(agentId);
     if (!agent || agent.internal || !agent.workspaceId) {

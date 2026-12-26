@@ -63,6 +63,21 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
     );
   });
 
+  it("says where the session stands right after its name", () => {
+    const label = resolveSidebarWorkspaceAccessibilityLabel({
+      workspace: {
+        name: "매장 안내",
+        currentBranch: null,
+        statusBucket: "running",
+        nowLine: "초안 승인 대기",
+      },
+      workspaceTitleSource: "title",
+      hostBadgeLabel: "Build host",
+    });
+
+    expect(label).toBe("매장 안내, 초안 승인 대기, Build host, Working");
+  });
+
   it("omits the idle status from the workspace label", () => {
     const label = resolveSidebarWorkspaceAccessibilityLabel({
       workspace: { name: "Investigate search", currentBranch: "fix/search", statusBucket: "done" },

@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
+import type { AgentManager } from "./agent/agent-manager.js";
 import {
   buildWorkspaceTitlePrompt,
   cleanGeneratedWorkspaceTitle,
+  generateWorkspaceTitle,
   MAX_GENERATED_WORKSPACE_TITLE_CHARS,
 } from "./workspace-title-generator.js";
 
@@ -42,4 +44,30 @@ test("the prompt asks for a fresh title without a current one and a keep decisio
   expect(retitle).toContain("Current title: Daseo 세션 자동 이름");
   expect(retitle).toContain("When unsure, keep the current title.");
   expect(retitle).toContain("Earlier user messages");
+});
+
+test("a project word is asked for only when there are words, and goes in front", async () => {
+  const words = [{ word: "월마감", covers: "회계, 급여 확정" }];
+  const prompts: string[] = [];
+  const generate = (projectWords: typeof words) =>
+    generateWorkspaceTitle({
+      agentManager: {} as AgentManager,
+      cwd: "/repo",
+      providerSnapshotManager: { listProviders: async () => [] },
+      currentTitle: null,
+      recentPrompts: ["급여 확정 화면 고쳐줘"],
+      projectWords,
+      logger: { info: () => {}, warn: () => {} },
+      deps: {
+        generateStructuredAgentResponseWithFallback: async <T>(options: { prompt: string }) => {
+          prompts.push(options.prompt);
+          return { keep: false, title: "급여 확정 화면 수정", projectWord: "월마감" } as T;
+        },
+      },
+    });
+
+  expect(await generate(words)).toEqual({ keep: false, title: "월마감 급여 확정 화면 수정" });
+  expect(await generate([])).toEqual({ keep: false, title: "급여 확정 화면 수정" });
+  expect(prompts[0]).toContain("월마감: 회계, 급여 확정");
+  expect(prompts[1]).not.toContain("projectWord");
 });

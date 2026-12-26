@@ -54,9 +54,9 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
-  // Daseo: who wrote the title. "auto" titles may be replaced when the session
-  // moves to a different task; "manual" titles are never touched by auto-naming.
-  // Null with a title means a legacy or prompt-derived title, also left alone.
+  // Daseo: who wrote the title. Auto-naming writes a title once and never replaces it
+  // ("auto"); "manual" is a rename by hand. Null with a title means a legacy title, or one
+  // copied from the prompt until the generated one lands.
   titleSource: z
     .enum(["auto", "manual"])
     .nullable()
@@ -96,6 +96,13 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   pinnedAt: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  // Daseo delta 186: where the session stands now, under its name. Writing it leaves `updatedAt`
+  // alone, because it is not activity.
+  nowLine: z
     .string()
     .nullable()
     .optional()
@@ -571,6 +578,7 @@ export function createPersistedWorkspaceRecord(input: {
   archivedAt?: string | null;
   autoArchivedChangeRequestUrl?: string | null;
   pinnedAt?: string | null;
+  nowLine?: string | null;
 }): PersistedWorkspaceRecord {
   return PersistedWorkspaceRecordSchema.parse({
     ...input,
@@ -584,6 +592,7 @@ export function createPersistedWorkspaceRecord(input: {
     archivedAt: input.archivedAt ?? null,
     autoArchivedChangeRequestUrl: input.autoArchivedChangeRequestUrl ?? null,
     pinnedAt: input.pinnedAt ?? null,
+    nowLine: input.nowLine ?? null,
   });
 }
 

@@ -199,6 +199,11 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             </Text>
             <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
           </View>
+          {workspace.nowLine ? (
+            <Text style={styles.nowLine} numberOfLines={1} testID="sidebar-workspace-now-line">
+              {workspace.nowLine}
+            </Text>
+          ) : null}
           <WorkspaceMetaRow
             hostBadge={hostBadge ?? null}
             prHint={workspace.prHint}
@@ -517,6 +522,13 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.76,
     flex: 1,
     minWidth: 0,
+  },
+  // Daseo delta 186: where the session stands now. Muted and one step smaller, so the name keeps
+  // the row, and always one line.
+  nowLine: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.xs,
+    lineHeight: 16,
   },
   workspaceBranchTextCreating: {
     opacity: 0.92,

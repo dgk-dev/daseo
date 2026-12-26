@@ -238,7 +238,10 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { createWebUiMiddleware } from "./web-ui.js";
+import { createProjectWordsReader } from "./project-words.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
+import { WorkspaceNowLine } from "./workspace-now-line.js";
+import type { FirstPromptOrigin } from "./worktree-branch-name-generator.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
 import { workspaceIdsOnCheckout } from "./workspace-directory.js";
 import { configureGitProcessPolicy } from "../utils/run-git-command.js";
@@ -1205,8 +1208,17 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       await emitWorkspaceUpdatesExternal([workspaceId]);
     },
+    readProjectWords: createProjectWordsReader({ paseoHome: config.paseoHome, logger }),
     logger,
   });
+  // Local fork (DASEO.md delta 186): the line under a session's name that says where it stands now.
+  const stopWorkspaceNowLine = new WorkspaceNowLine({
+    agentManager,
+    workspaceRegistry,
+    providerSnapshotManager,
+    readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
+    logger,
+  }).start();
   // Local fork (DASEO.md delta 79): History search over message bodies and meaning.
   const historySearch = config.historySearch
     ? await createDaemonHistorySearch({
@@ -1257,6 +1269,7 @@ export async function createPaseoDaemon(
   const createPaseoWorktreeForTools = async (
     input: Parameters<typeof createPaseoWorktreeWorkflow>[1],
     serviceOptions?: Parameters<typeof createPaseoWorktreeWorkflow>[2],
+    origin: FirstPromptOrigin = "user",
   ) => {
     return createPaseoWorktreeWorkflow(
       {
@@ -1282,7 +1295,7 @@ export async function createPaseoDaemon(
           );
         },
         autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
-          workspaceAutoName.scheduleForWorktree(autoNameInput),
+          workspaceAutoName.scheduleForWorktree(autoNameInput, { origin }),
         emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
           await emitWorkspaceUpdatesExternal([workspaceId]);
         },
@@ -1398,11 +1411,14 @@ export async function createPaseoDaemon(
       input.cwd,
       resolveFirstAgentPromptTitle(input.firstAgentContext),
     );
-    workspaceAutoName.scheduleForDirectory({
-      workspaceId: workspace.workspaceId,
-      cwd: workspace.cwd,
-      firstAgentContext: input.firstAgentContext,
-    });
+    workspaceAutoName.scheduleForDirectory(
+      {
+        workspaceId: workspace.workspaceId,
+        cwd: workspace.cwd,
+        firstAgentContext: input.firstAgentContext,
+      },
+      { origin: "schedule" },
+    );
     await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
     return workspace;
   };
@@ -1410,10 +1426,11 @@ export async function createPaseoDaemon(
     cwd: string;
     firstAgentContext: FirstAgentContext;
   }) => {
-    const result = await createPaseoWorktreeForTools({
-      cwd: input.cwd,
-      firstAgentContext: input.firstAgentContext,
-    });
+    const result = await createPaseoWorktreeForTools(
+      { cwd: input.cwd, firstAgentContext: input.firstAgentContext },
+      undefined,
+      "schedule",
+    );
     await emitWorkspaceUpdatesExternal([result.workspace.workspaceId]);
     return result;
   };
@@ -2015,6 +2032,8 @@ export async function createPaseoDaemon(
         .map(toAgentWaitState),
     );
     detachRecoveryJournal();
+    // Before the agents close: a line being written must not be cleared by the shutdown.
+    stopWorkspaceNowLine();
     await closeAllAgents(logger, agentManager);
     idleAgentUnloader.stop();
     await agentManager.flushForShutdown().catch(() => undefined);

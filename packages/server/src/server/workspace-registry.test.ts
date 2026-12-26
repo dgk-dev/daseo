@@ -3,8 +3,8 @@ import path from "node:path";
 import {
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -105,6 +105,23 @@ describe("workspace registries", () => {
     await projectRegistry.remove("remote:github.com/acme/repo");
     expect(await projectRegistry.get("remote:github.com/acme/repo")).toBeNull();
     expect(await projectRegistry.list()).toEqual([]);
+  });
+
+  test("loads workspaces written before the now line existed", async () => {
+    const { nowLine: _nowLine, ...written } = createPersistedWorkspaceRecord({
+      workspaceId: "workspace-1",
+      projectId: "project-1",
+      cwd: "/tmp/repo",
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    const filePath = path.join(tmpDir, "projects", "workspaces.json");
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify([written]));
+
+    expect(await workspaceRegistry.get("workspace-1")).toEqual({ ...written, nowLine: null });
   });
 
   test("publishes only project mutations that change the persisted lifecycle", async () => {

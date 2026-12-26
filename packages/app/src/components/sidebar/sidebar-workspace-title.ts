@@ -13,7 +13,7 @@ export function resolveSidebarWorkspacePrimaryLabel(input: {
 }
 
 export function resolveSidebarWorkspaceAccessibilityLabel(input: {
-  workspace: Pick<SidebarWorkspaceEntry, "name" | "currentBranch" | "statusBucket">;
+  workspace: Pick<SidebarWorkspaceEntry, "name" | "currentBranch" | "statusBucket" | "nowLine">;
   workspaceTitleSource: WorkspaceTitleSource;
   leadingProjectName?: string | null;
   hostBadgeLabel?: string | null;
@@ -23,6 +23,7 @@ export function resolveSidebarWorkspaceAccessibilityLabel(input: {
   return [
     input.leadingProjectName,
     resolveSidebarWorkspacePrimaryLabel(input),
+    input.workspace.nowLine,
     input.hostBadgeLabel,
     input.pullRequestLabel,
     input.serviceLabel,
