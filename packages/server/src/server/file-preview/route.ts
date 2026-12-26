@@ -23,6 +23,11 @@ const ACTIVE_CONTENT_TYPES = new Set([TEXT_HTML, "image/svg+xml"]);
 
 export const PREVIEW_LINK_ROUTE = "/f/:token/:fileName";
 
+interface PreviewLinkParams {
+  token: string;
+  fileName: string;
+}
+
 function contentDisposition(fileName: string): string {
   // RFC 6266 / 5987: an ASCII fallback plus the exact UTF-8 name, so Korean names survive.
   const asciiFallback = fileName.replace(/[^\x20-\x7e]|["\\%]/g, "_");
@@ -37,17 +42,19 @@ export function createPreviewLinkRouteHandler(options: {
   service: PreviewLinkService;
   isHostAllowed: (host: string | undefined) => boolean;
   logger: Logger;
-}): express.RequestHandler {
+}): express.RequestHandler<PreviewLinkParams> {
   const logger = options.logger.child({ module: "file-preview-route" });
 
-  async function handle(req: express.Request, res: express.Response): Promise<void> {
+  async function handle(
+    req: express.Request<PreviewLinkParams>,
+    res: express.Response,
+  ): Promise<void> {
     const host = typeof req.headers.host === "string" ? req.headers.host : undefined;
     if (!options.isHostAllowed(host)) {
       res.status(403).json({ error: "Invalid Host header" });
       return;
     }
-    const token = req.params.token ?? "";
-    const fileName = req.params.fileName ?? "";
+    const { token, fileName } = req.params;
     if (!PREVIEW_TOKEN.test(token) || !fileName) {
       sendStatus(res, 404, "Not found");
       return;

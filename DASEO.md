@@ -5483,6 +5483,44 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/app/src/desktop/browser/new-tab-requests/index.ts`. The one-call security keypad
        lives in pi-local (`extensions/browser-credential-broker/keypad.ts`).
 
+185. **Dependencies at their newest, majors included** (delta 188) — PO 2026-12-26: "의존성
+     업데이트좀 안전한거만 다만 최신버전으로 가능하면 모두다". Every dependency is at the newest release
+     of its major, and each major that needed no or a trivial code change is adopted. No screen
+     changes. Electron stays 45.8.2, the newest.
+     - **Majors adopted.** Server: express 5, uuid 14, dotenv 18, which 7, strip-ansi 8,
+       rotating-file-stream 4, @isaacs/ttlcache 3, p-memoize 9, openai 7, @anthropic-ai/sdk 1,
+       @babel/parser 8, mnemonic-id 4, esbuild 0.28, @huggingface/tokenizers 0.3 (same ids on
+       10,883 real lines, so the History index stays valid). CLI: commander 15, chalk 6,
+       mime-types 3. Tooling: concurrently 10, js-yaml 5, knip 6, sharp 0.35, wait-on 9,
+       jsdom 31, the 2026-07-07 tsgo preview. Website: vite 8, plugin-react 6, TanStack Start
+       1.170 and Router 1.172, vite-tsconfig-paths 6, workers-types 5, framer-motion 15.
+     - **What behaves differently.** The CLI refuses extra arguments ("too many arguments for
+       'status'"); before, it dropped them silently, so an unquoted multi-word prompt sent its
+       first word. Rotated daemon logs are named `YYYYMMDD-HHMM-1-daemon.log`, not `-01-`; the
+       files the old version wrote are still counted and removed.
+     - **Brand files** were regenerated because sharp 0.35 compresses PNG differently and
+       `brand:check` compares bytes; every decoded pixel is the same, `.icns` and `.ico` included.
+     - **Held, with what each would take.**
+       - zod-aot 0.22: from 0.21.6 a missing key is refused where the schema is `z.unknown()`. JSON
+         drops `undefined`, so the app would refuse a `plugin.rpc.invoke.response` whose handler
+         returned nothing; 0.20.5 accepts it and **no test covers it**. Make such wire fields
+         optional and add that test first.
+       - TypeScript 7: the emitted JavaScript is identical, but `unistyles-module-scope.test.ts`
+         uses the JavaScript API it no longer has, and `expo-two-way-audio` needs `rootDir`.
+       - vitest 5: needs `@types/node` 22 or newer in every package.
+       - oxlint 1.99 with tsgolint 7: over 1,000 new findings. oxfmt 0.84: reformats 16 files, which
+         makes upstream picks conflict.
+       - i18next 27 with react-i18next 18: type errors in four app files, then a look at the screens.
+       - eas-cli 28: hoists Expo SDK 55 config plugins above the SDK 54 prebuild. Goes with Expo.
+       - @cloudflare/vite-plugin 2: no longer reads `wrangler.toml`.
+       - ai 7: has no MCP client any more; three end-to-end tests use it.
+       - Not tried, visible or tied to Expo: mermaid 13, lucide-react-native 1, the app's
+         markdown-it 15, eslint 10, @types/jest 30. Not in scope: Expo 58, React Native and its
+         native modules, React, xterm betas, onnxruntime-node, sherpa-onnx, node-pty, ACP SDK 2.
+     - **Checked** on a signed copy with its own home and port: the CLI and a Pi agent against its
+       daemon, the agent MCP route and its errors, a preview link with a Korean file name, static
+       files and the web UI, the browser-tabs E2E.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

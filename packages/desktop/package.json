@@ -45,6 +45,6 @@
     "typescript": "5.9.3",
     "unzip-crx-3": "^0.2.0",
     "vitest": "^4.1.12",
-    "wait-on": "8.0.5"
+    "wait-on": "9.5.1"
   }
 }
