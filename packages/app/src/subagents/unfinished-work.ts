@@ -141,7 +141,72 @@ export function describeLostWork(work: UnfinishedWork): string {
   return sentences.join(" ");
 }
 
-function formatWaitNames({ pendingWaits, waitLabels }: UnfinishedWork): string {
+/** What the agents of a workspace still have going together; archiving it ends all of them. */
+export interface UnfinishedWorkspaceWork extends Pick<
+  UnfinishedWork,
+  "pendingWaits" | "waitLabels"
+> {
+  workingAgents: number;
+  questions: number;
+}
+
+/** Null when nothing is lost by archiving the workspace. */
+export function findUnfinishedWorkspaceWork(
+  agents: Iterable<FamilyFacts>,
+  workspaceId: string,
+): UnfinishedWorkspaceWork | null {
+  const work: UnfinishedWorkspaceWork = {
+    workingAgents: 0,
+    questions: 0,
+    pendingWaits: 0,
+    waitLabels: [],
+  };
+  for (const agent of agents) {
+    // The same rule as the daemon: every agent with this workspace's id, whoever its parent is.
+    if (agent.workspaceId !== workspaceId || agent.archivedAt) continue;
+    const needsInput = agentNeedsInput(agent);
+    // An agent that asks is "running" too, and what it loses is the question.
+    if (needsInput) work.questions += 1;
+    else if (agent.status === "running" || agent.status === "initializing") work.workingAgents += 1;
+    work.pendingWaits += agent.backgroundWaits?.pending ?? 0;
+    work.waitLabels.push(...(agent.backgroundWaits?.labels ?? []));
+  }
+  return work.workingAgents + work.questions + work.pendingWaits > 0 ? work : null;
+}
+
+/** One line for each thing that ends with the workspace, like `describeLostWork`. */
+export function describeLostWorkspaceWork(work: UnfinishedWorkspaceWork): string[] {
+  const { workingAgents, questions, pendingWaits } = work;
+  const lines: string[] = [];
+  if (workingAgents > 0) {
+    lines.push(
+      workingAgents === 1
+        ? "1 agent is still working and will be stopped."
+        : `${workingAgents} agents are still working and will be stopped.`,
+    );
+  }
+  if (pendingWaits > 0) {
+    const names = formatWaitNames(work);
+    lines.push(
+      pendingWaits === 1
+        ? `1 background wait will be stopped and will not wake its agent${names}.`
+        : `${pendingWaits} background waits will be stopped and will not wake their agents${names}.`,
+    );
+  }
+  if (questions > 0) {
+    lines.push(
+      questions === 1
+        ? "1 question to you will be dropped without an answer."
+        : `${questions} questions to you will be dropped without an answer.`,
+    );
+  }
+  return lines;
+}
+
+function formatWaitNames({
+  pendingWaits,
+  waitLabels,
+}: Pick<UnfinishedWork, "pendingWaits" | "waitLabels">): string {
   const names = waitLabels.slice(0, 3);
   if (names.length === 0) return "";
   const more = pendingWaits - names.length;

@@ -15,7 +15,7 @@ const CREDENTIAL_NAME =
 
 const VALUE = String.raw`"(?!\[redacted)[^"]*"?|'(?!\[redacted)[^']*'?|(?!\[redacted|\$|process\.env)[^\s"',;&)]+`;
 const SECRET_WORD =
-  "password|passwd|passphrase|[_-]pwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key";
+  "password|passwd|passphrase|[_-]pwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|비밀번호|비번|암호|패스워드";
 
 const RULES: ReadonlyArray<[RegExp, string]> = [
   // Token formats.

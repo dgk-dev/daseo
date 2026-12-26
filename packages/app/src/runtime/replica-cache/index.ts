@@ -320,6 +320,8 @@ interface CachedTimeline extends z.infer<typeof TimelineKeySchema> {
 interface CachedHost {
   directory: Omit<StoredHost, "timeline" | "timelines">;
   timelines: CachedTimeline[];
+  /** The last capture failed, so what is here is older than `capturedInputs`. */
+  isBehind?: boolean;
 }
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
@@ -1104,13 +1106,31 @@ export class ReplicaCache {
     if (previous && replicaInputsEqual(previous, input)) return false;
 
     this.capturedInputs.set(serverId, input);
+    try {
+      this.storeHost(serverId, input, previous);
+      return true;
+    } catch (error) {
+      // This runs in a store subscription, like `cacheTimeline`. The input counts as captured, so
+      // only a changed one is tried and logged again; the host keeps what was cached before.
+      console.error("[ReplicaCache] host not cached", serverId, error);
+      const stored = this.storedHosts.get(serverId);
+      if (stored) stored.isBehind = true;
+      return false;
+    }
+  }
+
+  private storeHost(
+    serverId: string,
+    input: ReplicaInput,
+    previous: ReplicaInput | undefined,
+  ): void {
     const previousStored = this.storedHosts.get(serverId);
     const serialized = serializeHost(serverId, input, previousStored?.directory.directorySync);
     const { timeline, timelines: _timelines, ...directory } = serialized;
     let timelines = previousStored?.timelines ?? [];
     if (timeline) {
       const previousEntry = timelines.find((entry) => entry.agentId === timeline.agentId);
-      const unchangedTimeline = timelineInputsEqual(previous, input);
+      const unchangedTimeline = !previousStored?.isBehind && timelineInputsEqual(previous, input);
       const entry =
         unchangedTimeline && previousEntry ? previousEntry : this.cacheTimeline(serverId, timeline);
       timelines = [
@@ -1123,7 +1143,6 @@ export class ReplicaCache {
       .slice(0, MAX_CACHED_TIMELINES_PER_HOST);
     this.storedHosts.delete(serverId);
     this.storedHosts.set(serverId, { directory, timelines });
-    return true;
   }
 
   private buildBoundedPayload(): { payload: string; evicted: boolean } | null {

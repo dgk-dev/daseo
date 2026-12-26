@@ -3,13 +3,14 @@ import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import {
-  confirmRiskyWorktreeArchive,
   DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
   type WorktreeArchiveWarningLabels,
 } from "@/git/worktree-archive-warning";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { findUnfinishedWorkspaceWork } from "@/subagents/unfinished-work";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { confirmWorkspaceArchive } from "@/workspace/confirm-workspace-archive";
 import { archiveWorkspaceOptimistically } from "@/workspace/workspace-archive";
 
 function purgeArchivedWorkspaceState(input: { serverId: string; workspaceId: string }): void {
@@ -80,20 +81,16 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
 
   const archive = useCallback(() => {
     void (async () => {
-      if (workspaceKind === "worktree") {
-        const confirmed = await confirmRiskyWorktreeArchive(
-          {
-            workspaceName: name,
-            isDirty,
-            aheadOfOrigin,
-            diffStat,
-          },
-          warningLabels,
-        );
-        if (!confirmed) {
-          return;
-        }
-      }
+      const agents = useSessionStore.getState().sessions[serverId]?.agents;
+      const confirmed = await confirmWorkspaceArchive(
+        {
+          name,
+          worktreeRisk: workspaceKind === "worktree" ? { isDirty, aheadOfOrigin, diffStat } : null,
+          unfinished: agents ? findUnfinishedWorkspaceWork(agents.values(), workspaceId) : null,
+        },
+        warningLabels,
+      );
+      if (!confirmed) return;
       await archiveWorkspaceRecord();
     })();
   }, [
@@ -102,7 +99,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     diffStat,
     isDirty,
     name,
+    serverId,
     warningLabels,
+    workspaceId,
     workspaceKind,
   ]);
 

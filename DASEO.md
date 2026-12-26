@@ -5377,6 +5377,27 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `agent/{work-pulse,plan-steps,display-secrets,restart-recovery,restart-recovery-runner}.ts`,
        `providers/pi/wait-status.ts`, `bootstrap.ts`, `packages/protocol/src/messages.ts`.
 
+182. **Unfinished work is asked about before a workspace goes, and the audit after 0.5.201** (delta 185) —
+     - **Archiving a workspace asks once when something is lost** (PO 2026-12-26 "ㅇㅇ 진행"):
+       an agent works, a background wait is pending, or a question is open. The question names
+       them, together with a worktree's unsaved changes. A finished workspace goes at once, as
+       before: he archives many a day. Every agent with the workspace's id counts, as in the
+       daemon's teardown; processes in its terminals are not known to the app and not counted.
+       `workspace/confirm-workspace-archive.ts`, `subagents/unfinished-work.ts`.
+     - **A long press in the agent list** asks too when an agent that is not running still waits,
+       asks or has working subagents (`components/agent-list-archive.ts`).
+     - **Messages held during a manual `/compact` are dropped before a stop is sent.** Pi reports
+       the end of its compaction before it acknowledges an abort, so afterwards they would
+       already be with Pi. The turn's own waiting prompt likewise. Each leaves an error row in the
+       stopped turn, because the sender was told it was accepted; the same after a failed prompt
+       and when Pi dies.
+     - **Replica cache:** nothing thrown while a host is captured leaves the store subscription.
+       The host keeps its last cached state (`isBehind`) and is tried again when its input
+       changes. Fixtures written by the real caches of 0.5.199 and 0.5.201 guard old data.
+     - **Older pages:** a tool call merged across the seam keeps the cursor of its last update.
+     - **Display redactors:** 비밀번호, 비번, 암호, 패스워드 before `:` or `=` count as secret names
+       (also in pi-local `wait-for/redact.ts`).
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

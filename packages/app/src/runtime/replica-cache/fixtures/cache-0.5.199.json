@@ -1,0 +1,137 @@
+{
+  "@paseo:replica-cache:timeline:cached-host:agent-1": {
+    "agentId": "agent-1",
+    "items": [
+      {
+        "id": "asked",
+        "timelineCursor": {
+          "epoch": "epoch-1",
+          "seq": 1
+        },
+        "timestamp": "2026-12-26T01:00:00.000Z",
+        "kind": "user_message",
+        "text": "Asked"
+      },
+      {
+        "id": "tool-1",
+        "timelineCursor": {
+          "epoch": "epoch-1",
+          "seq": 4
+        },
+        "timestamp": "2026-12-26T01:00:00.000Z",
+        "kind": "tool_call",
+        "provider": "pi",
+        "item": {
+          "type": "tool_call",
+          "callId": "call-1",
+          "name": "Read",
+          "detail": {
+            "type": "read",
+            "filePath": "/repo/a.ts"
+          },
+          "status": "completed",
+          "error": null
+        }
+      },
+      {
+        "id": "answer",
+        "timelineCursor": {
+          "epoch": "epoch-1",
+          "seq": 5
+        },
+        "timestamp": "2026-12-26T01:00:00.000Z",
+        "kind": "assistant_message",
+        "text": "Answer"
+      }
+    ],
+    "range": {
+      "epoch": "epoch-1",
+      "startSeq": 1,
+      "endSeq": 5
+    },
+    "hasOlder": false
+  },
+  "@paseo:replica-cache": {
+    "version": 9,
+    "hosts": [
+      {
+        "serverId": "cached-host",
+        "agents": [
+          {
+            "snapshot": {
+              "id": "agent-1",
+              "provider": "pi",
+              "cwd": "/repo",
+              "workspaceId": "workspace-1",
+              "model": null,
+              "thinkingOptionId": null,
+              "createdAt": "2026-12-26T01:00:00.000Z",
+              "updatedAt": "2026-12-26T01:00:00.000Z",
+              "lastUserMessageAt": "2026-12-26T01:00:00.000Z",
+              "status": "idle",
+              "capabilities": {
+                "supportsStreaming": true,
+                "supportsSessionPersistence": true,
+                "supportsDynamicModes": true,
+                "supportsMcpServers": true,
+                "supportsReasoningStream": true,
+                "supportsToolInvocations": true
+              },
+              "currentModeId": null,
+              "availableModes": [],
+              "pendingPermissions": [],
+              "persistence": null,
+              "title": "Agent",
+              "labels": {},
+              "requiresAttention": false,
+              "attentionReason": null,
+              "attentionTimestamp": null,
+              "archivedAt": null
+            },
+            "projectPlacement": null,
+            "lastActivityAt": "2026-12-26T01:00:00.000Z"
+          }
+        ],
+        "workspaces": [
+          {
+            "id": "workspace-1",
+            "projectId": "project-1",
+            "projectDisplayName": "Repo",
+            "projectCustomName": null,
+            "projectCustomIconRevision": null,
+            "projectRootPath": "/repo",
+            "workspaceDirectory": "/repo",
+            "projectKind": "git",
+            "workspaceKind": "local_checkout",
+            "name": "main",
+            "title": null,
+            "pinnedAt": null,
+            "status": "done",
+            "statusEnteredAt": "2026-12-26T01:00:00.000Z",
+            "activityAt": null,
+            "archivingAt": null,
+            "diffStat": null,
+            "scripts": []
+          }
+        ],
+        "projects": [
+          {
+            "projectId": "project-1",
+            "projectDisplayName": "Repo",
+            "projectCustomName": null,
+            "projectCustomIconRevision": null,
+            "projectRootPath": "/repo",
+            "projectKind": "git"
+          }
+        ],
+        "emptyProjects": [],
+        "timelineKeys": [
+          {
+            "agentId": "agent-1",
+            "key": "@paseo:replica-cache:timeline:cached-host:agent-1"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   AgentStreamEventPayload,
   WorkspaceDescriptorPayload,
@@ -12,6 +12,8 @@ import {
 } from "@/stores/session-store";
 import { applyStreamEvent, createUserMessage, type StreamItem } from "@/types/stream";
 import { ReplicaCache, type ReplicaCacheStorage } from ".";
+import cacheOf0_5_199 from "./fixtures/cache-0.5.199.json";
+import cacheOf0_5_201 from "./fixtures/cache-0.5.201.json";
 
 const SERVER_ID = "cached-host";
 const LRU_SERVER_IDS = ["host-a", "host-b", "host-c"] as const;
@@ -1056,6 +1058,88 @@ describe("ReplicaCache", () => {
     await cache.restore();
 
     expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.has("agent-1")).toBe(true);
+  });
+
+  it("keeps the app and the other hosts when one host cannot be captured", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    onTestFinished(() => report.mockRestore());
+    const [brokenId, otherId] = LRU_SERVER_IDS;
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([brokenId, otherId]);
+    seedTimeline(brokenId, "First");
+    seedTimeline(otherId, "First");
+    await cache.flush();
+    cache.start();
+    const store = useSessionStore.getState();
+    const agentId = `agent-${brokenId}`;
+    const healthy = store.sessions[brokenId]?.agents ?? new Map();
+    const show = (serverId: string, text: string) =>
+      store.setAgentStreamTail(
+        serverId,
+        new Map([[`agent-${serverId}`, [message(`message-${text}`, text)]]]),
+      );
+    const breakDate = () =>
+      store.setAgents(
+        brokenId,
+        new Map([[agentId, { ...healthy.get(agentId)!, updatedAt: new Date(Number.NaN) }]]),
+      );
+
+    expect(breakDate).not.toThrow();
+    expect(report).toHaveBeenCalledTimes(1);
+    show(otherId, "Second");
+    await cache.flush();
+    expect(report).toHaveBeenCalledTimes(1);
+    show(brokenId, "Second");
+    expect(report).toHaveBeenCalledTimes(2);
+
+    // The chat went on while the host could not be cached; it is caught up afterwards.
+    store.setAgents(brokenId, healthy);
+    await cache.flush();
+    expect(report).toHaveBeenCalledTimes(2);
+    cache.setHosts([]);
+    for (const serverId of [brokenId, otherId]) store.clearSession(serverId);
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([brokenId, otherId]);
+    await reader.restore();
+    for (const serverId of [brokenId, otherId]) {
+      const tail = useSessionStore.getState().sessions[serverId]?.agentStreamTail;
+      expect(tail?.get(`agent-${serverId}`)).toMatchObject([{ text: "Second" }]);
+    }
+  });
+
+  // Written by the caches of these two releases.
+  it.each([
+    ["0.5.199", cacheOf0_5_199, undefined],
+    ["0.5.201", cacheOf0_5_201, 2],
+  ])("restores, captures and restores again a cache of %s", async (_version, written, firstSeq) => {
+    const storage = new MemoryStorage();
+    for (const [key, value] of Object.entries(written)) {
+      storage.values.set(key, JSON.stringify(value));
+    }
+    const readRows = () =>
+      useSessionStore.getState().sessions[SERVER_ID]?.agentStreamTail.get("agent-1");
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    await cache.restore();
+    const restored = readRows() ?? [];
+    expect(restored.map((row) => row.id)).toEqual(["asked", "tool-1", "answer"]);
+    expect(restored[1]).toMatchObject({ timelineCursor: { epoch: "epoch-1", seq: 4 } });
+    expect((restored[1] as { firstSeq?: number }).firstSeq).toBe(firstSeq);
+
+    const store = useSessionStore.getState();
+    store.setFocusedAgentId(SERVER_ID, "agent-1");
+    const rows = [
+      ...restored,
+      { ...message("later", "Later"), timelineCursor: { epoch: "epoch-1", seq: 6 } } as StreamItem,
+    ];
+    store.setAgentStreamTail(SERVER_ID, new Map([["agent-1", rows]]));
+    await cache.flush();
+    store.clearSession(SERVER_ID);
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([SERVER_ID]);
+    await reader.restore();
+    expect(readRows()).toEqual(rows);
   });
 
   it("persists monotonic directory cursors with the complete host replica", async () => {

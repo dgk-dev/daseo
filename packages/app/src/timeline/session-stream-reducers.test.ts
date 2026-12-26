@@ -5,6 +5,8 @@ import {
   hydrateStreamState,
   type AgentToolCallItem,
   type StreamItem,
+  applyStreamEvent,
+  getRowOrder,
 } from "@/types/stream";
 import {
   createAgentStreamReducerQueue,
@@ -3328,6 +3330,40 @@ describe("processTimelineResponse", () => {
         detailType: "read",
       },
     ]);
+  });
+
+  it("keeps the last update of a tool call merged at the older-page boundary, and its beginning", () => {
+    const callId = "toolu_boundary_cursor";
+    const read = { type: "read", filePath: "/tmp/example.ts" };
+    const { tail } = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: makeToolCallTimelineEntry(3, callId, "completed", read).item,
+      } as AgentStreamEventPayload,
+      timestamp: new Date(3000),
+      source: "canonical",
+      timelineCursor: { epoch: "epoch-1", seq: 3 },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: tail,
+      currentCursor: { epoch: "epoch-1", startSeq: 3, endSeq: 3 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [makeToolCallTimelineEntry(1, callId, "running", read)],
+      },
+    });
+    expect(getAgentToolCalls(result.tail)).toMatchObject([
+      { timelineCursor: { epoch: "epoch-1", seq: 3 }, firstSeq: 1 },
+    ]);
+    expect(result.tail.map(getRowOrder)).toEqual([1]);
   });
 
   it("removes a reconciled submitted prompt before coalescing a tool call at the pagination seam", () => {

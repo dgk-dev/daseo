@@ -19,6 +19,10 @@ test.each([
   [`curl -H "Authorization: Bearer hunter2abc" x`, `curl -H "Authorization: Bearer [redacted]" x`],
   [`curl -u admin:hunter2 https://x`, "curl -u admin:[redacted] https://x"],
   [`PGPASSWORD=hunter2 psql`, "PGPASSWORD=[redacted] psql"],
+  [`접속 비밀번호: hunter2 입니다`, "접속 비밀번호: [redacted] 입니다"],
+  [`비번=hunter2`, "비번=[redacted]"],
+  [`암호 : "two words"`, "암호 : [redacted]"],
+  [`관리자패스워드: 1234`, "관리자패스워드: [redacted]"],
   [`login --password hunter2 -v`, "login --password [redacted] -v"],
   [`echo '-----BEGIN PRIVATE KEY-----\nMIIEfake`, "echo '[redacted]"],
 ])("%s", (text, expected) => {
@@ -32,6 +36,8 @@ test.each([
   "PASSWORD=$DB_PASSWORD deploy",
   "git clone git@github.com:a/b.git",
   "ssh://git@host/x",
+  "비밀번호를 바꾸고 암호화: AES 설정을 확인했습니다",
+  "비번 변경: 완료, 패스워드 정책 확인",
 ])("keeps %s", (text) => {
   expect(hideSecrets(text, [])).toBe(text);
 });

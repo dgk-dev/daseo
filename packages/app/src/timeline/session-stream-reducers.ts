@@ -734,7 +734,12 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   ) {
     return [
       ...olderTail.slice(0, -1),
-      mergeAgentToolCallItem(olderLast, currentFirst.payload.data, currentFirst.timestamp),
+      mergeAgentToolCallItem(
+        olderLast,
+        currentFirst.payload.data,
+        currentFirst.timestamp,
+        currentFirst.timelineCursor,
+      ),
       ...currentTail.slice(1),
     ];
   }

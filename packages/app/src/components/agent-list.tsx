@@ -21,6 +21,8 @@ import { Archive, ChevronRight } from "lucide-react-native";
 import { getProviderIcon } from "@/components/provider-icons";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { requestListArchive } from "./agent-list-archive";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 import type { AgentSearchMatch, AgentSearchSnippet } from "@getpaseo/protocol/messages";
 import { useTimelineJumpStore } from "@/stores/timeline-jump-store";
@@ -494,20 +496,17 @@ export function AgentList({
 
   const handleAgentLongPress = useCallback(
     (agent: AggregatedAgent) => {
-      const isRunning = agent.status === "running";
-      if (isRunning) {
-        setActionAgent(agent);
-        return;
-      }
-
-      const client = useSessionStore.getState().sessions[agent.serverId]?.client ?? null;
-      if (!client) {
-        setActionAgent(agent);
-        return;
-      }
-      void archiveAgent({ serverId: agent.serverId, agentId: agent.id }).catch(() => {});
+      void requestListArchive(agent, {
+        confirmLabel: t("workspace.tabs.confirmations.archive"),
+        cancelLabel: t("workspace.tabs.confirmations.cancel"),
+        confirm: confirmDialog,
+        showSheet: () => setActionAgent(agent),
+        archive: () => {
+          void archiveAgent({ serverId: agent.serverId, agentId: agent.id }).catch(() => {});
+        },
+      });
     },
-    [archiveAgent],
+    [archiveAgent, t],
   );
 
   const handleCloseActionSheet = useCallback(() => {

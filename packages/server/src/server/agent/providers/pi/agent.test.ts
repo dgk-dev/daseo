@@ -1799,6 +1799,124 @@ describe("PiRpcAgentSession", () => {
     expect([otherPi.prompts, otherPi.steers]).toEqual([[], []]);
   });
 
+  test("every held message that a stop, a failed prompt or a dead Pi drops leaves one row", async () => {
+    const rowsAndEnd = async (
+      end: (held: { session: PiRpcAgentSession; fakeSession: FakePiSession }) => Promise<void>,
+    ) => {
+      const { pi, session, events } = await createSession();
+      const fakeSession = pi.latestSession();
+      // The prompt is with Pi already; the compaction starts before Pi answers it.
+      fakeSession.holdNextPrompt();
+      const { turnId } = await session.startTurn("first");
+      fakeSession.emit({ type: "compaction_start", reason: "manual" });
+      await session.steerTurn!("second", turnId);
+      await session.steerTurn!("third", turnId);
+      await end({ session, fakeSession });
+      fakeSession.emit({ type: "compaction_end", reason: "manual" });
+      await flushTurnScheduling();
+      expect(fakeSession.steers).toEqual([]);
+      return events.timelineItems().filter((item) => item.type === "error");
+    };
+    const rows = (reason: string) =>
+      ["second", "third"].map((text) => ({
+        type: "error",
+        message: `Pi did not take the message "${text}": it was not delivered because ${reason}`,
+      }));
+
+    expect(await rowsAndEnd(({ session }) => session.interrupt())).toEqual(
+      rows("the turn was stopped"),
+    );
+    expect(
+      await rowsAndEnd(({ fakeSession }) => fakeSession.failHeldPrompt(new Error("no model"))),
+    ).toEqual(rows("the turn failed"));
+    expect(
+      await rowsAndEnd(async ({ fakeSession }) => {
+        fakeSession.emit({ type: "process_exit", error: "Pi RPC process exited with code 1" });
+      }),
+    ).toEqual(rows("Pi stopped unexpectedly"));
+  });
+
+  test("a stop during /compact keeps held messages from Pi for good, with a row each in the timeline", async () => {
+    const pi = new FakePi();
+    const manager = new AgentManager({
+      clients: { pi: createClient(pi) },
+      logger: pino({ level: "silent" }),
+    });
+    const { id } = await manager.createAgent({ provider: "pi", cwd: "/tmp" }, undefined, {
+      workspaceId: undefined,
+    });
+    const fakeSession = pi.latestSession();
+    // Pi cancels its compaction on an abort and says so before it acknowledges the abort.
+    fakeSession.abort = async () => {
+      fakeSession.emit({ type: "compaction_end", reason: "manual", aborted: true });
+      await flushTurnScheduling();
+    };
+    const drain = async (run: AsyncGenerator<AgentStreamEvent>) => {
+      for await (const _event of run) continue;
+    };
+    const first = drain(manager.streamAgent(id, "first", { clientMessageId: "c1" }));
+    await manager.waitForAgentRunStart(id);
+    const stoppedTurnId = manager.getAgent(id)?.activeForegroundTurnId;
+    expect(stoppedTurnId).toBeTruthy();
+    fakeSession.emit({ type: "compaction_start", reason: "manual" });
+    await expect(manager.trySteerAgentRun(id, "second", { clientMessageId: "c2" })).resolves.toBe(
+      true,
+    );
+    await manager.cancelAgentRun(id);
+    await first;
+
+    const next = drain(manager.streamAgent(id, "next", { clientMessageId: "c3" }));
+    await manager.waitForAgentRunStart(id);
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    fakeSession.finishTurn();
+    await next;
+    await manager.flush();
+
+    expect(fakeSession.steers).toEqual([]);
+    expect(fakeSession.prompts.map((prompt) => prompt.message)).toEqual(["first", "next"]);
+    const rows = manager
+      .fetchTimeline(id, { direction: "tail", limit: 0 })
+      .rows.filter((row) => row.item.type === "error" || row.item.type === "user_message");
+    expect(rows.map((row) => [row.item.type, "text" in row.item ? row.item.text : ""])).toEqual([
+      ["user_message", "first"],
+      ["user_message", "second"],
+      ["error", ""],
+      ["user_message", "next"],
+    ]);
+    expect(rows[2]?.turnId).toBe(stoppedTurnId);
+  });
+
+  test.each(["acknowledged", "failed"])(
+    "a stop during /compact also drops the turn's own waiting prompt, with the abort %s",
+    async (abort) => {
+      const { pi, session, events } = await createSession();
+      const fakeSession = pi.latestSession();
+      fakeSession.abort = async () => {
+        fakeSession.emit({ type: "compaction_end", reason: "manual", aborted: true });
+        await flushTurnScheduling();
+        if (abort === "failed") throw new Error("abort failed");
+      };
+      fakeSession.emit({ type: "compaction_start", reason: "manual" });
+      const { turnId } = await session.startTurn("own");
+      await session.steerTurn!("held", turnId);
+      if (abort === "failed") await expect(session.interrupt()).rejects.toThrow("abort failed");
+      else await session.interrupt();
+      expect(events.turnCanceledEvents()).toMatchObject([{ turnId, reason: "interrupted" }]);
+      expect(events.timelineItems().filter((item) => item.type === "error")).toEqual(
+        ["own", "held"].map((text) => ({
+          type: "error",
+          message: `Pi did not take the message "${text}": it was not delivered because the turn was stopped`,
+        })),
+      );
+
+      await session.startTurn("next");
+      await flushTurnScheduling();
+      expect(fakeSession.prompts.map((prompt) => prompt.message)).toEqual(["next"]);
+      expect(fakeSession.steers).toEqual([]);
+    },
+  );
+
   test("a message Pi accepted is accepted, even when the turn ended meanwhile", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

@@ -2117,14 +2117,15 @@ export class PiRpcAgentSession implements AgentSession {
           // The interrupt acknowledgement or process-exit event must settle this turn.
           return;
         }
+        const wasAborted = isPiRequestAbortError(error);
+        this.dropHeldPrompts(wasAborted ? "the turn was stopped" : "the turn failed");
         this.activeTurnId = null;
-        this.dropHeldPrompts();
         this.clearTurnInputCorrelations();
         this.clearPendingSettlement();
         this.activeTurnStarted = false;
         this.activeAssistantMessageId = null;
         this.clearNoTurnBuffers();
-        if (isPiRequestAbortError(error)) {
+        if (wasAborted) {
           this.emit({
             type: "turn_canceled",
             provider: this.provider,
@@ -2210,7 +2211,7 @@ export class PiRpcAgentSession implements AgentSession {
         try {
           await this.sendSteer(payload, clientMessageId);
         } catch (error) {
-          this.reportUndeliveredSteer(payload.text, error);
+          this.reportUndeliveredMessage(payload.text, toDiagnosticErrorMessage(error));
         }
       }
     } finally {
@@ -2218,8 +2219,8 @@ export class PiRpcAgentSession implements AgentSession {
     }
   }
 
-  /** The sender was told the message is accepted, so a refusal has to show in the conversation. */
-  private reportUndeliveredSteer(text: string, error: unknown): void {
+  /** The sender was told the message is accepted, so its loss has to show in the conversation. */
+  private reportUndeliveredMessage(text: string, reason: string): void {
     if (this.closed || this.runtimeExited) return;
     this.emit({
       type: "timeline",
@@ -2227,7 +2228,7 @@ export class PiRpcAgentSession implements AgentSession {
       turnId: this.currentTurnIdForEvent(),
       item: {
         type: "error",
-        message: `Pi did not take the message "${text.slice(0, 80)}": ${toDiagnosticErrorMessage(error)}`,
+        message: `Pi did not take the message "${text.slice(0, 80)}": ${reason}`,
       },
     });
   }
@@ -2245,9 +2246,16 @@ export class PiRpcAgentSession implements AgentSession {
     return true;
   }
 
-  private dropHeldPrompts(): void {
+  private dropHeldPrompts(reason: string): void {
     this.deferredPromptWhileCompacting = null;
-    this.heldSteers.splice(0);
+    this.dropHeldSteers(reason);
+  }
+
+  /** Call it while the turn is still active: the rows belong to it. */
+  private dropHeldSteers(reason: string): void {
+    for (const { payload } of this.heldSteers.splice(0)) {
+      this.reportUndeliveredMessage(payload.text, `it was not delivered because ${reason}`);
+    }
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -2343,6 +2351,15 @@ export class PiRpcAgentSession implements AgentSession {
       this.interruptingTurnId = turnId;
       this.lastInterruptedTurnId = turnId;
     }
+    // Before the abort: Pi ends its compaction on it, which would send what waits here.
+    const ownPrompt = this.deferredPromptWhileCompacting;
+    if (ownPrompt) {
+      this.reportUndeliveredMessage(
+        ownPrompt.payload.text,
+        "it was not delivered because the turn was stopped",
+      );
+    }
+    this.dropHeldPrompts("the turn was stopped");
     try {
       await this.runtimeSession.abort();
     } catch (error) {
@@ -2352,8 +2369,8 @@ export class PiRpcAgentSession implements AgentSession {
       if (this.interruptedTerminalError?.turnId === turnId) {
         const terminalError = this.interruptedTerminalError;
         this.interruptedTerminalError = null;
+        this.dropHeldPrompts("the turn was stopped");
         this.activeTurnId = null;
-        this.dropHeldPrompts();
         this.clearTurnInputCorrelations();
         this.clearPendingSettlement();
         this.activeTurnStarted = false;
@@ -2366,29 +2383,34 @@ export class PiRpcAgentSession implements AgentSession {
           error: terminalError.error,
         });
       }
+      // Pi never had this turn's prompt, so nothing else would end it.
+      if (ownPrompt) this.cancelInterruptedTurn(turnId);
       throw error;
     }
-    if (turnId && this.activeTurnId === turnId) {
-      this.activeTurnId = null;
-      this.dropHeldPrompts();
-      this.clearTurnInputCorrelations();
-      this.clearPendingSettlement();
-      this.activeTurnStarted = false;
-      this.activeAssistantMessageId = null;
-      this.clearNoTurnBuffers();
-      this.emit({
-        type: "turn_canceled",
-        provider: this.provider,
-        reason: "interrupted",
-        turnId,
-      });
-    }
+    this.cancelInterruptedTurn(turnId);
     if (this.interruptingTurnId === turnId) {
       this.interruptingTurnId = null;
     }
     if (this.interruptedTerminalError?.turnId === turnId) {
       this.interruptedTerminalError = null;
     }
+  }
+
+  private cancelInterruptedTurn(turnId: string | null): void {
+    if (!turnId || this.activeTurnId !== turnId) return;
+    this.dropHeldPrompts("the turn was stopped");
+    this.activeTurnId = null;
+    this.clearTurnInputCorrelations();
+    this.clearPendingSettlement();
+    this.activeTurnStarted = false;
+    this.activeAssistantMessageId = null;
+    this.clearNoTurnBuffers();
+    this.emit({
+      type: "turn_canceled",
+      provider: this.provider,
+      reason: "interrupted",
+      turnId,
+    });
   }
 
   async revertConversation(input: { messageId: string }): Promise<void> {
@@ -3387,7 +3409,9 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string): void {
-    this.dropHeldPrompts();
+    this.dropHeldPrompts(
+      this.interruptingTurnId ? "the turn was stopped" : "Pi stopped unexpectedly",
+    );
     this.rejectAllExtensionResults(new Error(error));
     this.reportedWaitProgress = null;
     if (this.closed) {
