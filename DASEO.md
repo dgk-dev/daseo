@@ -5426,13 +5426,20 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        the session's own model). With the report, a row was found from the owner's latest request
        59% of the time, against 49% from his prompts alone. Korean or English as he last wrote;
        a scheduled run's line is Korean. Input and output pass `display-secrets.ts`.
+     - **His decisions first.** When the report has a decisions section, the line starts with
+       "결정 2건 대기: " and the model adds only the subject. The code counts the numbered items over
+       the whole section. On the first night 2 of 12 lines were wrong about this: the model saw 500
+       characters and called five decisions three, and once left them out (PO 2026-12-27). On 63
+       real reports the new form counted every one right.
      - **Never outdated.** One generation per workspace at a time; the newest trigger wins and an
        older answer that comes late is dropped. A failed, empty or hung (60 s) generation clears
-       the line. Archiving drops it; stopping the daemon leaves the stored line.
+       the line, except that a failed or empty one keeps the count of decisions. Archiving drops
+       it; stopping the daemon leaves the stored line.
      - **Not activity.** The record's `updatedAt` stays, so the line moves no row, marks nothing
        unread and sends no push.
      - **Names of scheduled runs are Korean** and say the job: 259 of 347 since 2026-12-12 were
-       English, because agents write those prompts in English. Other names keep delta 165's rule.
+       English, because agents write those prompts in English. A name without Hangul is generated once
+       more, and their style example is Korean. Other names keep delta 165's rule.
      - **Project words.** `$PASEO_HOME/project-words.json`, `[{"word":"…","covers":"…"}]`: a new
        session that clearly belongs to one starts its name with that word. The model picks, the
        code checks the word against the file and adds it. Luna does not match a name written in

@@ -175,6 +175,42 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     expect(user).not.toContain("Write the title in Korean");
   });
 
+  test("a scheduled run named in English is named once more", async () => {
+    const run = async (titles: string[], origin: "user" | "schedule") => {
+      const prompts: string[] = [];
+      const result = await generateBranchNameFromFirstAgentContext({
+        agentManager: {} as AgentManager,
+        cwd: "/tmp/repo",
+        firstAgentContext: { prompt: "Verify Daseo 0.5.199 on the phone." },
+        origin,
+        logger: createLogger(),
+        deps: {
+          generateStructuredAgentResponseWithFallback: async <T>(
+            options: StructuredAgentGenerationWithFallbackOptions<T>,
+          ) => {
+            prompts.push(options.prompt);
+            const title = titles[prompts.length - 1];
+            if (!title) throw new Error("no model");
+            return { title, branch: `try-${prompts.length}` } as T;
+          },
+        },
+      });
+      return { title: result?.title, calls: prompts.length };
+    };
+
+    expect(await run(["Verify Daseo 0.5.199", "Daseo 0.5.199 폰 검증"], "schedule")).toEqual({
+      title: "Daseo 0.5.199 폰 검증",
+      calls: 2,
+    });
+    // Still English, or a failed second try: the first name stays.
+    expect(await run(["Verify Daseo", "Check Daseo"], "schedule")).toEqual({
+      title: "Verify Daseo",
+      calls: 2,
+    });
+    expect(await run(["Verify Daseo"], "schedule")).toEqual({ title: "Verify Daseo", calls: 2 });
+    expect(await run(["Verify Daseo"], "user")).toEqual({ title: "Verify Daseo", calls: 1 });
+  });
+
   test("uses attachment-only context", async () => {
     const structured = createStructuredGenerator({
       title: "Review flaky checkout",

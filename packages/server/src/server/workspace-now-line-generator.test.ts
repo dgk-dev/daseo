@@ -4,6 +4,7 @@ import type { StructuredAgentGenerationWithFallbackOptions } from "./agent/agent
 import {
   buildNowLinePrompt,
   cleanNowLine,
+  decisionsLabel,
   excerptReport,
   generateWorkspaceNowLine,
   type NowLineSource,
@@ -99,4 +100,39 @@ test("a failed generation gives no line and is tried like a title", async () => 
   });
   expect(await failed.line).toBeNull();
   expect(failed.logger.warn).toHaveBeenCalledTimes(1);
+});
+
+test("what waits for the owner is counted over the whole section, not over the excerpt", () => {
+  const five = [1, 2, 3, 4, 5].map((n) => `${n}. ${"나".repeat(300)}`).join("\n\n");
+  expect(decisionsLabel(`끝났습니다.\n\n## 결정사항\n\n${five}`)).toBe("결정 5건 대기");
+  // A draft inside a code block, sub-items and the next section are not decisions.
+  expect(
+    decisionsLabel(
+      "## 결정사항\n\n1. 보낼까요?\n   1. 받는 사람\n\n```\n## 안내\n1. 하나\n2. 둘\n```\n\n2. 닫을까요?\n\n## 참고\n\n1. 끝",
+    ),
+  ).toBe("결정 2건 대기");
+  expect(decisionsLabel("Done.\n\n## Decisions\n\nSend it?")).toBe("1 decision waits");
+  expect(decisionsLabel("## Decisions\n1. A\n2. B")).toBe("2 decisions wait");
+  expect(decisionsLabel("끝났습니다. 결정사항은 없습니다.")).toBeNull();
+  expect(decisionsLabel("끝났습니다.\n\n## 결정사항\n")).toBeNull();
+});
+
+test("the line leads with the owner's decisions, also when the generation fails", async () => {
+  const lastReport =
+    "수정 4건을 배포했습니다.\n\n## 결정사항\n\n1. 쇼피 증빙을 물어볼까요?\n2. 예약할까요?";
+  const ok = generate(() => ({ now: "쇼피 반품 증빙" }), { lastReport });
+  expect(await ok.line).toBe("결정 2건 대기: 쇼피 반품 증빙");
+  expect(ok.calls[0]?.prompt).toContain('The row already starts with "결정 2건 대기: "');
+  expect(await generate(() => ({ now: "매장 안내" }), { lastReport }).line).toBe("결정 2건 대기");
+  expect(await generate(() => ({ now: "가".repeat(80) }), { lastReport }).line).toHaveLength(40);
+  const failed = generate(
+    () => {
+      throw new Error("no model");
+    },
+    { lastReport },
+  );
+  expect(await failed.line).toBe("결정 2건 대기");
+  // His next message answers them: the line is about the work again.
+  const started = generate(() => ({ now: "증빙 문의 발송 중" }), { lastReport, stage: "started" });
+  expect(await started.line).toBe("증빙 문의 발송 중");
 });

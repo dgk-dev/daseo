@@ -59,6 +59,8 @@ const BranchNameWithProjectWordSchema = BranchNameSchema.extend({
   projectWord: z.string(),
 });
 
+const HANGUL = /[가-힣]/;
+
 async function buildPrompt(
   seed: string,
   options: {
@@ -90,7 +92,9 @@ async function buildPrompt(
           "Preserve explicit identifiers such as PR or issue numbers, file paths, packages, components, commands, and quoted names when they distinguish the task.",
           "Aim for about 4 words, but never drop a part needed to understand or distinguish the task.",
           ...(scheduled ? [] : [TITLE_LANGUAGE_RULE.replace("latest user message", "user prompt")]),
-          'Example: "Refactor PR #2638 Playwright specs".',
+          scheduled
+            ? 'Example: "PR #2638 Playwright 테스트 정리".'
+            : 'Example: "Refactor PR #2638 Playwright specs".',
         ].join("\n"),
       },
       {
@@ -137,26 +141,36 @@ export async function generateBranchNameFromFirstAgentContext(
           currentSelection: options.currentSelection,
         })
       : [];
-    const result = await generator({
-      manager: options.agentManager,
-      cwd: resolveMetadataAgentCwd(),
-      prompt: await buildPrompt(seed, {
-        cwd: options.cwd,
-        workspaceGitService: options.workspaceGitService,
-        origin: options.origin ?? "user",
-        projectWords,
-      }),
-      schema,
-      schemaName: "BranchName",
-      maxRetries: 2,
-      providers,
-      persistSession: false,
-      logger: options.logger,
-      agentConfigOverrides: {
-        title: "Branch name generator",
-        internal: true,
-      },
+    const prompt = await buildPrompt(seed, {
+      cwd: options.cwd,
+      workspaceGitService: options.workspaceGitService,
+      origin: options.origin ?? "user",
+      projectWords,
     });
+    const generate = (text: string) =>
+      generator({
+        manager: options.agentManager,
+        cwd: resolveMetadataAgentCwd(),
+        prompt: text,
+        schema,
+        schemaName: "BranchName",
+        maxRetries: 2,
+        providers,
+        persistSession: false,
+        logger: options.logger,
+        agentConfigOverrides: {
+          title: "Branch name generator",
+          internal: true,
+        },
+      });
+    let result = await generate(prompt);
+    if (options.origin === "schedule" && !HANGUL.test(result.title)) {
+      // One more try; an English name is still better than none (1 of 11 on 2026-12-27).
+      const again = await generate(
+        `${prompt}\n\nYour last title was "${result.title}". It is not Korean. Write the title in Korean; only product names and identifiers stay as written.`,
+      ).catch(() => null);
+      if (again && HANGUL.test(again.title)) result = again;
+    }
     return {
       title: applyProjectWord(result.title, result.projectWord, projectWords).trim() || null,
       branch: result.branch.trim() || null,
