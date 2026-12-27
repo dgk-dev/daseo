@@ -301,16 +301,16 @@ describe("keyboard-shortcuts", () => {
       action: "sidebar.toggle.left",
     },
     {
-      name: "routes Mod+. to toggle both sidebars on non-mac",
+      name: "routes Mod+. to toggle the left sidebar on non-mac",
       event: { key: ".", code: "Period", ctrlKey: true },
       context: { isMac: false },
-      action: "sidebar.toggle.both",
+      action: "sidebar.toggle.left",
     },
     {
-      name: "matches Dvorak logical Cmd+. to toggle both sidebars on macOS",
+      name: "matches Dvorak logical Cmd+. to toggle the left sidebar on macOS",
       event: { key: ".", code: "KeyE", metaKey: true },
       context: { isMac: true },
-      action: "sidebar.toggle.both",
+      action: "sidebar.toggle.left",
     },
     {
       name: "routes a PC keyboard's Windows+L through Cmd+L to focus input on macOS",
@@ -793,15 +793,14 @@ describe("keyboard-shortcut help sections", () => {
       },
     },
     {
-      name: "uses ctrl+b for the left sidebar and ctrl+period for both sidebars on non-mac",
+      name: "uses ctrl+b for the left sidebar on non-mac",
       context: { isMac: false, isDesktop: false },
-      // Derived from `combo: "Ctrl+B"` / `"Ctrl+."`, so the token is `ctrl` where
-      // these rows used to be hand-authored as `mod`. Both bindings are non-mac
-      // only and `formatShortcut` labels either token "Ctrl" there, so the badge
-      // is unchanged — see the render assertion below.
+      // Derived from `combo: "Ctrl+B"`, so the token is `ctrl` where this row used
+      // to be hand-authored as `mod`. The binding is non-mac only and
+      // `formatShortcut` labels either token "Ctrl" there, so the badge is
+      // unchanged — see the render assertion below.
       expectedKeys: {
         "toggle-left-sidebar": ["ctrl", "B"],
-        "toggle-both-sidebars": ["ctrl", "."],
       },
     },
   ];
@@ -897,14 +896,12 @@ describe("keyboard-shortcut help sections", () => {
       expect(formatShortcut(chord?.[0] ?? [], "mac")).toBe("⌘W");
     });
 
-    // Same story on the other side: these rows said `mod`, the non-mac combos
-    // say `Ctrl`, and non-mac labels both as "Ctrl".
-    it("still renders the sidebar toggles as Ctrl+B and Ctrl+. on non-mac", () => {
+    // Same story on the other side: this row said `mod`, the non-mac combo says
+    // `Ctrl`, and non-mac labels both as "Ctrl".
+    it("still renders the sidebar toggle as Ctrl+B on non-mac", () => {
       const sections = buildKeyboardShortcutHelpSections({ isMac: false, isDesktop: false });
       const left = findRow(sections, "toggle-left-sidebar")?.chord;
-      const both = findRow(sections, "toggle-both-sidebars")?.chord;
       expect(formatShortcut(left?.[0] ?? [], "non-mac")).toBe("Ctrl+B");
-      expect(formatShortcut(both?.[0] ?? [], "non-mac")).toBe("Ctrl+.");
     });
   });
 
@@ -952,6 +949,38 @@ describe("keyboard-shortcut help sections", () => {
       "toggle-command-center",
       "search-files",
     ]);
+  });
+
+  // Daseo delta 189: Cmd+. / Ctrl+. are second keys for the left sidebar.
+  it("shows and rebinds the left sidebar by its own shortcut, not its second key", () => {
+    for (const [isMac, bindingId] of [
+      [true, "sidebar-toggle-left-mac-cmd-b"],
+      [false, "sidebar-toggle-left-ctrl-period-non-mac"],
+    ] as const) {
+      const platform = { isMac, isDesktop: true };
+      const rebound = buildEffectiveBindings({ [bindingId]: "Alt+J" });
+      const layoutRows = buildKeyboardShortcutHelpSections(platform)
+        .filter((section) => section.id === "layout")
+        .flatMap((section) => section.rows);
+
+      expect(getBindingIdForAction("toggle-left-sidebar", platform)).toBe(bindingId);
+      expect(
+        findRow(buildKeyboardShortcutHelpSections(platform, rebound), "toggle-left-sidebar")?.chord,
+      ).toEqual([["alt", "J"]]);
+      expect(layoutRows.map((row) => row.id)).toEqual(["toggle-left-sidebar", "toggle-focus"]);
+    }
+  });
+
+  it("ignores a stored override whose shortcut no longer exists", () => {
+    const stored = {
+      "sidebar-toggle-right-cmd-e-mac": "Cmd+Shift+Y",
+      "sidebar-toggle-right-ctrl-backquote": null,
+    };
+
+    expect(buildEffectiveBindings(stored)).toEqual(buildEffectiveBindings({}));
+    expect(
+      resolveShortcutKeysForAction("toggle-left-sidebar", stored, { isMac: true, isDesktop: true }),
+    ).toEqual([["mod", "B"]]);
   });
 
   it("reuses the project-picker binding ids for rebindable file search", () => {

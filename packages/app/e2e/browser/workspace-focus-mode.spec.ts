@@ -10,8 +10,8 @@ async function pressSettingsShortcut(page: Page) {
   await page.keyboard.press(`${modifier}+Comma`);
 }
 
-async function pressRightSidebarShortcut(page: Page) {
-  await page.keyboard.press(`${modifier}+E`);
+async function pressSidebarShortcut(page: Page) {
+  await page.keyboard.press(`${modifier}+B`);
 }
 
 async function returnToWorkspace(page: Page, workspaceUrl: string) {
@@ -40,10 +40,10 @@ test("sidebar shortcuts exit focus mode and execute their action", async ({
   await workspace.navigateTo();
   await enterFocusMode(page);
 
-  await pressRightSidebarShortcut(page);
+  await pressSidebarShortcut(page);
 
   await expect(exitFocusModeButton(page)).toHaveCount(0);
-  await expect(page.getByText("Changes", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
 });
 
 test("sidebar shortcuts outside a workspace preserve its focus mode", async ({
@@ -58,7 +58,7 @@ test("sidebar shortcuts outside a workspace preserve its focus mode", async ({
   await pressSettingsShortcut(page);
   await expect(page.getByRole("navigation", { name: "Settings" })).toBeVisible();
 
-  await pressRightSidebarShortcut(page);
+  await pressSidebarShortcut(page);
   await returnToWorkspace(page, workspaceUrl);
 
   await expect(exitFocusModeButton(page)).toBeVisible();

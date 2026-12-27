@@ -56,20 +56,6 @@ export async function expectOnlyWorkspaceAgentTabsVisible(
   }
 }
 
-export async function ensureWorkspaceAgentPaneVisible(page: Page): Promise<void> {
-  const toggle = page.getByTestId("workspace-explorer-toggle").first();
-  if (!(await toggle.isVisible().catch(() => false))) {
-    return;
-  }
-  const isExpanded = (await toggle.getAttribute("aria-expanded")) === "true";
-  if (isExpanded) {
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "false", {
-      timeout: 10_000,
-    });
-  }
-}
-
 export async function expectWorkspaceTabsAbsent(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-tabs-row")).toHaveCount(0);
 }

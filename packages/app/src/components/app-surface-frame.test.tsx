@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const recorded = vi.hoisted(() => ({
   agentListGestureEnabled: [] as boolean[],
-  explorerHostEnabled: [] as boolean[],
 }));
 
 vi.mock("react-native-gesture-handler", () => ({
@@ -20,19 +19,6 @@ vi.mock("@/mobile-panels/gestures", () => ({
   useOpenAgentListGesture: (enabled: boolean) => {
     recorded.agentListGestureEnabled.push(enabled);
     return {};
-  },
-}));
-
-vi.mock("@/components/compact-explorer-sidebar-host", () => ({
-  CompactExplorerSidebarHost: ({
-    children,
-    enabled,
-  }: {
-    children: ReactNode;
-    enabled: boolean;
-  }) => {
-    recorded.explorerHostEnabled.push(enabled);
-    return children;
   },
 }));
 
@@ -71,7 +57,6 @@ afterEach(() => {
   lifecycle.mounts = 0;
   lifecycle.unmounts = 0;
   recorded.agentListGestureEnabled.length = 0;
-  recorded.explorerHostEnabled.length = 0;
 });
 
 describe("AppSurfaceFrame", () => {
@@ -88,18 +73,15 @@ describe("AppSurfaceFrame", () => {
     expect(lifecycle).toEqual({ mounts: 1, unmounts: 1 });
   });
 
-  it("enables the compact gestures only in the compact layout with chrome", () => {
+  it("enables the compact gesture only in the compact layout with chrome", () => {
     const { rerender, unmount } = render(frame({ compact: true }));
     expect(recorded.agentListGestureEnabled.at(-1)).toBe(true);
-    expect(recorded.explorerHostEnabled.at(-1)).toBe(true);
 
     act(() => rerender(frame({ compact: false })));
     expect(recorded.agentListGestureEnabled.at(-1)).toBe(false);
-    expect(recorded.explorerHostEnabled.at(-1)).toBe(false);
 
     act(() => rerender(frame({ compact: true, chromeEnabled: false })));
     expect(recorded.agentListGestureEnabled.at(-1)).toBe(false);
-    expect(recorded.explorerHostEnabled.at(-1)).toBe(false);
     unmount();
   });
 });

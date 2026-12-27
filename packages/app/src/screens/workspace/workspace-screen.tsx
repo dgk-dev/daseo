@@ -8,12 +8,11 @@ import {
   useRef,
   useState,
   type ReactElement,
-  type ComponentProps,
   type ReactNode,
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "@react-navigation/native";
-import { BackHandler, Keyboard, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { Keyboard, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -22,7 +21,6 @@ import {
   Copy,
   Globe,
   Import as ImportIcon,
-  PanelRight,
   Settings,
   SquarePen,
   SquareTerminal,
@@ -32,14 +30,12 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/menu-header";
-import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { HostBadge } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -52,11 +48,6 @@ import {
   FloatingPanelPortalHost,
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
-import { ExplorerSidebar } from "@/components/explorer-sidebar";
-import { useTaskSidebarAutoOpen } from "@/task-sidebar/use-auto-open";
-import { useIsTaskPanelShown, useToggleTaskPanel } from "@/task-sidebar/use-rail-room";
-import { hasPinnedTaskSidebar } from "@/task-sidebar/layout";
-import { resolveViewedAgentId } from "@/task-sidebar/viewed-agent";
 import { SplitContainer } from "@/components/split-container";
 import { RetainedPanel } from "@/components/retained-panel";
 import { WindowChromeRegion } from "@/utils/desktop-window";
@@ -240,7 +231,6 @@ const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
 const ThemedSettings = withUnistyles(Settings);
-const ThemedPanelRight = withUnistyles(PanelRight);
 
 interface DynamicProviderIconProps {
   iconKey: string;
@@ -255,11 +245,7 @@ function DynamicProviderIcon({ iconKey, size, color = "" }: DynamicProviderIconP
 
 const ThemedDynamicProviderIcon = withUnistyles(DynamicProviderIcon);
 
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const extraMutedColorMapping = (theme: Theme) => ({
-  color: theme.colors.foregroundExtraMuted,
-});
 
 const MENU_NEW_AGENT_ICON = <ThemedSquarePen size={16} uniProps={mutedColorMapping} />;
 const MENU_NEW_TERMINAL_ICON = <ThemedSquareTerminal size={16} uniProps={mutedColorMapping} />;
@@ -1604,7 +1590,7 @@ function renderWorkspaceScreenGateShell(input: {
   return (
     <WorkspaceFocusProvider workspaceKey={input.workspaceKey}>
       <View style={styles.container}>
-        <View style={styles.threePaneRow}>
+        <View style={styles.chromeRow}>
           <View style={styles.centerColumn}>
             <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
           </View>
@@ -1648,52 +1634,22 @@ function shouldShowWorkspaceScreenHeader(input: {
   return !input.isFocusModeEnabled || input.isMobile;
 }
 
-function shouldShowWorkspaceExplorerSidebar(input: {
-  isRouteFocused: boolean;
-  isFocusModeEnabled: boolean;
-  isMobile: boolean;
-}): boolean {
-  return (
-    input.isRouteFocused &&
-    hasPinnedTaskSidebar({
-      isCompact: input.isMobile,
-      isFocusModeEnabled: input.isFocusModeEnabled,
-    })
-  );
-}
-
-interface WorkspaceChromeRowProps extends ComponentProps<typeof ExplorerSidebar> {
-  children: ReactNode;
-  explorerOpen: boolean;
-  portalHostName: string;
-  showExplorerSidebar: boolean;
-}
-
 function WorkspaceChromeRow({
   children,
-  explorerOpen,
   portalHostName,
-  showExplorerSidebar,
-  ...explorerProps
-}: WorkspaceChromeRowProps) {
-  // Daseo delta 101: the sidebar's task list needs no workspace directory.
-  const explorerRendered = showExplorerSidebar && explorerOpen;
-
+}: {
+  children: ReactNode;
+  portalHostName: string;
+}) {
   return (
-    <View style={styles.threePaneRow}>
-      <WindowChromeRegion corners={explorerRendered ? "top-left" : "both"}>
+    <View style={styles.chromeRow}>
+      <WindowChromeRegion corners="both">
         <FloatingPanelPortalHostNameProvider hostName={portalHostName}>
           {children}
         </FloatingPanelPortalHostNameProvider>
       </WindowChromeRegion>
 
       <FloatingPanelPortalHost name={portalHostName} />
-
-      {showExplorerSidebar ? (
-        <WindowChromeRegion corners="top-right">
-          <ExplorerSidebar {...explorerProps} />
-        </WindowChromeRegion>
-      ) : null}
     </View>
   );
 }
@@ -2046,33 +2002,7 @@ function WorkspaceScreenContent({
     checkoutState: workspaceHeaderCheckoutState,
   });
 
-  // Daseo delta 101: the right panel holds the task list, which needs no workspace directory. On
-  // wide layouts it is the docked rail, shown only while it has room beside the left sidebar.
-  const isExplorerOpen = useIsTaskPanelShown(isMobile);
-  const handleToggleExplorer = useToggleTaskPanel(isMobile);
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
-
-  const explorerToggleAccessibilityState = useMemo(
-    () => ({ expanded: isExplorerOpen }),
-    [isExplorerOpen],
-  );
-
-  useEffect(() => {
-    if (!isRouteFocused || isWeb || !isExplorerOpen) {
-      return;
-    }
-
-    const handler = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (isExplorerOpen) {
-        showMobileAgent();
-        return true;
-      }
-      return false;
-    });
-
-    return () => handler.remove();
-  }, [isExplorerOpen, isRouteFocused, showMobileAgent]);
-
   const workspaceLayout = useWorkspaceLayoutStore((state) =>
     persistenceKey ? (state.layoutByWorkspace[persistenceKey] ?? null) : null,
   );
@@ -2661,11 +2591,6 @@ function WorkspaceScreenContent({
     }),
     [t],
   );
-  // Daseo delta 101: the right sidebar holds the task list.
-  const explorerToggleLabel = isExplorerOpen
-    ? t("workspace.tabs.tasks.close")
-    : t("workspace.tabs.tasks.open");
-
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
   const tabFallbackLabels = useMemo(
     () => ({
@@ -3318,17 +3243,6 @@ function WorkspaceScreenContent({
     ],
   );
 
-  const handleWorkspaceSidebarAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id !== "sidebar.toggle.right") {
-        return false;
-      }
-      handleToggleExplorer();
-      return true;
-    },
-    [handleToggleExplorer],
-  );
-
   const handleWorkspacePaneAction = useCallback(
     (action: KeyboardActionDefinition): boolean => {
       if (action.id === "workspace.focus.toggle") {
@@ -3454,15 +3368,6 @@ function WorkspaceScreenContent({
     priority: 100,
     isActive: () => true,
     handle: handleWorkspacePaneAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: `workspace-sidebar-actions:${normalizedServerId}:${normalizedWorkspaceId}`,
-    actions: ["sidebar.toggle.right"] as const,
-    enabled: Boolean(isRouteFocused && normalizedServerId && normalizedWorkspaceId),
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceSidebarAction,
   });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
@@ -3714,50 +3619,6 @@ function WorkspaceScreenContent({
         {!isMobile && workspaceDirectory ? (
           <WorkspaceActions serverId={normalizedServerId} cwd={workspaceDirectory} />
         ) : null}
-        {/* Daseo delta 111: one task-list toggle with the panel icon, git checkout or not. */}
-        {!isMobile ? (
-          <HeaderToggleButton
-            testID="workspace-explorer-toggle"
-            onPress={handleToggleExplorer}
-            tooltipLabel={t("workspace.tabs.tasks.toggle")}
-            tooltipKeys={EXPLORER_TOGGLE_KEYS}
-            tooltipSide="left"
-            style={[styles.compactHeaderActionButton, styles.explorerPanelButton]}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={explorerToggleLabel}
-            accessibilityState={explorerToggleAccessibilityState}
-          >
-            {({ hovered, pressed }) => {
-              const colorMapping =
-                isExplorerOpen || hovered || pressed
-                  ? foregroundColorMapping
-                  : extraMutedColorMapping;
-              return <ThemedPanelRight size={16} uniProps={colorMapping} />;
-            }}
-          </HeaderToggleButton>
-        ) : null}
-        {isMobile ? (
-          // Daseo delta 101: the compact toggle opens the task list overlay.
-          <HeaderToggleButton
-            testID="workspace-explorer-toggle"
-            onPress={handleToggleExplorer}
-            tooltipLabel={t("workspace.tabs.tasks.toggle")}
-            tooltipKeys={EXPLORER_TOGGLE_KEYS}
-            tooltipSide="left"
-            style={styles.headerActionButton}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={explorerToggleLabel}
-            accessibilityState={explorerToggleAccessibilityState}
-          >
-            {({ hovered }) => {
-              const colorMapping =
-                isExplorerOpen || hovered ? foregroundColorMapping : mutedColorMapping;
-              return <ThemedPanelRight size={20} uniProps={colorMapping} />;
-            }}
-          </HeaderToggleButton>
-        ) : null}
       </View>
     ),
     [
@@ -3770,11 +3631,6 @@ function WorkspaceScreenContent({
       handleScriptTerminalStarted,
       handleViewScriptTerminal,
       handleOpenUrlInBrowserTab,
-      handleToggleExplorer,
-      explorerToggleLabel,
-      explorerToggleAccessibilityState,
-      isExplorerOpen,
-      t,
     ],
   );
 
@@ -3782,24 +3638,6 @@ function WorkspaceScreenContent({
     () => shouldShowWorkspaceScreenHeader({ isFocusModeEnabled, isMobile }),
     [isFocusModeEnabled, isMobile],
   );
-  const showExplorerSidebar = useMemo(
-    () => shouldShowWorkspaceExplorerSidebar({ isRouteFocused, isFocusModeEnabled, isMobile }),
-    [isRouteFocused, isFocusModeEnabled, isMobile],
-  );
-  // Daseo delta 101: the right sidebar shows the viewed session's task list and opens by itself
-  // once when a list first appears live there.
-  const viewedAgentId = resolveViewedAgentId(activeTabDescriptor);
-  const openFileExplorerForLayout = usePanelStore((state) => state.openFileExplorerForLayout);
-  const openTaskSidebar = useCallback(
-    () => openFileExplorerForLayout({ isCompact: false }),
-    [openFileExplorerForLayout],
-  );
-  useTaskSidebarAutoOpen({
-    serverId: normalizedServerId,
-    agentId: viewedAgentId,
-    enabled: showExplorerSidebar,
-    open: openTaskSidebar,
-  });
   const createTerminalDisabled = useMemo(
     () => createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
     [createTerminalMutation.isPending, pendingTerminalCreateInput],
@@ -4021,13 +3859,7 @@ function WorkspaceScreenContent({
               workspaceId={normalizedWorkspaceId}
               isRouteFocused={isRouteFocused}
             />
-            <WorkspaceChromeRow
-              portalHostName={workspaceFloatingPanelPortalHostName}
-              showExplorerSidebar={showExplorerSidebar}
-              explorerOpen={isExplorerOpen}
-              serverId={normalizedServerId}
-              agentId={viewedAgentId}
-            >
+            <WorkspaceChromeRow portalHostName={workspaceFloatingPanelPortalHostName}>
               {workspaceCenterColumn}
             </WorkspaceChromeRow>
             <ImportSessionSheet
@@ -4062,7 +3894,7 @@ const styles = StyleSheet.create((theme) => ({
   containerWorkspaceBackground: {
     backgroundColor: theme.colors.surfaceWorkspace,
   },
-  threePaneRow: {
+  chromeRow: {
     flex: 1,
     minHeight: 0,
     flexDirection: "row",
@@ -4195,29 +4027,11 @@ const styles = StyleSheet.create((theme) => ({
       md: theme.spacing[2],
     },
   },
-  headerActionButton: {
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
-  },
   // Daseo delta 116: a header word is the button; the 32pt row height stays its target.
   headerWordButton: {
     minHeight: theme.spacing[8],
     paddingHorizontal: theme.spacing[1],
     justifyContent: "center",
-  },
-  compactHeaderActionButton: {
-    width: theme.spacing[8],
-    height: theme.spacing[8],
-    padding: 0,
-    borderRadius: theme.borderRadius.lg,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  explorerPanelButton: {
-    // The 32px trigger and 16px panel glyph leave 8px more trailing space than
-    // the 22px split-pane trigger and its 14px glyph in the row below.
-    marginRight: -theme.spacing[2],
   },
   compactHeaderMenuCluster: {
     flexDirection: "row",
@@ -4417,5 +4231,3 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
 }));
-
-const EXPLORER_TOGGLE_KEYS: ShortcutKey[] = ["mod", "E"];

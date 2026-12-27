@@ -9,34 +9,24 @@ import {
 import { type ExplorerCheckoutContext } from "../explorer-checkout-context";
 import {
   buildExplorerTabForCheckoutPatch,
-  buildOpenFileExplorerPatch,
-  buildToggleFileExplorerPatch,
   clampExplorerFilesSplitRatio,
-  clampExplorerWidth,
   clampSidebarWidth,
   DEFAULT_EXPLORER_FILES_SPLIT_RATIO,
-  DEFAULT_EXPLORER_SIDEBAR_WIDTH,
   DEFAULT_SIDEBAR_WIDTH,
   defaultSidebarWidth,
-  isTaskRailDockedByDefault,
   MAX_EXPLORER_FILES_SPLIT_RATIO,
-  MAX_EXPLORER_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
   MIN_EXPLORER_FILES_SPLIT_RATIO,
-  MIN_EXPLORER_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
   selectIsAgentListOpen,
-  selectIsFileExplorerOpen,
   setMobilePanelTarget,
-  selectPanelVisibility,
   type DesktopSidebarState,
   type ExplorerPanelIntent,
   type MobilePanelView,
   type MobilePanelSelection,
   type PanelLayoutInput,
-  type PanelVisibilityState,
   type SortOption,
 } from "./state";
 import { isWeb } from "@/constants/platform";
@@ -49,22 +39,16 @@ export type {
   MobilePanelView,
   MobilePanelSelection,
   PanelLayoutInput,
-  PanelVisibilityState,
   SortOption,
 } from "./state";
 export {
   DEFAULT_EXPLORER_FILES_SPLIT_RATIO,
-  DEFAULT_EXPLORER_SIDEBAR_WIDTH,
   DEFAULT_SIDEBAR_WIDTH,
   MAX_EXPLORER_FILES_SPLIT_RATIO,
-  MAX_EXPLORER_SIDEBAR_WIDTH,
   MAX_SIDEBAR_WIDTH,
   MIN_EXPLORER_FILES_SPLIT_RATIO,
-  MIN_EXPLORER_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   selectIsAgentListOpen,
-  selectIsFileExplorerOpen,
-  selectPanelVisibility,
 };
 
 export type ExpandedPathsUpdate = string[] | ((currentPaths: string[]) => string[]);
@@ -87,7 +71,6 @@ export interface PanelState {
   // folders stay expanded as the diff changes.
   diffCollapsedFoldersByWorkspace: Record<string, string[]>;
   sidebarWidth: number;
-  explorerWidth: number;
   explorerSortOption: SortOption;
   explorerShowHiddenFiles: boolean;
   explorerFilesSplitRatio: number;
@@ -99,16 +82,10 @@ export interface PanelState {
   showMobileAgentList: () => void;
   toggleMobileAgentList: () => void;
   openDesktopAgentList: () => void;
-  closeDesktopAgentList: () => void;
   toggleDesktopAgentList: () => void;
-  closeDesktopFileExplorer: () => void;
   openAgentListForLayout: (input: PanelLayoutInput) => void;
   closeAgentListForLayout: (input: PanelLayoutInput) => void;
   toggleAgentListForLayout: (input: PanelLayoutInput) => void;
-  /** Opens the right panel (the task list, Daseo delta 101); no checkout needed. */
-  openFileExplorerForLayout: (input: PanelLayoutInput) => void;
-  /** The header toggle on either layout, and `Cmd+E` where shortcuts run (wide layouts). */
-  toggleFileExplorerForLayout: (input: PanelLayoutInput) => void;
   /** An explorer request: remembers the checkout's explorer tab, never opens a panel. */
   openFileExplorerForCheckout: (input: ExplorerPanelIntent) => void;
 
@@ -120,7 +97,6 @@ export interface PanelState {
   setDiffCollapsedFoldersForWorkspace: (workspaceKey: string, dirPaths: string[]) => void;
   activateExplorerTabForCheckout: (checkout: ExplorerCheckoutContext) => void;
   setSidebarWidth: (width: number) => void;
-  setExplorerWidth: (width: number) => void;
   setExplorerSortOption: (option: SortOption) => void;
   toggleExplorerShowHiddenFiles: () => void;
   setExplorerFilesSplitRatio: (ratio: number) => void;
@@ -145,7 +121,6 @@ export const usePanelStore = create<PanelState>()(
       // Desktop defaults based on platform
       desktop: {
         agentListOpen: DEFAULT_DESKTOP_OPEN,
-        fileExplorerOpen: isTaskRailDockedByDefault(isWeb),
         focusModeEnabled: false,
       },
 
@@ -156,7 +131,6 @@ export const usePanelStore = create<PanelState>()(
       diffExpandedPathsByWorkspace: {},
       diffCollapsedFoldersByWorkspace: {},
       sidebarWidth: defaultSidebarWidth(isWeb),
-      explorerWidth: DEFAULT_EXPLORER_SIDEBAR_WIDTH,
       explorerSortOption: "name",
       explorerShowHiddenFiles: true,
       explorerFilesSplitRatio: DEFAULT_EXPLORER_FILES_SPLIT_RATIO,
@@ -193,26 +167,10 @@ export const usePanelStore = create<PanelState>()(
           return { desktop: { ...state.desktop, agentListOpen: true } };
         }),
 
-      closeDesktopAgentList: () =>
-        set((state) => {
-          if (!state.desktop.agentListOpen) {
-            return state;
-          }
-          return { desktop: { ...state.desktop, agentListOpen: false } };
-        }),
-
       toggleDesktopAgentList: () =>
         set((state) => ({
           desktop: { ...state.desktop, agentListOpen: !state.desktop.agentListOpen },
         })),
-
-      closeDesktopFileExplorer: () =>
-        set((state) => {
-          if (!state.desktop.fileExplorerOpen) {
-            return state;
-          }
-          return { desktop: { ...state.desktop, fileExplorerOpen: false } };
-        }),
 
       openAgentListForLayout: ({ isCompact }) =>
         set((state) => {
@@ -247,15 +205,8 @@ export const usePanelStore = create<PanelState>()(
           };
         }),
 
-      openFileExplorerForLayout: (input) =>
-        set((state) => buildOpenFileExplorerPatch(state, input) ?? state),
-
-      toggleFileExplorerForLayout: (input) =>
-        set((state) => buildToggleFileExplorerPatch(state, input)),
-
-      // Daseo delta 101: the right panel holds the task list on every layout and the explorer is
-      // gone from the UI, so a request to show the explorer (a review attachment, a folder link)
-      // only remembers the explorer tab.
+      // The explorer has no place in the UI since Daseo delta 101, so a request to show it (a review
+      // attachment, a folder link) only remembers the explorer tab.
       openFileExplorerForCheckout: (input) =>
         set((state) => buildExplorerTabForCheckoutPatch(state, input.checkout)),
 
@@ -304,7 +255,6 @@ export const usePanelStore = create<PanelState>()(
       activateExplorerTabForCheckout: (checkout) =>
         set((state) => buildExplorerTabForCheckoutPatch(state, checkout)),
       setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
-      setExplorerWidth: (width) => set({ explorerWidth: clampExplorerWidth(width) }),
       setExplorerSortOption: (option) => set({ explorerSortOption: option }),
       toggleExplorerShowHiddenFiles: () =>
         set((state) => ({ explorerShowHiddenFiles: !state.explorerShowHiddenFiles })),
@@ -317,7 +267,7 @@ export const usePanelStore = create<PanelState>()(
     }),
     {
       name: "panel-state",
-      version: 14,
+      version: 15,
       storage: createValidatedPersistStorage(AsyncStorage, PanelPersistedStateSchema),
       migrate: (persistedState, version) => migratePanelState(persistedState, version, { isWeb }),
       partialize: (state) => ({
@@ -328,7 +278,6 @@ export const usePanelStore = create<PanelState>()(
         diffExpandedPathsByWorkspace: state.diffExpandedPathsByWorkspace,
         diffCollapsedFoldersByWorkspace: state.diffCollapsedFoldersByWorkspace,
         sidebarWidth: state.sidebarWidth,
-        explorerWidth: state.explorerWidth,
         explorerSortOption: state.explorerSortOption,
         explorerShowHiddenFiles: state.explorerShowHiddenFiles,
         explorerFilesSplitRatio: state.explorerFilesSplitRatio,
@@ -336,58 +285,3 @@ export const usePanelStore = create<PanelState>()(
     },
   ),
 );
-
-/**
- * Hook that provides platform-aware panel state.
- *
- * On mobile, uses the revisioned mobile panel target.
- * On desktop, uses independent booleans (desktop.agentListOpen, desktop.fileExplorerOpen).
- *
- * @param isMobile - Whether the current breakpoint is mobile
- */
-export function usePanelState(isMobile: boolean) {
-  const isAgentListOpen = usePanelStore((state) =>
-    selectIsAgentListOpen(state, { isCompact: isMobile }),
-  );
-  const isFileExplorerOpen = usePanelStore((state) =>
-    selectIsFileExplorerOpen(state, { isCompact: isMobile }),
-  );
-  const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
-  const openAgentListForLayout = usePanelStore((state) => state.openAgentListForLayout);
-  const closeAgentListForLayout = usePanelStore((state) => state.closeAgentListForLayout);
-  const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
-  const closeDesktopFileExplorer = usePanelStore((state) => state.closeDesktopFileExplorer);
-  const explorerTab = usePanelStore((state) => state.explorerTab);
-  const explorerTabByCheckout = usePanelStore((state) => state.explorerTabByCheckout);
-  const explorerWidth = usePanelStore((state) => state.explorerWidth);
-  const explorerSortOption = usePanelStore((state) => state.explorerSortOption);
-  const explorerFilesSplitRatio = usePanelStore((state) => state.explorerFilesSplitRatio);
-  const setExplorerTab = usePanelStore((state) => state.setExplorerTab);
-  const setExplorerTabForCheckout = usePanelStore((state) => state.setExplorerTabForCheckout);
-  const activateExplorerTabForCheckout = usePanelStore(
-    (state) => state.activateExplorerTabForCheckout,
-  );
-  const setExplorerWidth = usePanelStore((state) => state.setExplorerWidth);
-  const setExplorerSortOption = usePanelStore((state) => state.setExplorerSortOption);
-  const setExplorerFilesSplitRatio = usePanelStore((state) => state.setExplorerFilesSplitRatio);
-
-  return {
-    isAgentListOpen,
-    isFileExplorerOpen,
-    openAgentList: () => openAgentListForLayout({ isCompact: isMobile }),
-    closeAgentList: () => closeAgentListForLayout({ isCompact: isMobile }),
-    closeFileExplorer: isMobile ? showMobileAgent : closeDesktopFileExplorer,
-    toggleAgentList: () => toggleAgentListForLayout({ isCompact: isMobile }),
-    explorerTab,
-    explorerTabByCheckout,
-    explorerWidth,
-    explorerSortOption,
-    explorerFilesSplitRatio,
-    setExplorerTab,
-    setExplorerTabForCheckout,
-    activateExplorerTabForCheckout,
-    setExplorerWidth,
-    setExplorerSortOption,
-    setExplorerFilesSplitRatio,
-  };
-}

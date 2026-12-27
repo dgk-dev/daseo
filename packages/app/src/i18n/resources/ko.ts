@@ -400,24 +400,10 @@ export const ko: TranslationResources = {
       otherPlaceholder: "기타...",
     },
     todo: {
-      title: "작업",
       empty: "아직 작업이 없습니다.",
-      tasksProgress: "작업 {{completed}}/{{total}}개",
-      decisionCount: "결정 대기 {{count}}",
-      holdCount: "보류 {{count}}",
-      now: "지금: {{task}}",
       state: {
         decision: "결정 대기",
         hold: "보류",
-      },
-      dropped: "버림 {{count}}",
-      section: {
-        running: "진행 중",
-        decision: "결정 대기",
-        pending: "할 일",
-        hold: "보류",
-        completed: "완료",
-        deleted: "뺀 작업",
       },
       activity: {
         created: "작업 {{count}}개 생성",
@@ -747,12 +733,6 @@ export const ko: TranslationResources = {
         toggle: "탐색기 토글",
         changes: "변경 사항",
         files: "파일",
-      },
-      tasks: {
-        open: "작업 목록 열기",
-        close: "작업 목록 닫기",
-        toggle: "작업 목록 토글",
-        empty: "아직 작업 목록이 없습니다",
       },
       toasts: {
         copyFailed: "복사 실패",
@@ -2204,8 +2184,6 @@ export const ko: TranslationResources = {
         toggleCommandCenter: "명령 센터 토글",
         showKeyboardShortcuts: "키보드 단축키 표시",
         toggleLeftSidebar: "왼쪽 사이드바 토글",
-        toggleRightSidebar: "오른쪽 사이드바 토글",
-        toggleBothSidebars: "양쪽 사이드바 토글",
         toggleSettings: "설정 토글",
         toggleFocusMode: "집중 모드 토글",
         cycleTheme: "테마 순환",

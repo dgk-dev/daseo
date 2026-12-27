@@ -61,7 +61,6 @@ interface MobilePanelsRuntime {
   openGesturesBlocked: SharedValue<boolean>;
   position: SharedValue<number>;
   rightCloseGestureRef: RefObject<GestureType | undefined>;
-  rightOpenGestureRef: RefObject<GestureType | undefined>;
   updateGesture: (startedRevision: number, nextPosition: number) => boolean;
   setOpenGestureBlocked: (owner: symbol, blocked: boolean) => void;
   windowWidth: number;
@@ -90,7 +89,6 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const openGestureBlockersRef = useRef(new Set<symbol>());
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
-  const rightOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const rightCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const [presentedPanels, setPresentedPanels] = useState(getPanelMask(initialSelection.target));
 
@@ -247,7 +245,6 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       openGesturesBlocked,
       position,
       rightCloseGestureRef,
-      rightOpenGestureRef,
       updateGesture,
       setOpenGestureBlocked,
       windowWidth,

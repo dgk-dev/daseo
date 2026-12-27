@@ -39,8 +39,6 @@ export type KeyboardActionId =
   | "workspace.navigate.index"
   | "workspace.navigate.relative"
   | "sidebar.toggle.left"
-  | "sidebar.toggle.right"
-  | "sidebar.toggle.both"
   | "settings.toggle"
   | "command-center.toggle"
   | "command-center.files"

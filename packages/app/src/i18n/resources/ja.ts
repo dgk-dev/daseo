@@ -402,24 +402,10 @@ export const ja: TranslationResources = {
       otherPlaceholder: "その他...",
     },
     todo: {
-      title: "タスク",
       empty: "タスクがまだありません。",
-      tasksProgress: "{{completed}}/{{total}}タスク",
-      decisionCount: "決定待ち {{count}}",
-      holdCount: "保留 {{count}}",
-      now: "現在: {{task}}",
       state: {
         decision: "決定待ち",
         hold: "保留",
-      },
-      dropped: "取り下げ {{count}}",
-      section: {
-        running: "進行中",
-        decision: "決定待ち",
-        pending: "やること",
-        hold: "保留",
-        completed: "完了",
-        deleted: "取り下げ",
       },
       activity: {
         created: "{{count}}件のタスクを作成",
@@ -750,12 +736,6 @@ export const ja: TranslationResources = {
         toggle: "エクスプローラーを切り替え",
         changes: "変更",
         files: "ファイル",
-      },
-      tasks: {
-        open: "タスク一覧を開く",
-        close: "タスク一覧を閉じる",
-        toggle: "タスク一覧を切り替え",
-        empty: "タスク一覧はまだありません",
       },
       toasts: {
         copyFailed: "コピーに失敗しました",
@@ -2210,8 +2190,6 @@ export const ja: TranslationResources = {
         toggleCommandCenter: "コマンドセンターを切り替え",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",
-        toggleRightSidebar: "右サイドバーを切り替え",
-        toggleBothSidebars: "両方のサイドバーを切り替え",
         toggleSettings: "設定を切り替え",
         toggleFocusMode: "フォーカスモードを切り替え",
         cycleTheme: "テーマを順に切り替え",

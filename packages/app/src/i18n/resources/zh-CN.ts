@@ -398,24 +398,10 @@ export const zhCN: TranslationResources = {
       otherPlaceholder: "其他...",
     },
     todo: {
-      title: "任务",
       empty: "还没有任务。",
-      tasksProgress: "{{completed}}/{{total}} 项任务",
-      decisionCount: "待决定 {{count}}",
-      holdCount: "搁置 {{count}}",
-      now: "当前：{{task}}",
       state: {
         decision: "待决定",
         hold: "搁置",
-      },
-      dropped: "已放弃 {{count}}",
-      section: {
-        running: "进行中",
-        decision: "待决定",
-        pending: "待办",
-        hold: "搁置",
-        completed: "已完成",
-        deleted: "已放弃",
       },
       activity: {
         created: "已创建 {{count}} 项任务",
@@ -743,12 +729,6 @@ export const zhCN: TranslationResources = {
         toggle: "切换 explorer",
         changes: "变更",
         files: "文件",
-      },
-      tasks: {
-        open: "打开任务列表",
-        close: "关闭任务列表",
-        toggle: "切换任务列表",
-        empty: "还没有任务列表",
       },
       toasts: {
         copyFailed: "复制失败",
@@ -2168,8 +2148,6 @@ export const zhCN: TranslationResources = {
         toggleCommandCenter: "切换命令中心",
         showKeyboardShortcuts: "显示键盘快捷键",
         toggleLeftSidebar: "切换左侧边栏",
-        toggleRightSidebar: "切换右侧边栏",
-        toggleBothSidebars: "切换两侧边栏",
         toggleSettings: "切换设置",
         toggleFocusMode: "切换专注模式",
         cycleTheme: "循环切换主题",

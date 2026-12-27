@@ -75,8 +75,6 @@ import {
   deriveRouteBottomAnchorRequest,
 } from "@/screens/agent/agent-ready-screen-bottom-anchor";
 import { WorkspaceDraftAgentTab } from "@/composer/draft/workspace-tab";
-import { AgentTaskList } from "@/composer/task-list";
-import { isTaskListInSidebar } from "@/task-sidebar/layout";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import { usePanelStore } from "@/stores/panel-store";
@@ -1596,13 +1594,6 @@ function ActiveAgentComposer({
 }) {
   const insets = useSafeAreaInsets();
   const isCompactFormFactor = useIsCompactFormFactor();
-  // Daseo delta 101: the task list is in the right panel; the board above the composer is drawn
-  // only in desktop focus mode.
-  const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
-  const taskListInSidebar = isTaskListInSidebar({
-    isCompact: isCompactFormFactor,
-    isFocusModeEnabled,
-  });
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_FORM_FACTOR_WIDTH,
     { initialIsBelow: isCompactFormFactor },
@@ -1743,7 +1734,6 @@ function ActiveAgentComposer({
 
   return (
     <ReanimatedAnimated.View style={inputAreaStyle} onLayout={onInputAreaLayout}>
-      {taskListInSidebar ? null : <AgentTaskList serverId={serverId} agentId={agentId} />}
       <SubagentsTrack
         serverId={serverId}
         parentAgentId={agentId}

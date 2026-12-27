@@ -403,24 +403,10 @@ export const ru: TranslationResources = {
       otherPlaceholder: "Другой...",
     },
     todo: {
-      title: "Задачи",
       empty: "Заданий пока нет.",
-      tasksProgress: "{{completed}}/{{total}} задач",
-      decisionCount: "Ждут решения: {{count}}",
-      holdCount: "Отложено: {{count}}",
-      now: "Сейчас: {{task}}",
       state: {
         decision: "Ждёт решения",
         hold: "Отложено",
-      },
-      dropped: "Отброшено: {{count}}",
-      section: {
-        running: "В работе",
-        decision: "Ждут решения",
-        pending: "К выполнению",
-        hold: "Отложено",
-        completed: "Готово",
-        deleted: "Отброшено",
       },
       activity: {
         created: "Создано задач: {{count}}",
@@ -752,12 +738,6 @@ export const ru: TranslationResources = {
         toggle: "Переключить проводник",
         changes: "Изменения",
         files: "Файлы",
-      },
-      tasks: {
-        open: "Открыть задачи",
-        close: "Закрыть задачи",
-        toggle: "Переключить задачи",
-        empty: "Списка задач пока нет",
       },
       toasts: {
         copyFailed: "Не удалось скопировать",
@@ -2235,8 +2215,6 @@ export const ru: TranslationResources = {
         toggleCommandCenter: "Переключить командный центр",
         showKeyboardShortcuts: "Показать сочетания клавиш",
         toggleLeftSidebar: "Переключить левую боковую панель",
-        toggleRightSidebar: "Переключить правую боковую панель",
-        toggleBothSidebars: "Переключить обе боковые панели",
         toggleSettings: "Переключить настройки",
         toggleFocusMode: "Переключить режим фокусировки",
         cycleTheme: "Циклическая тема",

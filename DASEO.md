@@ -1017,8 +1017,7 @@ edits · 1 command · 2 file reads`; the counts end in an ellipsis before the ti
     composer became a prompt line (delta 53), the two cards above it still had a surface1 fill, side
     borders, rounded top corners, and a 16 px tuck under the composer, which now showed through the
     transparent prompt. Both are now a header row under one top rule in the border color, with no
-    fill, sides, corners, or overlap (`composer/task-list/index.tsx`, `subagents/track.tsx`). The
-    task line carries held, waiting, and dropped tasks since delta 95.
+    fill, sides, corners, or overlap (`subagents/track.tsx`). The task line is gone since delta 189.
 
 58. **Opening an unloaded chat answers from storage, and the agent loads behind it** — the owner's
     call on 2026-10-24 ("어떤 세션이든 누르면 즉시"). Opening an agent that delta 33(d) unloaded, or one
@@ -2262,7 +2261,8 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
     after the site asks for the account first. Key files:
     `packages/desktop/src/features/browser-automation/passkeys.ts`, `passkeys.test.ts`.
 
-95. **A Pi session's task list is the board above the composer** — the owner's ask on
+95. **A Pi session's task list reaches the app** (delta 189 removed the board it fed; the data and the
+    transcript rows stay) — the owner's ask on
     2026-11-13: inside one long session he loses track of the items a research turn proposed (69
     "what is left?" questions in 46 sessions from 2026-10-14 to 11-13). Claude Code and Codex
     already fed delta 57's task line; Pi sessions only showed `todo` tool rows.
@@ -2277,17 +2277,6 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       `status` stays three-valued (a dropped task travels as `pending`), so an app from before
       parses every item and shows held, waiting, and dropped tasks as plain pending. Any other
       `metadata.state` reads as pending.
-    - **Board.** The collapsed line reads done/total with dropped tasks left out, then the
-      waiting and held counts when non-zero, then `Now: <activeForm>` or the next plain pending
-      task (`작업 3/9개 · 결정 대기 2 · 보류 2 · 지금: …`). Expanded, tasks keep the agent's
-      order, so "items 1 and 3" still match; each row has a state icon (a decision uses the
-      warning color of an agent that needs the owner) and a muted `state: note` suffix; dropped
-      tasks sit dimmed in their own collapsed group. The list scrolls inside 30% of the height
-      left above the keyboard (at least 120 dp), which with delta 59's input cap keeps the
-      prompt below the header on the Fold 7 inner screen. Claude Code and Codex lines change only
-      by the `Now:` word on a task in progress.
-      Since delta 101 this board shows only in desktop focus mode; everywhere else the right
-      panel shows the tasks grouped by state.
     - **Reopening.** The board used to be derived from the loaded timeline page alone (40 rows),
       so a chat whose last task update was older than the page lost its board on reopen, and a
       page without a `todo` row deleted it, for every provider. Tail and after pages now carry
@@ -2297,7 +2286,6 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
       `providers/pi/{agent,history-mapper}.ts`, `agent/agent-timeline-store.ts`
       (`getLatestTasks`), `session.ts` (`readTimelinePageTasks`),
       `packages/protocol/src/{agent-types,messages}.ts` (`AgentTaskItemPayloadSchema`),
-      `packages/app/src/composer/task-list/{index,summary,list-height}.ts{,x}`,
       `components/task-list-row.tsx`, `stores/session-store.ts` (`resolveTimelinePageTasks`).
 
 96. **A sent prompt stays sent on Android** — the owner's report on 2026-11-13 ("엄청 긴
@@ -2545,72 +2533,16 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
        `packages/protocol/src/browser-automation/rpc-schemas.ts`,
        `packages/server/src/server/browser-tools/tools.ts`, `packages/desktop/capture-harness/main.js`.
 
-101. **The task list lives in the right panel** — the owner's ask on 2026-11-13: above the
-     composer the subagents track and the task board together were too busy, and he never uses
-     the explorer ("explorer는 아예 안써서 그거 그냥 없애고 대신에 tasks list뜨게 … tasks
-     처음으로 생기면 자동으로 열리고"; then "그 토글 그거 그대로 갖다 쓰는데 안에 내용만
-     달라지는거지"). Later the same day, for the phone ("닫은 좁은 화면 티피컬한 모바일
-     스크린에서도 오른쪽 상단 사이드패널 아이콘 있고 이거 누르면 현재는 files뜨는데 이것도 다
-     교체해주고 task list로", "모바일에서는 왜 여전히 task list가 입력창 위에 뜨지"): compact
-     layouts get the same task list in their right panel.
-     - **Sidebar.** Wherever the right sidebar is a pinned panel (desktop app, browser, unfolded
-       Fold) and focus mode is off, it keeps its toggle button, icon, `Cmd+E` shortcut, width,
-       resize handle, close button, and persisted open state (`desktop.fileExplorerOpen`), and
-       holds the viewed tab's task list instead of the Changes, Files, and PR tabs. The toggle no
-       longer carries the `+N -M` changes count (it opens the task list, not the changes). The header
-       carries only the progress of delta 95's line (`작업 3/9개`), at reading size: the sections
-       below show the task in progress and count what waits and what is held. A tab that is not an
-       agent session, or a session without a list, shows "No task list yet". Read-only. The toggle
-       says "Open/Close/Toggle tasks" in every locale.
-     - **Compact panel.** On compact layouts (phone, folded Fold, a narrow browser window) the
-       header's right toggle (`PanelRight` icon, never the source-control icon, no count) and the
-       swipe in from the right edge open the right overlay (mobile panel target `file-explorer`,
-       see `docs/mobile-panels.md`) with the same header and sections. `Cmd+E` does not: every
-       keyboard shortcut is off on compact layouts and in the native app
-       (`keyboard/availability.ts`), so the workspace screen's handler for it never runs there. The
-       overlay is mounted at app level, outside the workspace screen, so it reads the viewed tab
-       from the workspace layout store (the focused pane's active tab, the same pure function the
-       workspace screen uses: `task-sidebar/viewed-agent.ts`). It needs no workspace directory and
-       starts no checkout, file-tree, diff, branch, or PR request. Compact never opens it by itself
-       (it would cover the chat), and the terminal's swipe-left stays off.
-     - **Sections.** The owner's follow-up the same day ("상태에 따라서 섹션 나눠서 정리되면 …
-       기존 순서대로 섞여있으니까 헷갈려서. 그 폰트 크기도 적당히 크게"): the sidebar groups the
-       tasks as In progress, Needs your decision, To do, On hold, Done, Dropped, each under the
-       left sidebar's `── label · count ──` rule (delta 89); a section with no task is not drawn.
-       The decision rule is in the warning status color. Done and Dropped fold like the pinned
-       section but always show ▸/▾ (the pinned section shows it on hover), and start folded on
-       every mount. Inside a section tasks keep the
-       agent's order, so numbered subjects still read in order. A row is the subject at the chat's
-       prose size (up to three lines), then what a task in progress is doing now, then the agent's
-       note, each on its own smaller muted line (14 on 20, the prose leading of that size) without
-       the state word. Claude Code and Codex
-       lists show only In progress, To do, and Done. One pure function places the tasks
-       (`composer/task-list/sections.ts`, on `resolveTaskRowState`); the board above the composer
-       keeps its full line, the agent's flat order, and its one-line rows (`TaskListBody`, the
-       row's `board` variant).
-     - **Board.** The board above the composer is drawn only in desktop focus mode, which is a
-       wide-layout state that compact layouts ignore (`task-sidebar/layout.ts`). The subagents
-       track is unchanged.
-     - **Auto-open.** When a live stream event gives the viewed session its first task list (it
-       had none and its timeline was already synced), the sidebar opens once. Timeline pages,
-       reopening a session, switching tabs, a reload, a list in another session, and a layout that
-       just became wide never open it. The session is remembered (persisted `task-sidebar` store,
-       newest 500), so after he closes it nothing reopens it there, across reloads. A list that
-       was emptied and refilled counts as already opened. Not covered: after a reconnect, a live
-       update that lands before the timeline page can read as a first list in a session whose
-       replica held none.
-     - **Explorer retired from the UI.** No button, shortcut, or swipe opens it on any layout. The
-       toggles, the swipe, and `Cmd+E` (wide) open the task list through their own store action
-       (`openFileExplorerForLayout`, `toggleFileExplorerForLayout`); an explorer request (a review
-       attachment, a folder link in the chat) only remembers the checkout's explorer tab and never
-       changes a panel. The explorer, diff, PR, commit history, and branch-switcher panes, stores,
-       and RPCs stay for upstream cherry-picks; the explorer's tab composition in
-       `explorer-sidebar.tsx` and the compact host's checkout model are deleted (no caller left).
-       File links in answers open a file tab as before and never needed the sidebar. Browser specs
-       that drive the explorer skip where they would open it
-       (`e2e/support/helpers/explorer-retired.ts`); `sidebar-workspace.spec.ts` checks the task
-       sidebar instead. The iOS agent-device flow `e2e/mobile/agent-device/file-context-menu.ios.ad`
-       drives the compact explorer and cannot pass.
+101. **The explorer is retired from the UI** — the owner's ask on 2026-11-13: he never uses it
+     ("explorer는 아예 안써서 그거 그냥 없애고"). Its place in the right panel went to the session's task
+     list, which delta 189 removed with the panel itself.
+     - **What stays.** No button, shortcut, or swipe opens it on any layout. An explorer request (a
+       review attachment, a folder link in the chat) only remembers the checkout's explorer tab
+       (`openFileExplorerForCheckout`). The explorer, diff, PR, commit history, and branch-switcher
+       panes, stores, and RPCs stay for upstream cherry-picks. File links in answers open a file tab
+       as before. Browser specs that drive the explorer skip where they would open it
+       (`e2e/support/helpers/explorer-retired.ts`). The iOS agent-device flow
+       `e2e/mobile/agent-device/file-context-menu.ios.ad` drives it and cannot pass.
      - **No longer reachable** (each can come back on request):
        - the Changes diff view of uncommitted changes, and its compare-against-base mode;
        - its view options: unified or side-by-side, tree or flat list, hide whitespace, wrap long
@@ -2629,31 +2561,6 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
        - the PR pane: title and state, checks, pipeline jobs, reviews and approvals, activity
          timeline, refresh. The header's git actions button still shows and acts on the PR
          (view, create, merge), and the left sidebar's PR badge stays.
-     - **Checks.** `task-sidebar/auto-open.test.ts` (first live list in the viewed session opens
-       once; closing then updating, or clearing and refilling, does not reopen; another session;
-       reopen and reload; history replay; compact then wide), `task-sidebar/layout.test.ts` (board
-       only in wide focus mode, pinned sidebar only on wide outside focus mode),
-       `task-sidebar/viewed-agent.test.ts` (focused pane's active tab, background tab, non-agent
-       tab), `stores/panel-store/state.test.ts` (open and toggle per layout without a checkout,
-       explorer requests change no panel), `summary.test.ts` (line without
-       `Now:`; the sidebar's progress-only line), `sections.test.ts` (section order, order kept
-       inside a section, empty sections left out, an unknown state reads as To do, a list without
-       states), `task-list-row.test.tsx` (the sidebar row's lines and sizes; the board row
-       unchanged). Measured on the dev daemon's request metrics (2026-11-13, wide, a dirty
-       checkout, sidebar closed then open, six 30 s windows): no checkout-diff subscription, file-tree,
-       branch-list, or PR-timeline request; checkout status and PR status are still requested
-       once per load for the header's branch label and git actions button.
-     - **Key files:** `packages/app/src/components/explorer-sidebar.tsx`,
-       `packages/app/src/composer/task-list/{body,index,summary,sections}.ts{,x}`,
-       `components/task-list-row.tsx`,
-       `components/sidebar/{sidebar-section-rule,pinned-section-header}.tsx`,
-       `packages/app/src/task-sidebar/{auto-open,store,use-auto-open,layout}.ts`,
-       `timeline/session-stream-reducers.ts` (`onLiveTaskListAppeared`),
-       `task-sidebar/viewed-agent.ts`, `contexts/session-context.tsx`,
-       `stores/panel-store/{index,state}.ts` (`openFileExplorerForLayout`,
-       `toggleFileExplorerForLayout`, `openFileExplorerForCheckout`),
-       `screens/workspace/workspace-screen.tsx`, `panels/{agent,terminal}-panel.tsx`,
-       `components/{compact-explorer-sidebar-host,terminal-pane}.tsx`.
 
 102. **A stored passkey never signs in by itself** — the owner's report on 2026-11-13 ("아무리
      ax-dfcorp github 로그아웃 해도 걍 로그인 하면 바로 계정 선택 못하고 ax-dfcorp으로 가버리네 …
@@ -3120,14 +3027,9 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
        `ipc.ts` (`listFrames`, `sendFrameInput`), `trusted-input.ts` (`planCdpKeySteps`).
        Already-open tabs need no reload.
 
-111. **One panel icon for the task list; no Finder button** — the owner's ask on 2026-11-15
+111. **No Finder button** (its panel toggle went with delta 189) — the owner's ask on 2026-11-15
      ("맨 오른쪽 상단에 … task list로 바뀐거 아이콘이 와리가리하지 … 그 사이드 패널 아이콘? 그걸로
      해줘 어떨 땐 + - 그 코드 변화 보여주는 아이콘 되고", "finder 아이콘도 안떠도됨. 필요 없음").
-     - **Toggle.** On wide layouts the workspace header's task-list toggle (delta 101) drew the
-       source-control `+ -` glyph in a git checkout and the `PanelRight` glyph elsewhere, so it
-       changed shape between workspaces. It is now one `HeaderToggleButton` with `PanelRight` for
-       every workspace, in the foreground color while the panel is open. Compact layouts already
-       drew `PanelRight`. The testID `workspace-explorer-toggle`, `Cmd+E`, and the tooltip stay.
      - **Open in editor.** The header's open-in-editor split button (Finder, VS Code, and the other
        desktop open targets) is not drawn. `workspace-open-in-editor-button.tsx` and
        `components/icons/source-control-panel-icon.tsx` have no caller left and stay in the tree
@@ -3143,13 +3045,12 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
      - **Compact.** The switcher trigger shows the active tab as `N:title` in the same reverse video, followed by `▾`; switcher rows show `N:title` with the status mark.
      - **Key files:** `screens/workspace/workspace-desktop-tabs-row.tsx`, `workspace-tab-presentation.tsx`, `workspace-tab-layout.ts`, `workspace-screen.tsx`, `components/split-container.tsx`, `workspace-pins/launch.tsx`; i18n `workspace.tabs.actions.moreActions`.
 
-113. **Sidebar hierarchy, a two-word footer, no X on the task panel, the composer on the bottom edge** — the owner's asks on 2026-11-15 ("전체 경로가 오히려 indent가 들어가있고 세션이 … 왼쪽에 있어서 이 계층이 시각적으로 헷갈림", "help 필요 없으니 제거 … host랑 home도", "오른쪽 사이드바 열렸을 때 x도 없애줘 … 프로그램 전체 끄는듯한 오해", "입력창 하단에 푸터 기기 이름 … 세션 이름 … 모델이름 … 지금 시간 … 없애주고 입력창 인터페이스 하단에 잘 붙여주고").
+113. **Sidebar hierarchy, a two-word footer, the composer on the bottom edge** — the owner's asks on 2026-11-15 ("전체 경로가 오히려 indent가 들어가있고 세션이 … 왼쪽에 있어서 이 계층이 시각적으로 헷갈림", "help 필요 없으니 제거 … host랑 home도", "오른쪽 사이드바 열렸을 때 x도 없애줘 … 프로그램 전체 끄는듯한 오해", "입력창 하단에 푸터 기기 이름 … 세션 이름 … 모델이름 … 지금 시간 … 없애주고 입력창 인터페이스 하단에 잘 붙여주고").
      - **Hierarchy (amended 2026-11-19: everything flush left).** The owner asked for no visual hierarchy by empty space ("계층에 따라 빈공간으로 시각적 구분을 하지 말고 다 왼쪽으로 쫙 잘 붙이고 … 사이드바 너비 좀 더 좁히고 싶어서"). Every sidebar row (workspace, pinned, project header, status-grouped, `+ New workspace`, Show more) has the one left inset `SIDEBAR_ROW_INSET` (8 px), so a project header's `~/name`, a session's status dot or kind icon, a pinned row's project icon, and the `+` or chevron of the trailing rows all start at x 16, the x of New workspace and History above the list. The session title follows one 4 px gap right of the 16 px icon slot (x 36). The selection pointer `>` reserves no column: the selected row draws it inside that inset, left of the icon (x 9 to 15), and unselected rows render nothing there. The project header's leading slot (chevron on hover, aggregate status glyph, archive spinner) follows `~/name` instead of standing in front of it. The minimum sidebar width is 160 px (was 200). The `── label ──` rules keep their positions. Measured in the browser e2e at 320 and 160 px: header text x 16, icon x 16, title x 36. Before, in order: 2026-11-15 rows under a project stepped in one icon column (header text x 52, icon x 52, title x 76); the first 2026-11-19 pass removed the step but kept the pointer column and the header's empty leading column (icon x 36, title and header text x 52).
      - **Footer.** Only `add project` and `settings`, with their tooltips and shortcuts. `host`, `home` and `help` are gone, along with the help menu and the footer host picker. Hosts are in the Settings host picker, diagnostics in Settings, and shortcuts in the command center. The help menu's Discord, GitHub issue and changelog links and its host version list are no longer reachable from the sidebar.
-     - **Task panel.** No `X`. On wide layouts the workspace header's `PanelRight` toggle, which stays visible while the panel is open, is the only control and the panel header's right slot is empty. The compact overlay covers that header, so it carries the same `PanelRight` button (label "Close tasks"), which closes the overlay. Back and swipe are unchanged.
      - **Status line removed** (lead, `e0dc10ec7`). The desktop line under the composer (host block, workspace, branch, model, clock; deltas 51 and 89) is deleted. On wide layouts the composer drops its outer bottom padding, so the prompt line's own padding is the bottom inset: the hint line ends about 20 px above the window edge, where a 16 px band plus the status line used to be. Phones are unchanged. The new-workspace screen and the setup dialog, which share the composer, also lose those 16 px on wide.
      - **Checks.** `e2e/browser/sidebar-workspace.spec.ts`: header text x equals session icon x within 2 px, the title sits to its right and at most 40 px from the sidebar's left edge; no `explorer-close` on wide; the header toggle closes the panel. `e2e/support/helpers/{hosts,startup-dsl}.ts` read the host from Settings. `sidebar-help.spec.ts` was deleted.
-     - **Key files:** `packages/app/src/components/sidebar/sidebar-selection-pointer.tsx` (`SIDEBAR_ROW_INSET`, the overlaid pointer), `sidebar/sidebar-workspace-row-content.tsx`, `components/sidebar-workspace-list.tsx`, `sidebar/sidebar-status-list.tsx`, `sidebar/sidebar-workspace-row.tsx`, `components/sidebar/sidebar-group-toggle-row.tsx`, `components/left-sidebar.tsx`, `components/sidebar/footer-words.ts`, `components/explorer-sidebar.tsx`, `composer/index.tsx`.
+     - **Key files:** `packages/app/src/components/sidebar/sidebar-selection-pointer.tsx` (`SIDEBAR_ROW_INSET`, the overlaid pointer), `sidebar/sidebar-workspace-row-content.tsx`, `components/sidebar-workspace-list.tsx`, `sidebar/sidebar-status-list.tsx`, `sidebar/sidebar-workspace-row.tsx`, `components/sidebar/sidebar-group-toggle-row.tsx`, `components/left-sidebar.tsx`, `components/sidebar/footer-words.ts`, `composer/index.tsx`.
 
 114. **Empty workspaces in git projects are deleted on leave too, and their row goes** — the owner's report on 2026-11-15 ("새 세션 만들었는데 아무 대화도 없이 다른곳으로 가면 … 아카이브 할필요 없이 없어져야 … 안그럼 내가 또 main 그거 아카이브하고"): an empty new workspace still stayed behind as `main` (git projects) or `ddgk`. Two causes.
      - **Kind exclusion.** Delta 70 never applied to `local_checkout`, which it took to be "the project checkout"; but every local-isolation workspace in a git project is a `local_checkout` at the project root, so none were deleted (production log: all 18 discards were `directory`; 19 empty `local_checkout` workspaces had been archived by hand). The exclusion is gone on both the app and the daemon; pinned, renamed, agents (archived too), terminals and worktree changes still keep a workspace, and only the record is removed, never the directory. A project with no workspaces left stays listed.
@@ -3169,11 +3070,11 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
 
 116. **Nano key hints, header words, bracket buttons, checkbox tasks, no rules over the composer** — the owner approved items 2-4 of `~/paseo-builds/preview/daseo-more-terminal.html` on 2026-11-15 ("2번도 굿 3번도 굿, 4번도 굿") and asked for fewer rules ("가로선도 더 없애서 … 입력창 바로 위랑 서브에이전트 떠도 그 바로위 가로선. 경계를 없애야 더 터미널 같잖아").
      - **Hint line keycaps.** In the composer hint line only, a key is reverse video, the way nano and htop print their bottom line: bold dark text (`surface0`) on a light muted block (`foregroundMuted`), with no border, then the word (`⇧⏎ newline`, `⌘L focus`, `/ commands`, `@ files`). On macOS every modifier is its glyph, Shift included; other platforms keep their spelling. Only bound shortcuts show, and phones show none, as before. Tooltips and menus keep the bordered keycap. Contrast: 7.2:1 (Daseo), 8.5:1 (Tokyo Night), 4.8:1 (light).
-     - **Header words.** The workspace header's boxed controls become words in the sidebar footer's style (mono, small, muted, brightening on hover or while open), English in every locale, with translated accessibility labels: `···` → `menu`; the scripts `▷ ▾` → `run ▾` (`run` in the accent while a script runs); the git `Commit ▾` box → the primary action's word plus `▾`. The git words are commit, pull, push, `sync`, `pr`, `merge`, `auto-merge`, `auto-merge off`, `update` and `archive`; a finished action shows `commit ✓`, pending shows the spinner. The narrow-header icon-only mode (`hideLabels`) is gone. The phone header gets `menu` too. The `PanelRight` toggle (delta 111) stays an icon.
+     - **Header words.** The workspace header's boxed controls become words in the sidebar footer's style (mono, small, muted, brightening on hover or while open), English in every locale, with translated accessibility labels: `···` → `menu`; the scripts `▷ ▾` → `run ▾` (`run` in the accent while a script runs); the git `Commit ▾` box → the primary action's word plus `▾`. The git words are commit, pull, push, `sync`, `pr`, `merge`, `auto-merge`, `auto-merge off`, `update` and `archive`; a finished action shows `commit ✓`, pending shows the spinner. The narrow-header icon-only mode (`hideLabels`) is gone. The phone header gets `menu` too.
      - **Bracket buttons.** The app `Button` prints a labelled default, secondary, outline or destructive button as `[ Label ]`, with no fill or border: default in the accent, secondary and outline muted, destructive in the destructive colour, the light hover fill on hover and press, disabled at half opacity. Size, hit area, the loading spinner and the icon beside the label are unchanged. Ghost buttons and label-less (icon-only) buttons keep their look. The sidebar callout's actions use `Button` (the draft's "Import session" button was removed in delta 149). Icons that were coloured for a filled button take the variant colour.
-     - **Task markers.** Task rows in the right task panel, on the focus-mode board and in the transcript's todo row use checkbox text instead of circle icons: `[>]` in progress (running colour), `[?]` needs a decision (warning colour), `[ ]` to do and `[=]` on hold (muted), `[x]` done and `[-]` dropped (faint), in the mono face at the row's text size.
-     - **No rules.** No rule above the subagents track and none on the focus-mode task board. The prompt line's own top rule went in delta 115. The rule between the subagents track's header and its list stays.
-     - **Key files:** `composer/hint-line.tsx` (`HintKeycap`), `screens/workspace/header-word.tsx`, `screens/workspace/workspace-scripts-button.tsx`, `git/actions-split-button.tsx` (`GIT_ACTION_WORDS`), `components/ui/button.tsx` (`resolveBracketTone`), `components/sidebar-callout.tsx`, `components/task-list-row.tsx` (`TASK_STATE_MARKERS`), `subagents/track.tsx`, `composer/task-list/index.tsx`.
+     - **Task markers.** Task rows in the transcript's todo row use checkbox text instead of circle icons: `[>]` in progress (running colour), `[?]` needs a decision (warning colour), `[ ]` to do and `[=]` on hold (muted), `[x]` done and `[-]` dropped (faint), in the mono face at the row's text size.
+     - **No rules.** No rule above the subagents track. The prompt line's own top rule went in delta 115. The rule between the subagents track's header and its list stays.
+     - **Key files:** `composer/hint-line.tsx` (`HintKeycap`), `screens/workspace/header-word.tsx`, `screens/workspace/workspace-scripts-button.tsx`, `git/actions-split-button.tsx` (`GIT_ACTION_WORDS`), `components/ui/button.tsx` (`resolveBracketTone`), `components/sidebar-callout.tsx`, `components/task-list-row.tsx` (`TASK_STATE_MARKERS`), `subagents/track.tsx`.
 
 117. **20 restart-ready chats without whole-cache writes** — the owner approved keeping 20 recently viewed timelines on disk on 2026-11-15, after an app update left all but five chats behind a first-open loading panel. Each timeline keeps at most 50 rows; the total UTF-8 cache budget remains 32 MiB.
      - **Per-chat storage.** Version 9 keeps the host directory, checkpoint and ordered timeline keys in the existing index, with one storage value per chat. A timeline-only change writes only that chat; the index is rewritten only when its directory or ordering changes. Size accounting stays in memory rather than changing the index on every streamed character. Eviction and host removal delete discarded keys; startup cleanup also removes keys left by an interrupted write. Native AsyncStorage and web IndexedDB share this layout.
@@ -3478,48 +3379,9 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
        `packages/server/src/server/{session.ts,websocket-server.ts}`,
        `packages/protocol/src/messages.ts`, `packages/client/src/daemon-client.ts`.
 
-143. **The task list is a narrow rail that stays docked; a parked browser tab is 1280 wide again** — the
-     owner's pick on 2026-11-21 after the sketch of the right panel ("2. 권장대로": 너비 240, 넓은
-     화면에서는 항상 붙어 있음, 맨 위 진행 막대, 줄은 한 줄씩(누르면 펼침)), and the lead's finding
-     that an agent's screenshot of a background tab came out as narrow as the pane that last showed it.
-     Changes delta 101's Sidebar, Sections, and Auto-open paragraphs; delta 113 (no `X`) and delta 116
-     (checkbox markers) stand.
-     - **Width.** The right panel defaults to 240 and goes down to 200 (it was 400 and 280); the
-       maximum and the 400 minimum for the centre are unchanged, so at 1440 with both panels at
-       their defaults (320 and 240) the chat column is 880. Persisted `panel-state` version 14: a
-       stored width above 280 (the old minimum, so never a width chosen on the rail) becomes 240
-       once, a smaller one is clamped to 200; later resizes persist as before.
-     - **Docked.** On the desktop app and the web (`isTaskRailDockedByDefault`, the platforms whose
-       left sidebar defaults to 320) the panel is open by default, for every session, with or
-       without a list, and the same migration opens it once for an existing install. The header
-       toggle and `Cmd+E` close and reopen it and that choice persists globally, as before.
-       Nothing opens it by itself there any more (`opensTaskSidebarOnFirstList`): the hook that
-       opened it on a first live list does nothing on those platforms. The native wide layout (the
-       unfolded Fold, tablets) keeps delta 101's behaviour: closed by default, opened by its toggle
-       or once per session when a list first appears, with the same widths and rows. The compact
-       overlay is unchanged apart from the rows. Where the rail is docked by
-       default it yields first: when the left sidebar, the rail, and a 400 centre do not fit (below
-       960 wide at the defaults) the rail is not drawn and the navigation stays; its stored open
-       state stays true, so it returns when the window widens or the left sidebar closes
-       (`canDesktopTaskRailShare`). The toggle and `Cmd+E` then ask for it explicitly: the rail
-       opens and the left sidebar closes to make room; pressed again, the rail closes
-       (`resolveTaskRailToggle`). The toggle shows the rail as open only while it is drawn. On the
-       native wide layout the old rule stands (the navigation yields to an opened rail): on the
-       unfolded Fold, 875 wide, 260 + 240 + 400 never fit, so a yielding rail could not be opened.
-     - **Header.** `tasks [|||......] 3/9`: nine text cells, filled ones in the accent colour, done
-       over total with dropped tasks left out of both. Any progress shows at least one cell and
-       only a finished list fills the last (`resolveTaskMeter`). Assistive tech reads delta 95's
-       progress sentence. A tab without a list shows one muted line in the same place, `no tasks`,
-       and nothing below it (it was a centred "No task list yet").
-     - **Rows.** One line each: the marker and the subject, truncated. Pressing a row opens it in
-       place to the whole subject, what the task is doing now, and the agent's note; pressing again
-       closes it. The task in progress shows its "doing now" line without a press. Rows are
-       buttons with an expanded state.
-     - **Sections.** Same order. The rules carry one fixed English word each so they fit 200:
-       `── now · 1 ──`, `── ask · 2 ──` (warning colour), `── todo · 5 ──`, `── hold · 1 ──`. Done
-       and Dropped are no longer rules: each is one row of the list, `[x] 3 done ▸` and
-       `[-] 1 dropped ▸`, that opens its tasks below it and starts folded on every mount. Their
-       accessibility labels keep the translated section names.
+143. **A parked browser tab is 1280 wide again** — the lead's finding on 2026-11-21 that an agent's
+     screenshot of a background tab came out as narrow as the pane that last showed it. (The same
+     delta docked the task list as a rail; delta 189 removed it.)
      - **Browser tab size.** A Responsive tab follows its pane only while that pane presents it.
        When the pane hides it or unmounts, the tab returns to the resident 1280x800 instead of
        keeping the last pane size (`parkBrowserWebview`; an effect re-run while the pane still
@@ -3531,21 +3393,10 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
        protocol field; an older daemon drops it) and the daemon's text says the viewport follows
        the visible pane (WxH) and that `browser_resize` gives a fixed size. No other change to the
        capture.
-     - **Checks.** Unit: `stores/panel-store/state.test.ts` (widths, clamp, migration, docked
-       default), `components/desktop-sidebar-layout.test.ts` (880 at 1440, 200 minimum, rail
-       yields at 800 and 959, both at 960 and 1280, toggle effects), `task-sidebar/auto-open.test.ts`, `composer/task-list/rail.test.ts` (meter,
-       section words, row lines), `components/task-list-row.test.tsx` (press to open),
-       `desktop/browser/automation/screenshot-viewport.test.ts`; real Chromium:
-       `desktop/browser/resident-webviews.browser.test.ts` (parked size reset, fixed kept). E2E:
-       `e2e/browser/lane-b-task-rail.spec.ts` (docked at 240 with `no tasks`, live list, rows, a
-       list with every state injected into the session store for the screenshots, compact),
-       `sidebar-workspace.spec.ts` and `sidebar-resize-handle.spec.ts` updated for the docked rail.
-     - **Key files.** `packages/app/src/stores/panel-store/state.ts`, `index.ts`;
-       `task-sidebar/auto-open.ts`, `use-auto-open.ts`, `use-rail-room.ts`;
-       `components/desktop-sidebar-layout.ts`; `screens/workspace/workspace-screen.tsx` (toggle wiring); `composer/task-list/rail.ts`, `body.tsx`;
-       `components/task-list-row.tsx`, `explorer-sidebar.tsx`;
-       `desktop/browser/resident-webviews.ts`, `pane/index.electron.tsx`,
-       `automation/screenshot-viewport.ts`, `automation/handler.ts`.
+     - **Checks.** `desktop/browser/automation/screenshot-viewport.test.ts`; real Chromium:
+       `desktop/browser/resident-webviews.browser.test.ts` (parked size reset, fixed kept).
+     - **Key files.** `packages/app/src/desktop/browser/resident-webviews.ts`,
+       `pane/index.electron.tsx`, `automation/screenshot-viewport.ts`, `automation/handler.ts`.
 
 144. **The login banner says where the disk stands and when to act on the dev environment** — the
      owner's request on 2026-11-22: after delta 142 the banner showed load, agents, memory, swap and
@@ -5537,6 +5388,30 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Checked** on a signed copy with its own home and port: the CLI and a Pi agent against its
        daemon, the agent MCP route and its errors, a preview link with a Korean file name, static
        files and the web UI, the browser-tabs E2E.
+
+186. **The session task list is gone** (delta 189) — PO 2026-12-27: "그 task list daseo에서도없앨까 …
+     나는 요즘 아예안봐서". Removes the interface of deltas 57, 95, 101 and 143, and pi-local no longer
+     installs the `todo` tool.
+     - **Removed.** The right panel on every layout with its header toggle, resize handle, swipe
+       from the right edge, `Cmd+E` (and `Ctrl+E`, ``Ctrl+` ``) and its settings row; the task line
+       above the composer in focus mode. The chat takes the width. On the unfolded Fold the left
+       sidebar no longer yields to an open panel.
+     - **Stored state.** `panel-state` version 15 drops `desktop.fileExplorerOpen` and
+       `explorerWidth`. The schema still reads both: it is strict, and refusing them would reset
+       every other stored panel choice.
+     - **Kept.** The protocol fields, the server's task parsing (other providers, old apps, and the
+       steps on the background line and subagent rows), and the transcript's todo rows.
+     - **`Cmd+.` (`Ctrl+.`)** toggled both sidebars. It is now a second key for the left one, without
+       a settings row, and "Toggle both sidebars" is gone. A custom key stored for a removed
+       shortcut is ignored.
+     - **Left without a reader, because it is upstream code:** `agentTasks` and `taskSnapshot` in the
+       session store and the timeline reducers; the `file-explorer` target of `mobile-panels/`;
+       `useHasOwnedWindowChromeObstruction` in `utils/desktop-window.tsx`.
+     - **Checks.** `stores/panel-store/state.test.ts`, `components/desktop-sidebar-layout.test.ts`,
+       `e2e/browser/no-task-rail.spec.ts` (three widths, with and without recorded tasks, from a
+       state stored with the rail open; `NO_TASK_RAIL_SHOTS_DIR` saves pictures).
+     - **Key files:** `packages/app/src/screens/workspace/workspace-screen.tsx`,
+       `components/app-surface-frame.tsx`, `stores/panel-store/{state,index}.ts`.
 
 ## Build & ship (Mac mini)
 

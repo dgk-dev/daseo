@@ -191,7 +191,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "workspace-pane-move-tab-down",
     "workspace-pane-close",
   ],
-  layout: ["toggle-left-sidebar", "toggle-right-sidebar", "toggle-both-sidebars", "toggle-focus"],
+  layout: ["toggle-left-sidebar", "toggle-focus"],
   "agent-input": [
     "focus-message-input",
     "cycle-agent-mode",
@@ -233,8 +233,6 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "toggle-command-center": "settings.shortcuts.help.toggleCommandCenter",
   "show-shortcuts": "settings.shortcuts.help.showKeyboardShortcuts",
   "toggle-left-sidebar": "settings.shortcuts.help.toggleLeftSidebar",
-  "toggle-right-sidebar": "settings.shortcuts.help.toggleRightSidebar",
-  "toggle-both-sidebars": "settings.shortcuts.help.toggleBothSidebars",
   "toggle-settings": "settings.shortcuts.help.toggleSettings",
   "toggle-focus": "settings.shortcuts.help.toggleFocusMode",
   "cycle-theme": "settings.shortcuts.help.cycleTheme",
@@ -834,57 +832,19 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       label: "Toggle left sidebar",
     },
   },
-  {
-    id: "sidebar-toggle-right-cmd-e-mac",
-    action: "sidebar.toggle.right",
-    combo: "Cmd+E",
-    when: { mac: true, commandCenter: false },
-    help: {
-      id: "toggle-right-sidebar",
-      section: "layout",
-      label: "Toggle right sidebar",
-    },
-  },
-  {
-    id: "sidebar-toggle-right-ctrl-e-non-mac",
-    action: "sidebar.toggle.right",
-    combo: "Ctrl+E",
-    when: { mac: false, commandCenter: false, terminal: false },
-    help: {
-      id: "toggle-right-sidebar",
-      section: "layout",
-      label: "Toggle right sidebar",
-    },
-  },
-  {
-    id: "sidebar-toggle-right-ctrl-backquote",
-    action: "sidebar.toggle.right",
-    combo: "Ctrl+`",
-    when: { commandCenter: false },
-  },
-
-  // --- Toggle both sidebars ---
+  // Second keys for the left sidebar, without a help row. They toggled both sidebars until the right
+  // one went (Daseo delta 189); the ids stay because overrides are keyed by them.
   {
     id: "sidebar-toggle-both-cmd-period-mac",
-    action: "sidebar.toggle.both",
+    action: "sidebar.toggle.left",
     combo: "Cmd+.",
     when: { mac: true, commandCenter: false },
-    help: {
-      id: "toggle-both-sidebars",
-      section: "layout",
-      label: "Toggle both sidebars",
-    },
   },
   {
     id: "sidebar-toggle-both-ctrl-period-non-mac",
-    action: "sidebar.toggle.both",
+    action: "sidebar.toggle.left",
     combo: "Ctrl+.",
     when: { mac: false, commandCenter: false, terminal: false },
-    help: {
-      id: "toggle-both-sidebars",
-      section: "layout",
-      label: "Toggle both sidebars",
-    },
   },
 
   // --- Settings toggle ---

@@ -398,24 +398,10 @@ export const en = {
       otherPlaceholder: "Other...",
     },
     todo: {
-      title: "Tasks",
       empty: "No tasks yet.",
-      tasksProgress: "{{completed}}/{{total}} tasks",
-      decisionCount: "{{count}} awaiting decision",
-      holdCount: "{{count}} on hold",
-      now: "Now: {{task}}",
       state: {
         decision: "Awaiting decision",
         hold: "On hold",
-      },
-      dropped: "{{count}} dropped",
-      section: {
-        running: "In progress",
-        decision: "Needs your decision",
-        pending: "To do",
-        hold: "On hold",
-        completed: "Done",
-        deleted: "Dropped",
       },
       activity: {
         created: "Created {{count}} tasks",
@@ -746,12 +732,6 @@ export const en = {
         toggle: "Toggle explorer",
         changes: "Changes",
         files: "Files",
-      },
-      tasks: {
-        open: "Open tasks",
-        close: "Close tasks",
-        toggle: "Toggle tasks",
-        empty: "No task list yet",
       },
       toasts: {
         copyFailed: "Copy failed",
@@ -2252,8 +2232,6 @@ export const en = {
         toggleCommandCenter: "Toggle command center",
         showKeyboardShortcuts: "Show keyboard shortcuts",
         toggleLeftSidebar: "Toggle left sidebar",
-        toggleRightSidebar: "Toggle right sidebar",
-        toggleBothSidebars: "Toggle both sidebars",
         toggleSettings: "Toggle settings",
         toggleFocusMode: "Toggle focus mode",
         cycleTheme: "Cycle theme",

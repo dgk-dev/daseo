@@ -9,11 +9,7 @@ import {
   type AgentHandle,
   type RewindFlowProvider,
 } from "../support/helpers/rewind-flow";
-import {
-  expectCompletedTaskActivity,
-  expectTaskListEntries,
-  openCompletedTaskList,
-} from "../support/helpers/task-list";
+import { expectCompletedTaskActivity } from "../support/helpers/task-list";
 import { submitMessage } from "../support/helpers/composer";
 
 interface TaskScenario {
@@ -45,11 +41,11 @@ const scenarios: TaskScenario[] = [
   },
 ];
 
-test.describe("real provider composer task lists", () => {
+test.describe("real provider task activity", () => {
   test.setTimeout(600_000);
 
   for (const scenario of scenarios) {
-    test(`${scenario.provider} shows native task progress above the composer`, async ({
+    test(`${scenario.provider} shows native task progress in the transcript`, async ({
       page,
     }, testInfo) => {
       const cwd = realpathSync(
@@ -66,15 +62,13 @@ test.describe("real provider composer task lists", () => {
           providerConfig: scenario.providerConfig,
         });
         await sendMessage(handle, scenario.prompt);
-        await openCompletedTaskList(page, scenario.entries.length);
-        await expectTaskListEntries(page, scenario.entries);
         await expectCompletedTaskActivity(page, scenario.entries);
         await expect(page.getByText("TaskUpdate", { exact: true })).toHaveCount(0);
         await expect(page.getByTestId("timeline-plan-card")).toHaveCount(0);
 
-        const screenshot = testInfo.outputPath(`${scenario.provider}-composer-tasks.png`);
+        const screenshot = testInfo.outputPath(`${scenario.provider}-task-activity.png`);
         await page.screenshot({ path: screenshot });
-        await testInfo.attach(`${scenario.provider} composer tasks`, {
+        await testInfo.attach(`${scenario.provider} task activity`, {
           path: screenshot,
           contentType: "image/png",
         });

@@ -1,11 +1,15 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, View } from "react-native";
+import { Pressable } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-rule";
 
+/**
+ * The pinned section's `── pinned ──` header (Daseo delta 89). Pressing it folds the section; the
+ * state shows as ▸/▾, on hover on the web.
+ */
 export function PinnedSectionHeader({
   collapsed,
   onToggle,
@@ -14,48 +18,9 @@ export function PinnedSectionHeader({
   onToggle: () => void;
 }) {
   const { t } = useTranslation();
-  return (
-    <SidebarSectionHeader
-      title={t("sidebar.pinned.title").toLowerCase()}
-      collapsed={collapsed}
-      onToggle={onToggle}
-      testID="sidebar-pinned-section-header"
-    />
-  );
-}
-
-/**
- * A sidebar section's `── title ──` header in its row box. With `onToggle` it folds the section
- * and shows the state as ▸/▾ (Daseo delta 89), on hover on the web unless `alwaysShowState`;
- * without it, it only names the section. Shared by the pinned section and the task sidebar's
- * sections (delta 101), whose folded sections always show that they open.
- */
-export function SidebarSectionHeader({
-  title,
-  tone,
-  collapsed = false,
-  onToggle,
-  alwaysShowState = false,
-  testID,
-}: {
-  title: string;
-  tone?: "warning";
-  collapsed?: boolean;
-  onToggle?: () => void;
-  alwaysShowState?: boolean;
-  testID?: string;
-}) {
   const isCompact = useIsCompactFormFactor();
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
   const stateMark = collapsed ? "▸" : "▾";
-
-  if (!onToggle) {
-    return (
-      <View style={styles.header} accessibilityRole="header" testID={testID}>
-        <SidebarSectionRule title={title} tone={tone} />
-      </View>
-    );
-  }
 
   return (
     <Pressable
@@ -63,14 +28,12 @@ export function SidebarSectionHeader({
       accessibilityState={accessibilityState}
       onPress={onToggle}
       style={styles.header}
-      testID={testID}
+      testID="sidebar-pinned-section-header"
     >
-      {/* Daseo delta 89: `── pinned ──`, with the collapse state as ▸/▾ where the chevron was. */}
       {({ hovered }) => (
         <SidebarSectionRule
-          title={title}
-          tone={tone}
-          trailing={alwaysShowState || hovered || isNative || isCompact ? stateMark : undefined}
+          title={t("sidebar.pinned.title").toLowerCase()}
+          trailing={hovered || isNative || isCompact ? stateMark : undefined}
         />
       )}
     </Pressable>

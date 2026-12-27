@@ -4,7 +4,7 @@ Compact layouts have three mutually exclusive destinations:
 
 - `agent-list` on the left
 - `agent` in the center
-- `file-explorer` on the right
+- `file-explorer` on the right (Daseo: nothing opens it, see delta 189 in [DASEO.md](../DASEO.md))
 
 They are one interaction, not two independent drawers. The implementation lives in
 `packages/app/src/mobile-panels/`.
@@ -69,7 +69,7 @@ definition, no longer eligible to begin.
 ## Integration rules
 
 - Callers request semantic targets through `panel-store`; they never write shared values.
-- Gesture behavior comes from the four explicit hooks in `mobile-panels/gestures.ts`.
+- Gesture behavior comes from the explicit hooks in `mobile-panels/gestures.ts`.
 - A focused interactive surface may block panel-opening gestures through
   `useBlockMobilePanelOpenGestures`. Register only while the conflicting interaction is active and
   unregister when the surface is hidden or unfocused. The blocker never disables gestures that close

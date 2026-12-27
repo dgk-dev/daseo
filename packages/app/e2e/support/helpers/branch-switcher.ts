@@ -22,10 +22,6 @@ function branchSwitcherTrigger(page: Page, branchName: string) {
 // explorer opens, so this is enough to reveal the switcher on desktop and mobile.
 export async function openChangesPanel(page: Page): Promise<void> {
   skipRetiredExplorer();
-  await expect(page.getByTestId("workspace-explorer-toggle").first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByTestId("workspace-explorer-toggle").first().click();
   const changesTab = page.getByTestId("explorer-tab-changes").filter({ visible: true }).first();
   await expect(changesTab).toBeVisible({ timeout: 30_000 });
   await changesTab.click();

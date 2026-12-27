@@ -399,24 +399,10 @@ export const ar: TranslationResources = {
       otherPlaceholder: "آخر...",
     },
     todo: {
-      title: "المهام",
       empty: "لا توجد مهام حتى الآن.",
-      tasksProgress: "{{completed}}/{{total}} مهام",
-      decisionCount: "{{count}} بانتظار القرار",
-      holdCount: "{{count}} معلّقة",
-      now: "الآن: {{task}}",
       state: {
         decision: "بانتظار القرار",
         hold: "معلّقة",
-      },
-      dropped: "{{count}} متروكة",
-      section: {
-        running: "قيد التنفيذ",
-        decision: "بانتظار القرار",
-        pending: "للتنفيذ",
-        hold: "معلّقة",
-        completed: "مكتملة",
-        deleted: "متروكة",
       },
       activity: {
         created: "تم إنشاء {{count}} مهام",
@@ -744,12 +730,6 @@ export const ar: TranslationResources = {
         toggle: "تبديل المستكشف",
         changes: "التغييرات",
         files: "ملفات",
-      },
-      tasks: {
-        open: "افتح المهام",
-        close: "إغلاق المهام",
-        toggle: "تبديل المهام",
-        empty: "لا توجد قائمة مهام بعد",
       },
       toasts: {
         copyFailed: "فشل النسخ",
@@ -2192,8 +2172,6 @@ export const ar: TranslationResources = {
         toggleCommandCenter: "تبديل مركز القيادة",
         showKeyboardShortcuts: "إظهار اختصارات لوحة المفاتيح",
         toggleLeftSidebar: "تبديل الشريط الجانبي الأيسر",
-        toggleRightSidebar: "تبديل الشريط الجانبي الأيمن",
-        toggleBothSidebars: "تبديل كلا الشريطين الجانبيين",
         toggleSettings: "تبديل الإعدادات",
         toggleFocusMode: "تبديل وضع التركيز",
         cycleTheme: "موضوع الدورة",

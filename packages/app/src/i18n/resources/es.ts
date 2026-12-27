@@ -405,24 +405,10 @@ export const es: TranslationResources = {
       otherPlaceholder: "Otro...",
     },
     todo: {
-      title: "Tareas",
       empty: "Aún no hay tareas.",
-      tasksProgress: "{{completed}}/{{total}} tareas",
-      decisionCount: "{{count}} por decidir",
-      holdCount: "{{count}} en espera",
-      now: "Ahora: {{task}}",
       state: {
         decision: "Por decidir",
         hold: "En espera",
-      },
-      dropped: "{{count}} descartadas",
-      section: {
-        running: "En curso",
-        decision: "Por decidir",
-        pending: "Por hacer",
-        hold: "En espera",
-        completed: "Hechas",
-        deleted: "Descartadas",
       },
       activity: {
         created: "Se crearon {{count}} tareas",
@@ -754,12 +740,6 @@ export const es: TranslationResources = {
         toggle: "Alternar explorador",
         changes: "Cambios",
         files: "Archivos",
-      },
-      tasks: {
-        open: "Abrir tareas",
-        close: "Cerrar tareas",
-        toggle: "Alternar tareas",
-        empty: "Aún no hay lista de tareas",
       },
       toasts: {
         copyFailed: "Copia fallida",
@@ -2245,8 +2225,6 @@ export const es: TranslationResources = {
         toggleCommandCenter: "Alternar centro de comando",
         showKeyboardShortcuts: "Mostrar atajos de teclado",
         toggleLeftSidebar: "Alternar barra lateral izquierda",
-        toggleRightSidebar: "Alternar barra lateral derecha",
-        toggleBothSidebars: "Alternar ambas barras laterales",
         toggleSettings: "Alternar configuración",
         toggleFocusMode: "Alternar modo de enfoque",
         cycleTheme: "Tema del ciclo",

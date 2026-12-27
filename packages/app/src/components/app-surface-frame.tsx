@@ -1,7 +1,6 @@
 import React, { type ReactNode } from "react";
 import { type StyleProp, View, type ViewStyle } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
-import { CompactExplorerSidebarHost } from "@/components/compact-explorer-sidebar-host";
 import { isWeb } from "@/constants/platform";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { type WindowChromeCorners, WindowChromeRegion } from "@/utils/desktop-window";
@@ -49,11 +48,9 @@ export function AppSurfaceFrame({
           {!isCompactLayout ? (
             <WindowChromeRegion corners={sidebarCorners}>{sidebar}</WindowChromeRegion>
           ) : null}
-          <CompactExplorerSidebarHost enabled={compactChromeEnabled}>
-            <WindowChromeRegion corners={compactChromeEnabled ? "both" : contentCorners}>
-              <View style={flexStyle}>{children}</View>
-            </WindowChromeRegion>
-          </CompactExplorerSidebarHost>
+          <WindowChromeRegion corners={compactChromeEnabled ? "both" : contentCorners}>
+            <View style={flexStyle}>{children}</View>
+          </WindowChromeRegion>
         </View>
         {overlays}
       </View>

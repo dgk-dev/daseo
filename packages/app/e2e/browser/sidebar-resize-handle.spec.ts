@@ -15,12 +15,9 @@ async function expectBorderHighlight(page: Page, testID: string) {
   await expect(highlight).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 }
 
-test("both sidebar borders highlight on hover", async ({ page, withWorkspace }) => {
+test("the sidebar border highlights on hover", async ({ page, withWorkspace }) => {
   const workspace = await withWorkspace({ prefix: "sidebar-resize-handle-" });
   await workspace.navigateTo();
 
   await expectBorderHighlight(page, "left-sidebar-resize-handle");
-
-  // The task rail is docked on wide web layouts: its handle is there without opening anything.
-  await expectBorderHighlight(page, "explorer-sidebar-resize-handle");
 });

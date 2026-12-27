@@ -405,24 +405,10 @@ export const fr: TranslationResources = {
       otherPlaceholder: "Autre...",
     },
     todo: {
-      title: "Tâches",
       empty: "Aucune tâche pour l'instant.",
-      tasksProgress: "{{completed}}/{{total}} tâches",
-      decisionCount: "{{count}} à décider",
-      holdCount: "{{count}} en attente",
-      now: "En cours : {{task}}",
       state: {
         decision: "À décider",
         hold: "En attente",
-      },
-      dropped: "{{count}} abandonnées",
-      section: {
-        running: "En cours",
-        decision: "À décider",
-        pending: "À faire",
-        hold: "En attente",
-        completed: "Terminées",
-        deleted: "Abandonnées",
       },
       activity: {
         created: "{{count}} tâches créées",
@@ -753,12 +739,6 @@ export const fr: TranslationResources = {
         toggle: "Basculer l'explorateur",
         changes: "Changements",
         files: "Fichiers",
-      },
-      tasks: {
-        open: "Ouvrir les tâches",
-        close: "Fermer les tâches",
-        toggle: "Basculer les tâches",
-        empty: "Pas encore de liste de tâches",
       },
       toasts: {
         copyFailed: "Échec de la copie",
@@ -2247,8 +2227,6 @@ export const fr: TranslationResources = {
         toggleCommandCenter: "Basculer le centre de commande",
         showKeyboardShortcuts: "Afficher les raccourcis clavier",
         toggleLeftSidebar: "Basculer la barre latérale gauche",
-        toggleRightSidebar: "Basculer la barre latérale droite",
-        toggleBothSidebars: "Basculer les deux barres latérales",
         toggleSettings: "Basculer les paramètres",
         toggleFocusMode: "Basculer le mode de mise au point",
         cycleTheme: "Thème du cycle",

@@ -45,7 +45,6 @@ export function useKeyboardShortcuts({
   isMobile,
   isWorkspaceFocusModeEnabled,
   toggleAgentList,
-  toggleBothSidebars,
   exitFocusMode,
   cycleTheme,
   chatTextLarger,
@@ -55,7 +54,6 @@ export function useKeyboardShortcuts({
   isMobile: boolean;
   isWorkspaceFocusModeEnabled: boolean;
   toggleAgentList: () => void;
-  toggleBothSidebars?: () => void;
   exitFocusMode: () => void;
   cycleTheme?: () => void;
   /** Daseo delta 71: conversation-only text size. */
@@ -162,7 +160,6 @@ export function useKeyboardShortcuts({
 
     const callbacksByName: Record<ShortcutCallbackName, (() => void) | undefined> = {
       "toggle-agent-list": toggleAgentList,
-      "toggle-both-sidebars": toggleBothSidebars,
       "cycle-theme": cycleTheme,
       "chat-text-larger": chatTextLarger,
       "chat-text-smaller": chatTextSmaller,
@@ -432,6 +429,5 @@ export function useKeyboardShortcuts({
     router,
     shortcutsAvailable,
     toggleAgentList,
-    toggleBothSidebars,
   ]);
 }

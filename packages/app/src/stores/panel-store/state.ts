@@ -16,7 +16,6 @@ export interface MobilePanelSelection {
 
 export interface DesktopSidebarState {
   agentListOpen: boolean;
-  fileExplorerOpen: boolean;
   focusModeEnabled: boolean;
 }
 
@@ -33,32 +32,9 @@ export function defaultSidebarWidth(isWeb: boolean): number {
 export const MIN_SIDEBAR_WIDTH = 160;
 export const MAX_SIDEBAR_WIDTH = 600;
 
-// The right panel is the task rail: narrow by default, so the chat column keeps the
-// width (1440 wide with both panels at their defaults leaves 880).
-export const DEFAULT_EXPLORER_SIDEBAR_WIDTH = 240;
-export const MIN_EXPLORER_SIDEBAR_WIDTH = 200;
-// Stored widths above this predate the rail (the old minimum); they take the new default once.
-const LEGACY_MIN_EXPLORER_SIDEBAR_WIDTH = 280;
-
-/**
- * Whether the task rail is docked by default: on the desktop app and the web, whose wide layouts
- * have room for it beside the 320 left sidebar. The native wide layout (an unfolded Fold, a
- * tablet) starts closed and opens it by toggle or when a list first appears.
- */
-export function isTaskRailDockedByDefault(isWeb: boolean): boolean {
-  return isWeb;
-}
-// Upper bound is intentionally generous; desktop resizing enforces a min-chat-width constraint.
-export const MAX_EXPLORER_SIDEBAR_WIDTH = 2000;
-
 export const DEFAULT_EXPLORER_FILES_SPLIT_RATIO = 0.38;
 export const MIN_EXPLORER_FILES_SPLIT_RATIO = 0.2;
 export const MAX_EXPLORER_FILES_SPLIT_RATIO = 0.8;
-
-export interface PanelVisibilityState {
-  isAgentListOpen: boolean;
-  isFileExplorerOpen: boolean;
-}
 
 export interface PanelLayoutInput {
   isCompact: boolean;
@@ -86,36 +62,12 @@ export function clampSidebarWidth(width: number): number {
   return clampNumber(width, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
 }
 
-export function clampExplorerWidth(width: number): number {
-  return clampNumber(width, MIN_EXPLORER_SIDEBAR_WIDTH, MAX_EXPLORER_SIDEBAR_WIDTH);
-}
-
 export function clampExplorerFilesSplitRatio(ratio: number): number {
   return clampNumber(ratio, MIN_EXPLORER_FILES_SPLIT_RATIO, MAX_EXPLORER_FILES_SPLIT_RATIO);
 }
 
-export function selectPanelVisibility(
-  state: PanelCoreState,
-  input: PanelLayoutInput,
-): PanelVisibilityState {
-  if (input.isCompact) {
-    return {
-      isAgentListOpen: state.mobilePanel.target === "agent-list",
-      isFileExplorerOpen: state.mobilePanel.target === "file-explorer",
-    };
-  }
-  return {
-    isAgentListOpen: state.desktop.agentListOpen,
-    isFileExplorerOpen: state.desktop.fileExplorerOpen,
-  };
-}
-
 export function selectIsAgentListOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
-  return selectPanelVisibility(state, input).isAgentListOpen;
-}
-
-export function selectIsFileExplorerOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
-  return selectPanelVisibility(state, input).isFileExplorerOpen;
+  return input.isCompact ? state.mobilePanel.target === "agent-list" : state.desktop.agentListOpen;
 }
 
 export function setMobilePanelTarget(
@@ -148,44 +100,10 @@ export function buildExplorerTabForCheckoutPatch(
   return { explorerTab: resolveExplorerTabFromCheckout(state, checkout) };
 }
 
-export type FileExplorerVisibilityPatch =
-  | { mobilePanel: MobilePanelSelection }
-  | { desktop: DesktopSidebarState };
-
-/**
- * Opens the right panel (the task list since Daseo delta 101) for the layout: the compact overlay or
- * the wide sidebar. It needs no workspace directory or checkout. Null when it is already open.
- */
-export function buildOpenFileExplorerPatch(
-  state: PanelCoreState,
-  input: PanelLayoutInput,
-): FileExplorerVisibilityPatch | null {
-  if (selectIsFileExplorerOpen(state, input)) {
-    return null;
-  }
-  if (input.isCompact) {
-    return { mobilePanel: setMobilePanelTarget(state.mobilePanel, "file-explorer") };
-  }
-  return { desktop: { ...state.desktop, fileExplorerOpen: true } };
-}
-
-export function buildToggleFileExplorerPatch(
-  state: PanelCoreState,
-  input: PanelLayoutInput,
-): FileExplorerVisibilityPatch {
-  const openPatch = buildOpenFileExplorerPatch(state, input);
-  if (openPatch) {
-    return openPatch;
-  }
-  if (input.isCompact) {
-    return { mobilePanel: setMobilePanelTarget(state.mobilePanel, "agent") };
-  }
-  return { desktop: { ...state.desktop, fileExplorerOpen: false } };
-}
-
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);
 const DesktopSidebarStorageSchema = z.strictObject({
   agentListOpen: z.boolean().optional(),
+  // Written before version 15, when a right panel held the task list.
   fileExplorerOpen: z.boolean().optional(),
   focusModeEnabled: z.boolean().optional(),
   zoomed: z.boolean().optional(),
@@ -207,6 +125,7 @@ export const PanelPersistedStateSchema = z.strictObject({
   diffExpandedPathsByWorkspace: z.record(z.string(), z.array(z.string())).optional(),
   diffCollapsedFoldersByWorkspace: z.record(z.string(), z.array(z.string())).optional(),
   sidebarWidth: z.number().optional(),
+  // Written before version 15: that panel's width.
   explorerWidth: z.number().optional(),
   explorerSortOption: z.enum(["name", "modified", "size"]).optional(),
   explorerShowHiddenFiles: z.boolean().optional(),
@@ -215,24 +134,11 @@ export const PanelPersistedStateSchema = z.strictObject({
 
 type MigratablePanelState = z.infer<typeof PanelPersistedStateSchema>;
 
-function migratePanelV2Explorer(state: MigratablePanelState, isWeb: boolean): void {
-  if (isWeb && typeof state.explorerWidth === "number" && state.explorerWidth === 400) {
-    state.explorerWidth = DEFAULT_EXPLORER_SIDEBAR_WIDTH;
-  }
+function migratePanelV2Explorer(state: MigratablePanelState): void {
   if (typeof state.explorerFilesSplitRatio !== "number") {
     state.explorerFilesSplitRatio = DEFAULT_EXPLORER_FILES_SPLIT_RATIO;
   } else {
     state.explorerFilesSplitRatio = clampExplorerFilesSplitRatio(state.explorerFilesSplitRatio);
-  }
-}
-
-function migratePanelV3Explorer(state: MigratablePanelState, isWeb: boolean): void {
-  if (
-    isWeb &&
-    typeof state.explorerWidth === "number" &&
-    (state.explorerWidth === 400 || state.explorerWidth === 520)
-  ) {
-    state.explorerWidth = DEFAULT_EXPLORER_SIDEBAR_WIDTH;
   }
 }
 
@@ -288,20 +194,10 @@ function migratePanelSidebarWidth(
   }
 }
 
-/**
- * Version 14, the task rail: a stored width above the old minimum goes back to the narrow default,
- * and where the rail is docked by default it starts open once. Later resizes and toggles persist.
- */
-function migratePanelTaskRail(state: MigratablePanelState, isWeb: boolean): void {
-  if (typeof state.explorerWidth === "number") {
-    state.explorerWidth =
-      state.explorerWidth > LEGACY_MIN_EXPLORER_SIDEBAR_WIDTH
-        ? DEFAULT_EXPLORER_SIDEBAR_WIDTH
-        : clampExplorerWidth(state.explorerWidth);
-  }
-  if (isTaskRailDockedByDefault(isWeb)) {
-    state.desktop = { ...state.desktop, fileExplorerOpen: true };
-  }
+/** Version 15 (Daseo delta 189): the right panel is gone, so an open one leaves nothing behind. */
+function migratePanelWithoutRightPanel(state: MigratablePanelState): void {
+  delete state.desktop?.fileExplorerOpen;
+  delete state.explorerWidth;
 }
 
 export function migratePanelState(
@@ -314,10 +210,7 @@ export function migratePanelState(
   const { isWeb } = options;
 
   if (version < 2) {
-    migratePanelV2Explorer(state, isWeb);
-  }
-  if (version < 3) {
-    migratePanelV3Explorer(state, isWeb);
+    migratePanelV2Explorer(state);
   }
   if (!isExplorerTab(state.explorerTab)) {
     state.explorerTab = "changes";
@@ -351,9 +244,7 @@ export function migratePanelState(
   if (typeof state.explorerShowHiddenFiles !== "boolean") {
     state.explorerShowHiddenFiles = true;
   }
-  if (version < 14) {
-    migratePanelTaskRail(state, isWeb);
-  }
+  migratePanelWithoutRightPanel(state);
   if (version < 12) {
     // Compact panel position is transient UI state. Cold starts always begin
     // at content, regardless of what an older version persisted.

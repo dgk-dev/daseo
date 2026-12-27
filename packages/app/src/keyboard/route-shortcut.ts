@@ -22,7 +22,6 @@ export interface ShortcutRoutingInput {
 
 export type ShortcutCallbackName =
   | "toggle-agent-list"
-  | "toggle-both-sidebars"
   | "cycle-theme"
   | "chat-text-larger"
   | "chat-text-smaller";
@@ -53,7 +52,6 @@ const PASSTHROUGH_DISPATCH: Record<string, KeyboardActionDefinition> = {
   "worktree.new": { id: "worktree.new", scope: "sidebar" },
   "workspace.terminal.new": { id: "workspace.terminal.new", scope: "workspace" },
   "workspace.tab.close.current": { id: "workspace.tab.close-current", scope: "workspace" },
-  "sidebar.toggle.right": { id: "sidebar.toggle.right", scope: "sidebar" },
   "workspace.pane.split.right": { id: "workspace.pane.split.right", scope: "workspace" },
   "workspace.pane.split.down": { id: "workspace.pane.split.down", scope: "workspace" },
   "workspace.pane.focus.left": { id: "workspace.pane.focus.left", scope: "workspace" },
@@ -70,7 +68,6 @@ const PASSTHROUGH_DISPATCH: Record<string, KeyboardActionDefinition> = {
 
 const SIMPLE_CALLBACKS: Record<string, ShortcutCallbackName> = {
   "sidebar.toggle.left": "toggle-agent-list",
-  "sidebar.toggle.both": "toggle-both-sidebars",
   "theme.cycle": "cycle-theme",
   "chat-text.larger": "chat-text-larger",
   "chat-text.smaller": "chat-text-smaller",
