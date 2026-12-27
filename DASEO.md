@@ -5282,6 +5282,9 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        the whole section. On the first night 2 of 12 lines were wrong about this: the model saw 500
        characters and called five decisions three, and once left them out (PO 2026-12-27). On 63
        real reports the new form counted every one right.
+     - **The report decides the subject.** Once a turn has finished, the prompt says that earlier
+       messages only explain the report. In a session that had moved on to other work, 11 of 26
+       lines left the new work out; with the sentence 0 of 22 did (PO 2026-12-27).
      - **Never outdated.** One generation per workspace at a time; the newest trigger wins and an
        older answer that comes late is dropped. A failed, empty or hung (60 s) generation clears
        the line, except that a failed or empty one keeps the count of decisions. Archiving drops

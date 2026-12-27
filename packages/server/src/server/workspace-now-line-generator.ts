@@ -116,6 +116,12 @@ export function buildNowLinePrompt(input: { name: string; source: NowLineSource 
           "- Name the concrete target and its stage: what is being worked on, or what was just finished.",
           "- When the work waits for the owner (a decision, an approval, something they must do), say what it waits for.",
         ]),
+    // Without this, a session that moved on to other work was still described by its older messages.
+    ...(source.stage === "finished"
+      ? [
+          "- The line is about what the report at the end is about. Earlier messages only explain it; do not name older work the report does not mention.",
+        ]
+      : []),
     "- When the latest message is only an approval or a small question, describe the task it belongs to.",
     "- Do not repeat the fixed name; say what it does not say.",
     "- No quotes, no final period, no label such as 'now:'.",

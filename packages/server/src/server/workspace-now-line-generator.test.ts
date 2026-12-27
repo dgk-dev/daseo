@@ -66,6 +66,14 @@ test("the prompt carries the task behind an approval, the report, and the fixed 
   );
 });
 
+test("a finished turn is described by its report, a started one by the latest message", () => {
+  const rule = "The line is about what the report at the end is about.";
+  expect(buildNowLinePrompt({ name: "매장 안내", source: source() })).toContain(rule);
+  expect(
+    buildNowLinePrompt({ name: "매장 안내", source: source({ stage: "started" }) }),
+  ).not.toContain(rule);
+});
+
 test("secrets reach neither the generator nor the line", () => {
   const prompt = buildNowLinePrompt({
     name: "키 등록",
