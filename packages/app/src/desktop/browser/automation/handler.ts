@@ -5,6 +5,7 @@ import {
   waitForBrowserRegistration as waitForBrowserRegistrationDefault,
   getPresentedBrowserPaneSize,
   getResidentBrowserWebview,
+  isBrowserRegistering,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
@@ -41,6 +42,7 @@ import {
 } from "@/desktop/browser/new-tab-requests";
 import { installPressGuard } from "./press-guard";
 import { noteScreenshotFollowsPane } from "./screenshot-viewport";
+import { withWholeTabDrawn } from "./whole-tab-drawing";
 
 type BrowserAutomationExecuteRequest = Extract<
   SessionOutboundMessage,
@@ -320,14 +322,14 @@ async function resolveBrowserAutomationRequest(
       waitForBrowserRegistration,
       ...(registrationWaitTimeoutMs !== undefined ? { registrationWaitTimeoutMs } : {}),
     });
-    const payload = normalizeBridgePayload(
-      request.requestId,
-      await executeAutomationCommand(request),
-    );
     if (request.command.command !== "screenshot") {
-      return payload;
+      return normalizeBridgePayload(request.requestId, await executeAutomationCommand(request));
     }
     const { browserId } = request.command.args;
+    const payload = normalizeBridgePayload(
+      request.requestId,
+      await withWholeTabDrawn(browserId, () => executeAutomationCommand(request)),
+    );
     return noteScreenshotFollowsPane(payload, {
       viewport: getBrowserRecord(browserId)?.viewport ?? null,
       presentedPaneSize: getPresentedBrowserPaneSize(browserId),
@@ -465,9 +467,11 @@ async function materializeWorkspaceBrowserForCommand(params: {
     return;
   }
   const browser = getBrowserRecord(browserId);
+  // A tab a page just opened has its webview, which main may not have registered yet (delta 190).
+  const registering = isBrowserRegistering(browserId);
   if (
     !browser ||
-    getResidentBrowserWebview(browserId) !== null ||
+    (getResidentBrowserWebview(browserId) !== null && !registering) ||
     !findWorkspaceBrowserTab({ serverId, workspaceId, browserId })
   ) {
     return;
@@ -661,11 +665,15 @@ async function resizeBrowserTabForRequest(params: {
         height: dimensions.height,
       })) ?? dimensions;
     const taken = await browserHost?.settleTabSize?.({ browserId, ...settledDimensions });
-    if (taken === "not-applied") {
+    const size = `${settledDimensions.width}x${settledDimensions.height}`;
+    if (taken === "not-applied" || taken === "unknown") {
       return browserAutomationFailure({
         requestId: request.requestId,
         code: "browser_timeout",
-        message: `The tab did not take the size ${settledDimensions.width}x${settledDimensions.height}; its page still has the old one. Retry browser_resize.`,
+        message:
+          taken === "not-applied"
+            ? `The tab did not take the size ${size}; its page still has the old one. Retry browser_resize.`
+            : `The tab was given the size ${size}, but its page did not answer whether it has it (a dialog holds the page, or its script is busy). Answer the dialog or wait, then retry browser_resize.`,
         retryable: true,
       });
     }
@@ -957,7 +965,10 @@ function openRequestedTabInBackground(input: {
     browserId: request.sourceBrowserId,
   });
   if (!source) return;
-  const { browserId, url } = createWorkspaceBrowser({ initialUrl: request.url });
+  const { browserId, url } = createWorkspaceBrowser({
+    initialUrl: request.url,
+    browserId: request.newBrowserId,
+  });
   useWorkspaceLayoutStore
     .getState()
     .openTabInBackground(source.workspaceKey, { kind: "browser", browserId });

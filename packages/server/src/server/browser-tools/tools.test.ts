@@ -320,6 +320,23 @@ const routedToolCases = [
     content: [{ type: "text", text: "Typed into browser element @e1." }],
   },
   {
+    name: "type sent as keys",
+    toolName: "browser_type",
+    input: { browserId: BROWSER_ID, text: "j" },
+    command: { command: "type", args: { browserId: BROWSER_ID, text: "j" } },
+    payload: {
+      requestId: "req-type-keys",
+      ok: true,
+      result: { command: "type", browserId: BROWSER_ID, keysTo: 'the focused button "Go"' },
+    },
+    content: [
+      {
+        type: "text",
+        text: 'Sent the text as key presses to the focused button "Go", which takes no text itself.',
+      },
+    ],
+  },
+  {
     name: "keypress",
     toolName: "browser_keypress",
     input: { browserId: BROWSER_ID, key: "Enter" },
@@ -1087,7 +1104,6 @@ describe("registerBrowserTools", () => {
     });
 
     expect(harness.broker.calls.at(-1)).toMatchObject({
-      timeoutMs: 8000,
       command: { command: "settle", args: { browserId: BROWSER_ID, timeoutMs: 5000 } },
     });
     expect(response.content[0]?.text).toBe(
@@ -2299,7 +2315,6 @@ describe("registerBrowserTools", () => {
         agentId: "agent-1",
         cwd: "/repo",
         workspaceId: "wks_workspace_a",
-        timeoutMs: 2000,
         command: {
           command: "wait",
           args: { browserId: BROWSER_ID, text: "Ready", timeoutMs: 1000 },
@@ -2380,7 +2395,6 @@ describe("registerBrowserTools", () => {
     });
 
     expect(harness.broker.calls[0]).toMatchObject({
-      timeoutMs: 31_000,
       command: { args: { timeoutMs: 30_000 } },
     });
   });
@@ -2990,6 +3004,90 @@ describe("registerBrowserTools", () => {
     expect(
       harness.validate("browser_find", { browserId: BROWSER_ID, name: "/add|buy/i" }).success,
     ).toBe(true);
+  });
+});
+
+describe("what a result admits (delta 190)", () => {
+  const answered = async (
+    toolName: string,
+    input: Record<string, unknown>,
+    result: Record<string, unknown>,
+    events?: unknown[],
+  ): Promise<string> => {
+    const harness = new BrowserToolHarness();
+    harness.broker.setResponse({
+      requestId: "req",
+      ok: true,
+      result: { browserId: BROWSER_ID, ...result },
+      ...(events ? { events } : {}),
+    } as never);
+    const response = await harness.execute(toolName, { browserId: BROWSER_ID, ...input });
+    return response.content[0]?.text ?? "";
+  };
+
+  test.each([
+    ["too_tall", "too tall for one picture"],
+    ["out_of_time", "the page needs longer than a picture may take"],
+  ])("a page longer than its picture: %s", async (reason, why) => {
+    const text = await answered(
+      "browser_screenshot",
+      { fullPage: true },
+      {
+        command: "screenshot",
+        mimeType: "image/png",
+        dataBase64: "iVBORw0KGgo=",
+        width: 1280,
+        height: 26_214,
+        pageCut: { pageHeight: 30_000, shownHeight: 26_214, reason },
+      },
+    );
+    expect(text).toContain(`The page is 30000 px tall, the picture shows the first 26214 (${why})`);
+  });
+
+  test("a page still waiting for a file, and one whose process was ended", async () => {
+    const url = "https://a.test/";
+    const waiting = await answered(
+      "browser_navigate",
+      { url },
+      { command: "navigate", url, httpStatus: 200, stillLoading: ["https://a.test/never.css"] },
+    );
+    expect(waiting).toContain("still waiting for https://a.test/never.css");
+    const restarted = await answered(
+      "browser_reload",
+      {},
+      { command: "reload", url, httpStatus: 200, restarted: true },
+    );
+    expect(restarted).toContain("its process was ended");
+  });
+
+  test("the id of a tab a click opened, dropped lines, and a capture started over", async () => {
+    const click = await answered(
+      "browser_click",
+      { ref: "@e1" },
+      { command: "click", ref: "@e1" },
+      [
+        {
+          type: "tab_opened",
+          browserId: BROWSER_ID,
+          timestamp: 1,
+          url: "https://a.test/new",
+          popupBrowserId: POPUP_BROWSER_ID,
+        },
+      ],
+    );
+    expect(click).toContain(`in new tab browserId=${POPUP_BROWSER_ID}`);
+    const logs = await answered(
+      "browser_logs",
+      {},
+      { command: "logs", console: [], network: [], droppedConsoleCount: 31 },
+    );
+    expect(logs).toContain("31 older console messages were dropped");
+    const network = await answered(
+      "browser_network",
+      { action: "start" },
+      { command: "network", action: "start", capturing: true, clearedCount: 1 },
+    );
+    expect(network).toContain("it started over and 1 captured request was dropped");
   });
 });
 

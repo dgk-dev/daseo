@@ -94,6 +94,26 @@ describe("AgentDownloads", () => {
     await expect(downloads.waitForDownload(7, 20)).resolves.toBeNull();
   });
 
+  test("a download a wait ran out on is there for the next wait (delta 190)", async () => {
+    const { downloads } = setup();
+    const slow = new FakeItem("slow.csv");
+    downloads.handle({ item: slow, contentsIds: [7], browserId: "tab-a" });
+    await expect(downloads.waitForDownload(7, 10)).resolves.toBeNull();
+    const waiting = downloads.waitForDownload(7, 1_000);
+    slow.finish();
+    await expect(waiting).resolves.toMatchObject({ fileName: "slow.csv" });
+
+    // The same when the download began during the wait.
+    const early = downloads.waitForDownload(7, 10);
+    const later = new FakeItem("later.csv");
+    downloads.handle({ item: later, contentsIds: [7], browserId: "tab-a" });
+    await expect(early).resolves.toBeNull();
+    later.finish();
+    await expect(downloads.waitForDownload(7, 1_000)).resolves.toMatchObject({
+      fileName: "later.csv",
+    });
+  });
+
   test("a popup's download can be awaited on the tab that opened it", async () => {
     const { downloads } = setup();
     const waiting = downloads.waitForDownload(3, 1_000);

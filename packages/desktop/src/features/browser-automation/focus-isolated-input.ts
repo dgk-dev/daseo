@@ -68,13 +68,23 @@ function buildFocusIsolatedClickScript(
     const element = ${elementExpression};
     if (!element || element.nodeType !== 1) return { ok: false };
     const view = element.ownerDocument.defaultView || window;
-    element.scrollIntoView({ block: 'center', inline: 'center' });
+    element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const init = ${JSON.stringify(eventInit)};
     const dispatchPointer = (type, detail, buttons) => {
       if (typeof view.PointerEvent === 'function') {
         element.dispatchEvent(new view.PointerEvent(type, {
           ...init, detail, buttons, pressure: buttons ? 0.5 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true,
         }));
+      }
+    };
+    // Daseo delta 190. The click carries the point, the keys and the count, which element.click()
+    // leaves at zero, and works on an SVG element, which has no click(). Its default action (a link,
+    // a checkbox, a submit) runs for a dispatched click as well.
+    const dispatchClick = (detail) => {
+      if (typeof view.PointerEvent === 'function') {
+        element.dispatchEvent(new view.PointerEvent('click', { ...init, detail, pointerId: 1, pointerType: 'mouse' }));
+      } else {
+        dispatchMouse('click', detail, 0);
       }
     };
     const dispatchMouse = (type, detail, buttons) => {
@@ -97,7 +107,7 @@ function buildFocusIsolatedClickScript(
       dispatchPointer('pointerup', detail, 0);
       dispatchMouse('mouseup', detail, 0);
       if (${JSON.stringify(button)} === 'left') {
-        element.click();
+        dispatchClick(detail);
       } else {
         dispatchMouse(${JSON.stringify(activationEvent)}, detail);
       }

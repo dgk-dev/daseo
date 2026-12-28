@@ -118,11 +118,14 @@ export function getBrowserRecord(browserId: string): BrowserRecord | null {
   return useBrowserStore.getState().browsersById[normalizedBrowserId] ?? null;
 }
 
-export function createWorkspaceBrowser(input?: { initialUrl?: string }): {
+/** `browserId` is given where the desktop host has already named the tab (delta 190). */
+export function createWorkspaceBrowser(input?: { initialUrl?: string; browserId?: string }): {
   browserId: string;
   url: string;
 } {
-  const browserId = useBrowserStore.getState().createBrowser(input);
+  const store = useBrowserStore.getState();
+  if (input?.browserId) store.adoptBrowser(input.browserId, input);
+  const browserId = input?.browserId ?? store.createBrowser(input);
   const record = getBrowserRecord(browserId);
   return {
     browserId,

@@ -92,6 +92,11 @@ function closeGuard(): void {
   }, 0);
 }
 
+/** Whether the person holds a mouse button down in the app. */
+export function isPointerHeld(): boolean {
+  return heldPointers.size > 0;
+}
+
 export function checkPress(browserId: string, windowFocused: boolean): PressGuardAnswer {
   const reason = refusal(browserId, windowFocused);
   return reason

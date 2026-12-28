@@ -572,6 +572,56 @@ describe("browser_read", () => {
     );
   });
 
+  test("leaves out transparent text and reads a visible part of a hidden box (delta 190)", async () => {
+    document.head.innerHTML = "<title>Seen</title>";
+    document.body.innerHTML = `<div style="opacity:0">Ghost</div>
+      <div style="visibility:hidden">Hidden<p style="visibility:visible">Shown</p></div>
+      <details><summary>More</summary><p>Folded</p></details><p>End</p>`;
+
+    const result = await read(new JsdomTab(), { scope: "page" });
+
+    expect(result.content).toBe("Shown\n\nMore\n\nEnd");
+  });
+
+  test("keeps a section that fades in once it is scrolled to (delta 190)", async () => {
+    document.head.innerHTML = "<title>Reveal</title>";
+    document.body.innerHTML =
+      '<p style="opacity:0">Ghost</p><section style="opacity:0"><p>Further down</p></section>';
+    const top = window.innerHeight + 100;
+    (document.querySelector("section") as HTMLElement).getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: top,
+        left: 0,
+        top,
+        right: 90,
+        bottom: top + 90,
+        width: 90,
+        height: 90,
+      }) as DOMRect;
+
+    const result = await read(new JsdomTab(), { scope: "page" });
+
+    expect(result.content).toBe("Further down");
+  });
+
+  test("reads an open dialog, before the article it stands over (delta 190)", async () => {
+    document.head.innerHTML = "<title>Review</title>";
+    const dialogs =
+      "<dialog open><h2>Use cookies?</h2><button>Accept</button></dialog><dialog>Closed</dialog>";
+    document.body.innerHTML = `<article><h1>Heavy Tee review</h1><p>${LONG_PARAGRAPH}</p><p>${LONG_PARAGRAPH}</p></article>${dialogs}`;
+
+    const main = await read(new JsdomTab());
+    expect(main.scope).toBe("main");
+    expect(main.content).toMatch(
+      /^Open dialog:\n\n## Use cookies\?\n\nAccept\n\n---\n\n# Heavy Tee review/,
+    );
+    expect(main.content).not.toContain("Closed");
+
+    const whole = await read(new JsdomTab(), { scope: "page" });
+    expect(whole.content).toContain("## Use cookies?");
+  });
+
   test("links false keeps only the link text", async () => {
     document.head.innerHTML = "<title>Links</title>";
     document.body.innerHTML = '<p>Go to <a href="/next">the next page</a>.</p>';

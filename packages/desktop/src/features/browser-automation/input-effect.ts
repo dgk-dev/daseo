@@ -170,7 +170,9 @@ function describeHostEffect(effect: HostInputEffect): string {
   if (effect.kind === "page-dialog") return `the page opened a ${effect.type} dialog`;
   const at = effect.url ? ` at ${effect.url}` : "";
   if (effect.type === "download_started") return "a download started";
-  if (effect.type === "tab_opened") return `opened a new tab${at}`;
+  if (effect.type === "tab_opened") {
+    return effect.browserId ? `opened new tab ${effect.browserId}${at}` : `opened a new tab${at}`;
+  }
   return effect.browserId ? `opened popup ${effect.browserId}${at}` : `opened a popup${at}`;
 }
 
@@ -254,7 +256,7 @@ export function buildInputProbeArmScript(elementExpression: string, probeId: str
     const styleOf = (node) => (node.ownerDocument.defaultView || window).getComputedStyle(node);
     const rendered = (node) => {
       const style = styleOf(node);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
       const rect = node.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     };
@@ -280,7 +282,10 @@ export function buildInputProbeArmScript(elementExpression: string, probeId: str
       (node.getAttribute('aria-labelledby') && node.ownerDocument.getElementById(node.getAttribute('aria-labelledby'))?.textContent) ||
       (node.querySelector('h1,h2,h3,h4,h5,h6')?.textContent) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const overlayRole = (node) => node.getAttribute('role') || 'dialog';
-    const visibleOverlays = (root) => Array.from(root.querySelectorAll(OVERLAYS)).filter(rendered);
+    // Daseo delta 190: a hidden dialog element can hold a surface that made itself visible again.
+    const showsOverlay = (node) => rendered(node) ||
+      (styleOf(node).visibility === 'hidden' && styleOf(node).display !== 'none' && rendersSomething(node));
+    const visibleOverlays = (root) => Array.from(root.querySelectorAll(OVERLAYS)).filter(showsOverlay);
     const docs = doc === document ? [doc] : [doc, document];
     const baseline = new Set(docs.flatMap(visibleOverlays));
     const baselineActive = deepActive(doc);

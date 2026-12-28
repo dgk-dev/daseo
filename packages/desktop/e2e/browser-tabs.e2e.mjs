@@ -15,6 +15,7 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { chromium } from "playwright";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
+import { answerPicturePage, runPictureRegression } from "./browser-pictures.electron.mjs";
 import { answerRealClickPage, runRealClickRegression } from "./browser-real-clicks.electron.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -293,7 +294,10 @@ function answerTruthPage(requestUrl, request, response) {
       </html>`);
     return true;
   }
-  return answerRealClickPage(requestUrl, request, response);
+  return (
+    answerPicturePage(requestUrl, request, response) ||
+    answerRealClickPage(requestUrl, request, response)
+  );
 }
 
 async function startTargetPage() {
@@ -2287,27 +2291,42 @@ async function runBrowserCallOrderRegression({ client, daemonPort, workspaceId, 
     url: `${targetUrl}order?page=home`,
   });
   const tab = { browserId };
-  const report = { rounds, staleAfterNavigate: 0, staleAfterClick: 0 };
+  const report = { rounds, staleAfterNavigate: 0, staleAfterClick: 0, stale: [] };
+  // How long each call took tells a read that ran first from one that saw an old page.
+  const timedText = async (name, args) => {
+    const startedAt = performance.now();
+    const text = await browserToolText(client, name, args);
+    return { text, ms: Math.round(performance.now() - startedAt) };
+  };
+  const noteStale = (first, second) =>
+    report.stale.push({
+      ms: [first.ms, second.ms],
+      first: first.text.slice(0, 160),
+      second: second.text.slice(0, 160),
+    });
 
   for (let round = 0; round < rounds; round += 1) {
     const page = `n${round}`;
-    const [, text] = await Promise.all([
-      browserToolText(client, "browser_navigate", {
-        ...tab,
-        url: `${targetUrl}order?page=${page}`,
-      }),
-      browserToolText(client, "browser_snapshot", tab),
+    const [navigated, snapshot] = await Promise.all([
+      timedText("browser_navigate", { ...tab, url: `${targetUrl}order?page=${page}` }),
+      timedText("browser_snapshot", tab),
     ]);
-    if (!text.includes(`Order ${page}`)) report.staleAfterNavigate += 1;
+    if (!snapshot.text.includes(`Order ${page}`)) {
+      report.staleAfterNavigate += 1;
+      noteStale(navigated, snapshot);
+    }
     const ref = refInSnapshot(
       await browserToolText(client, "browser_snapshot", tab),
       'link "Details"',
     );
-    const [, after] = await Promise.all([
-      browserToolText(client, "browser_click", { ...tab, ref }),
-      browserToolText(client, "browser_read", tab),
+    const [clicked, read] = await Promise.all([
+      timedText("browser_click", { ...tab, ref }),
+      timedText("browser_read", tab),
     ]);
-    if (!after.includes("Order details")) report.staleAfterClick += 1;
+    if (!read.text.includes("Order details")) {
+      report.staleAfterClick += 1;
+      noteStale(clicked, read);
+    }
   }
   assert(
     report.staleAfterNavigate === 0 && report.staleAfterClick === 0,
@@ -2873,7 +2892,8 @@ async function main() {
     const page = await waitForAppPage(browser, expoPort);
     const status = await waitForDesktopStatus(page);
 
-    await runAppearanceFontSizeRegression(page);
+    const serveFile = process.env.PASEO_DESKTOP_BROWSER_E2E_SERVE_FILE;
+    if (!serveFile) await runAppearanceFontSizeRegression(page);
 
     const callerAgentId = await createCallerAgent(daemonPort);
     const transport = new StreamableHTTPClientTransport(
@@ -2903,7 +2923,43 @@ async function main() {
         typingAgent: { workspaceId: workspaceIds[1], agentId: backgroundCallerAgentId },
         workspaceDir: path.join(workspaceRoot, "workspace-1"),
       });
-    // The new part alone, for work on it: PASEO_DESKTOP_BROWSER_E2E_ONLY=real-clicks.
+    // The app and its daemon alone, for a driver of one's own: it writes where they are to this file
+    // and runs until the file is deleted.
+    if (serveFile) {
+      writeJson(serveFile, {
+        mcpUrl: `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+        otherAgentMcpUrl: `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(await createCallerAgent(daemonPort))}`,
+        cdpPort,
+        inspectorPort,
+        expoPort,
+        serverId: status.serverId,
+        workspaceDir: path.join(workspaceRoot, "workspace-1"),
+        artifactDir,
+        desktopPid: desktop.child.pid,
+      });
+      // Playwright's sessions hold every page it attached to as visibly captured.
+      await browser.close();
+      browser = null;
+      while (fs.existsSync(serveFile)) await delay(500);
+      return;
+    }
+    const checkPictures = async () =>
+      runPictureRegression({
+        page,
+        client,
+        call: (name, args) => callBrowserTool(client, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        inspectorPort,
+        browserWorkspaceId: workspaceIds[0],
+      });
+    // One part alone, for work on it: PASEO_DESKTOP_BROWSER_E2E_ONLY=pictures or real-clicks.
+    if (process.env.PASEO_DESKTOP_BROWSER_E2E_ONLY === "pictures") {
+      const pictures = await checkPictures();
+      writeJson(path.join(artifactDir, "result.json"), { pictures });
+      console.log(`Picture regression passed: ${JSON.stringify(pictures)}`);
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_E2E_ONLY === "real-clicks") {
       const realClicks = await checkRealClicks();
       writeJson(path.join(artifactDir, "result.json"), { realClicks });
@@ -2925,6 +2981,8 @@ async function main() {
       workspaceId: workspaceIds[0],
       targetUrl: target.url,
     });
+    report.pictures = await checkPictures();
+    console.log(`Picture regression passed: ${JSON.stringify(report.pictures)}`);
     report.realClicks = await checkRealClicks();
     console.log(`Real click regression passed: ${JSON.stringify(report.realClicks)}`);
     console.log(`Browser call order regression passed: ${JSON.stringify(report.callOrder)}`);

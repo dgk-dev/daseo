@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  BROWSER_AUTOMATION_SNAPSHOT_AFTER_TIMEOUT_MS,
-  BROWSER_AUTOMATION_SNAPSHOT_SETTLE_TIMEOUT_MS,
   BrowserAutomationExecuteRequestSchema,
   BrowserAutomationExecuteResponseSchema,
   type BrowserAutomationCommand,
@@ -9,6 +7,7 @@ import {
   type BrowserAutomationExecuteRequest,
   type BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import { browserDaemonTimeLimitMs } from "@getpaseo/protocol/browser-automation/time-limits";
 import { AgentTabCallQueue } from "./call-queue.js";
 import { browserToolsFailure, type BrowserToolsResponsePayload } from "./errors.js";
 import type { BrowserHostStallListener, SecurityPromptProbe } from "./host-stall.js";
@@ -26,7 +25,6 @@ export interface BrowserToolsExecuteInput {
   cwd?: string;
   workspaceId?: string;
   requestId?: string;
-  timeoutMs?: number;
 }
 
 interface PendingBrowserToolsRequest {
@@ -47,7 +45,8 @@ interface RegisteredBrowserHost {
 }
 
 export interface BrowserToolsBrokerOptions {
-  defaultTimeoutMs?: number;
+  /** How long to wait for the host; each command's own limit (time-limits.ts) by default. */
+  timeLimitMs?: (command: BrowserAutomationCommand) => number;
   createRequestId?: () => string;
   /** Delta 92: asked when a host did not answer; true adds the security-prompt hint. */
   securityPromptProbe?: SecurityPromptProbe;
@@ -81,7 +80,6 @@ export interface BrowserHostAbsenceWatch {
 const DEFAULT_HOST_ABSENCE_WARNING_MS = 60_000;
 const DEFAULT_HOST_ABSENCE_CHECK_INTERVAL_MS = 15_000;
 
-const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
 // Daseo delta 161: a desktop app that reconnects (sleep, update, reload) does so within minutes;
 // after this its tabs are treated as unknown, and their entries stop accumulating.
 const DEFAULT_STRANDED_TAB_TTL_MS = 30 * 60_000;
@@ -95,12 +93,6 @@ const TAB_GONE_ERROR_CODES: ReadonlySet<string> = new Set([
 // load to stop, so a tab that never finishes loading times out every
 // tab-scoped tool; the agent should hear that instead of "did not respond".
 const LOADING_PROBE_LEAD_MS = 1_000;
-// Daseo delta 104: a command sent with `snapshot` also waits for the page to settle and reads it,
-// each bounded on the host, plus a second each for arming the watch and for the answer to travel.
-const PAGE_SNAPSHOT_TIMEOUT_BUDGET_MS =
-  BROWSER_AUTOMATION_SNAPSHOT_SETTLE_TIMEOUT_MS +
-  BROWSER_AUTOMATION_SNAPSHOT_AFTER_TIMEOUT_MS +
-  2_000;
 const SECURITY_PROMPT_HINT =
   "A macOS security prompt (SecurityAgent) is open on the Mac and is the likely cause: the Daseo app waits until it is answered there. Tell the user, then retry.";
 
@@ -159,7 +151,7 @@ function withoutUnsupportedArgs(
 export class BrowserToolsBroker {
   /** Delta 175: the order of each agent's tool calls on a tab; tools.ts runs them through it. */
   public readonly agentTabCalls = new AgentTabCallQueue();
-  private readonly defaultTimeoutMs: number;
+  private readonly timeLimitMs: (command: BrowserAutomationCommand) => number;
   private readonly createRequestId: () => string;
   private readonly clients = new Map<string, RegisteredBrowserHost>();
   private readonly pending = new Map<string, PendingBrowserToolsRequest>();
@@ -175,7 +167,7 @@ export class BrowserToolsBroker {
   private absenceTimer: ReturnType<typeof setInterval> | null = null;
 
   public constructor(options: BrowserToolsBrokerOptions) {
-    this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_BROWSER_TOOLS_TIMEOUT_MS;
+    this.timeLimitMs = options.timeLimitMs ?? browserDaemonTimeLimitMs;
     this.createRequestId = options.createRequestId ?? (() => `browser_${randomUUID()}`);
     this.securityPromptProbe = options.securityPromptProbe ?? null;
     this.strandedTabTtlMs = options.strandedTabTtlMs ?? DEFAULT_STRANDED_TAB_TTL_MS;
@@ -351,7 +343,7 @@ export class BrowserToolsBroker {
         "list_tabs",
         await this.executeListTabs({
           request: request.data,
-          timeoutMs: input.timeoutMs ?? this.defaultTimeoutMs,
+          timeoutMs: this.timeLimitMs(request.data.command),
         }),
       );
     }
@@ -371,9 +363,6 @@ export class BrowserToolsBroker {
       return unsupported;
     }
 
-    const pageSnapshotBudget = requestsPageSnapshot(request.data.command)
-      ? PAGE_SNAPSHOT_TIMEOUT_BUDGET_MS
-      : 0;
     return this.diagnoseStall(
       request.data.command.command,
       await this.sendRequest({
@@ -382,7 +371,7 @@ export class BrowserToolsBroker {
           ...request.data,
           command: withoutUnsupportedArgs(request.data.command, host.value.supportedCommands),
         },
-        timeoutMs: (input.timeoutMs ?? this.defaultTimeoutMs) + pageSnapshotBudget,
+        timeoutMs: this.timeLimitMs(request.data.command),
       }),
     );
   }

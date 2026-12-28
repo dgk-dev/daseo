@@ -5,8 +5,8 @@
 // So the tab is checked directly: a page script that has not answered after a few seconds is
 // followed by a trivial one, and when that gets no answer either the page's script thread is busy.
 // Crashes come from `render-process-gone`, except the memory-pressure discard, which ends the
-// renderer on purpose. Nothing here kills a renderer: forcefullyCrashRenderer can take down other
-// pages sharing the process.
+// renderer on purpose. A page whose script loops forever takes neither a reload nor a new address
+// (delta 190), so its process is ended first, but only when no other page lives in it.
 
 export const PAGE_BUSY_CHECK_AFTER_MS = 3_000;
 export const PAGE_PING_TIMEOUT_MS = 1_500;
@@ -132,6 +132,12 @@ export class RendererHealthMonitor {
     return entry.health;
   }
 
+  /** Whether the page answers a trivial script within `timeoutMs`. */
+  public async answers(contents: RendererHealthContents, timeoutMs: number): Promise<boolean> {
+    if (this.options.isWaitingOnDialog?.(contents.id)) return true;
+    return this.ping(contents, timeoutMs);
+  }
+
   /**
    * Runs a page script, unless the page stops answering first: after `checkAfterMs` a trivial
    * script is sent, and when it gets no answer in `pingTimeoutMs` the call rejects with
@@ -189,6 +195,52 @@ export class RendererHealthMonitor {
       if (timer) clearTimeout(timer);
     }
   }
+}
+
+interface ProcessFrame {
+  readonly osProcessId: number;
+  readonly framesInSubtree: ReadonlyArray<{ readonly osProcessId: number }>;
+}
+
+export interface ProcessContents {
+  readonly id: number;
+  readonly mainFrame: ProcessFrame;
+  /** The app page a tab is embedded in; its frame tree lists the tabs' frames as well. */
+  readonly hostWebContents?: { readonly id: number } | null;
+  isDestroyed(): boolean;
+  getOSProcessId(): number;
+}
+
+/** The other pages (or their iframes) that run in the page's process: ending it ends them too. */
+export function pagesInSameProcess<T extends ProcessContents>(
+  contents: ProcessContents,
+  all: readonly T[],
+): T[] {
+  const pid = contents.getOSProcessId();
+  const live = all.filter((other) => !other.isDestroyed());
+  const appPages = new Set(live.map((other) => other.hostWebContents?.id));
+  return live.filter((other) => {
+    if (other.id === contents.id) return false;
+    if (other.getOSProcessId() === pid) return true;
+    return (
+      !appPages.has(other.id) &&
+      other.mainFrame.framesInSubtree.some((frame) => frame.osProcessId === pid)
+    );
+  });
+}
+
+const PROCESS_END_WAIT_MS = 2_000;
+
+/** Ends the page's process and waits until it is gone; the page is loaded again after it. */
+export async function endRendererProcess(contents: {
+  forcefullyCrashRenderer(): void;
+  once(event: "render-process-gone", listener: () => void): unknown;
+}): Promise<void> {
+  const gone = new Promise<void>((resolve) => {
+    contents.once("render-process-gone", () => resolve());
+  });
+  contents.forcefullyCrashRenderer();
+  await Promise.race([gone, delay(PROCESS_END_WAIT_MS)]);
 }
 
 /** The failure text for a command sent to an unhealthy tab. */

@@ -74,7 +74,50 @@ export async function readTypedOutcome(
   return taken === false ? "refused" : "taken";
 }
 
-/** Whether the element takes text at all; a focusable box that is no text input gets keys. */
+/**
+ * Daseo delta 190. What an editor (contenteditable) made of a text that was to replace all it held.
+ * Editors keep their own model and may refuse the input or leave the old text in. Compared by
+ * letters and digits, since an editor may space, bullet, or quote the text its own way.
+ */
+export function readEditorScript(
+  elementExpression: string,
+  input: { text: string; before: string; waitMs: number },
+): string {
+  return String.raw`(async () => {
+    const element = ${elementExpression};
+    if (!element) return { took: true };
+    const text = ${JSON.stringify(input.text)};
+    const before = ${JSON.stringify(input.before)};
+    const letters = (value) => value.normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
+    const now = () => element.innerText || '';
+    const took = () => {
+      const wanted = letters(text);
+      // Nothing to compare in a text of signs or pictures only: any change counts.
+      if (!wanted) return text.trim() ? now() !== before : letters(now()) === '';
+      const holds = letters(now());
+      if (holds === wanted) return true;
+      const at = holds.indexOf(wanted);
+      if (at < 0) return false;
+      // More than the text: a placeholder or a caption is fine, the old text is not.
+      const old = letters(before);
+      const rest = holds.slice(0, at) + holds.slice(at + wanted.length);
+      return !old || !rest.includes(old);
+    };
+    const deadline = performance.now() + ${input.waitMs};
+    while (!took() && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    return { took: took(), holds: now().replace(/\s+/g, ' ').trim().slice(0, 200) };
+  })()`;
+}
+
+export const EDITOR_WAIT_MS = 500;
+
+/** Fields that take a value in one form only, which typing in the order of the locale misses. */
+const DATE_TYPES_SOURCE = "['date', 'datetime-local', 'month', 'week', 'time']";
+
+/**
+ * Whether the element takes text at all; a select or a focusable box that is no text input gets
+ * keys. A date or time box answers with its type: inserted text does nothing there.
+ */
 export function takesTextScript(elementExpression: string): string {
   return String.raw`(() => {
     const __DASEO_TAKES_TEXT__ = true;
@@ -82,6 +125,48 @@ export function takesTextScript(elementExpression: string): string {
     if (!element) return true;
     if (element.isContentEditable) return true;
     const tag = element.tagName ? element.tagName.toLowerCase() : '';
-    return tag === 'input' || tag === 'textarea' || tag === 'select' || element.tabIndex < 0;
+    if (tag === 'select') return false;
+    if (tag === 'input' && ${DATE_TYPES_SOURCE}.includes(element.type)) return element.type;
+    return tag === 'input' || tag === 'textarea' || element.tabIndex < 0;
   })()`;
+}
+
+/**
+ * Daseo delta 190. Chromium puts inserted text where the page's text selection was last, and a
+ * focused button, box, or empty page does not move it: the text went into a field that had lost the
+ * focus. Answers which element has the focus when it takes no text ("" for none), the type of a
+ * date box, and null when it takes text (or when a closed shadow root hides what is focused).
+ */
+export const FOCUS_WITHOUT_TEXT_SCRIPT = String.raw`(() => {
+  const __DASEO_FOCUS_WITHOUT_TEXT__ = true;
+  let element = document.activeElement;
+  for (let depth = 0; element && depth < 16; depth += 1) {
+    let inner = element.shadowRoot;
+    if (!inner && /^i?frame$/i.test(element.tagName)) {
+      try { inner = element.contentDocument; } catch {}
+      if (!inner) return null;
+    }
+    if (!inner || !inner.activeElement) break;
+    element = inner.activeElement;
+  }
+  if (!element || element.ownerDocument.designMode === 'on') return element ? null : '';
+  if (element.isContentEditable || element.editContext) return null;
+  const tag = element.localName;
+  if (tag === 'textarea') return null;
+  if (tag === 'input') {
+    if (${DATE_TYPES_SOURCE}.includes(element.type)) return { dateType: element.type };
+    const typeless = ['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'];
+    if (!typeless.includes(element.type)) return null;
+  } else if (tag.includes('-') && !element.shadowRoot) {
+    return null;
+  }
+  if (tag === 'body' || tag === 'html') return '';
+  const kind = element.getAttribute('role') || (tag === 'input' ? element.type : tag);
+  const name = (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return name ? kind + ' ' + JSON.stringify(name) : kind;
+})()`;
+
+/** The first character that no key types; such a text cannot be sent as keys. */
+export function characterWithoutKey(text: string): string | null {
+  return /[^\x20-\x7e\n]/u.exec(text)?.[0] ?? null;
 }

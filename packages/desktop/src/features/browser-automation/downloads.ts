@@ -135,8 +135,16 @@ export class AgentDownloads {
           this.nextWaitersByContentsId.set(contentsId, waiters);
         });
     if (pending) pending.claimed = true;
+    let taken: DownloadRecord | null = pending ?? null;
+    const finished = record.then((found) => {
+      taken = found;
+      return found.done;
+    });
     try {
-      return await Promise.race([record.then((found) => found.done), expired]);
+      const download = await Promise.race([finished, expired]);
+      // Delta 190: a wait that ran out returned nothing, so the next one may have this download.
+      if (!download && taken) taken.claimed = false;
+      return download;
     } finally {
       if (timer) clearTimeout(timer);
       if (waiter) {

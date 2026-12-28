@@ -19,7 +19,7 @@ export interface RealPress {
 }
 
 /** Why a click was page-made: the person was busy, or the element cannot take a real press. */
-export type PageMadeReason = PressRefusal | "clipped" | "select";
+export type PageMadeReason = PressRefusal | "clipped" | "select" | "moving";
 
 export const PRESS_WAIT_MS = 1_500;
 
@@ -31,7 +31,7 @@ const PERSON_REASONS: ReadonlySet<PageMadeReason> = new Set([
   "unavailable",
 ]);
 
-const REASON_TEXT: Record<PageMadeReason, string> = {
+const REASON_TEXT: Record<Exclude<PageMadeReason, "moving">, string> = {
   typing: "the owner was typing in the app",
   composing: "the owner was typing in the app",
   pointer: "the owner was using the mouse in the app",
@@ -52,6 +52,8 @@ export function describePageMadeClick(
   if (!reason) return null;
   const nothingHappened = effect?.kind === "none" || effect?.kind === "focus";
   if (!PERSON_REASONS.has(reason) && !nothingHappened) return null;
+  // The actionability note names this reason itself (VIA_NOTES).
+  if (reason === "moving") return "a control that takes only real input ignores a page-made click";
   const hint = nothingHappened
     ? "; a control that takes only real input ignores it" +
       (PERSON_REASONS.has(reason) ? ", so click again in a moment" : "")
@@ -91,9 +93,15 @@ export async function clickElement(input: {
     if (outcome.pressed) return { dispatched: true, pageMade: null };
     pageMade = outcome.reason;
   }
+  // On the label when that is where the point is: a press on both would toggle twice.
+  const { labelIndex } = target;
+  const pressed =
+    labelIndex === undefined
+      ? refTarget.elementExpression
+      : `((${refTarget.elementExpression})?.labels?.[${labelIndex}] ?? null)`;
   const dispatched = await dispatchFocusIsolatedClick(
     refTarget.page,
-    refTarget.elementExpression,
+    pressed,
     target.framePoint,
     options,
   );

@@ -1,6 +1,13 @@
 import { JSDOM } from "jsdom";
 import { describe, expect, test } from "vitest";
-import { armTypedValueScript, readTypedOutcome, takesTextScript } from "./typed-value.js";
+import {
+  armTypedValueScript,
+  characterWithoutKey,
+  FOCUS_WITHOUT_TEXT_SCRIPT,
+  readEditorScript,
+  readTypedOutcome,
+  takesTextScript,
+} from "./typed-value.js";
 
 function page(body: string) {
   const dom = new JSDOM(`<body>${body}</body>`, { runScripts: "outside-only" });
@@ -18,6 +25,78 @@ function page(body: string) {
     read: () => readTypedOutcome({ executeJavaScript }, { waitMs: 200, settled: true }),
   };
 }
+
+describe("what an editor made of a fill (delta 190)", () => {
+  async function outcome(holds: string, text: string, before = "old text"): Promise<unknown> {
+    const dom = new JSDOM(`<div id="ed"></div>`, { runScripts: "outside-only" });
+    // jsdom has no layout, so no innerText.
+    Object.defineProperty(dom.window.HTMLElement.prototype, "innerText", {
+      get(this: HTMLElement) {
+        return this.textContent;
+      },
+    });
+    dom.window.document.querySelector("#ed")!.textContent = holds;
+    const script = readEditorScript("document.querySelector('#ed')", { text, before, waitMs: 20 });
+    return ((await dom.window.eval(script)) as { took: boolean }).took;
+  }
+
+  test.each([
+    ["the same text, spaced its own way", "첫 줄  둘째 줄", "첫 줄\n둘째 줄", true],
+    ["the text beside a placeholder", "Write here… hello", "hello", true],
+    ["its old text", "old text", "new", false],
+    ["the text added to its old text", "old textnew", "new", false],
+    ["nothing after an emptying fill", "", "", true],
+    ["a picture in place of an emoji", "[img]", "👍", true],
+  ])("%s", async (_label, holds, text, took) => {
+    expect(await outcome(holds, text)).toBe(took);
+  });
+});
+
+describe("text without a ref (delta 190)", () => {
+  const focusIn = (body: string, focus: string) => {
+    const { window } = new JSDOM(`<body>${body}</body>`, { runScripts: "outside-only" });
+    window.eval(focus);
+    return window.eval(FOCUS_WITHOUT_TEXT_SCRIPT) as unknown;
+  };
+  const byId = "document.getElementById('box').focus()";
+
+  test.each([
+    ["a text field", "<input id=box>", byId, null],
+    ["a textarea", "<textarea id=box></textarea>", byId, null],
+    ["a button", "<div id=box tabindex=0 role=button>Go  on</div>", byId, 'button "Go on"'],
+    ["a checkbox", "<input id=box type=checkbox aria-label=Agree>", byId, 'checkbox "Agree"'],
+    ["a date box", "<input id=box type=date>", byId, { dateType: "date" }],
+    ["nothing", "<textarea>one</textarea>", "", ""],
+    [
+      "a field in a shadow root",
+      "<x-field id=host></x-field>",
+      "(() => { const root = document.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<input>'; root.firstChild.focus(); })()",
+      null,
+    ],
+    [
+      "a button in a frame",
+      "<iframe id=frame></iframe>",
+      "(() => { const frame = document.getElementById('frame'); frame.contentDocument.body.innerHTML = '<button>In</button>'; frame.focus(); frame.contentDocument.querySelector('button').focus(); })()",
+      'button "In"',
+    ],
+  ])("%s", (_label, body, focus, expected) => {
+    expect(focusIn(body, focus)).toEqual(expected);
+  });
+
+  test.each([
+    ["select", "<select id=box></select>", false],
+    ["date box", "<input id=box type=date>", "date"],
+    ["text field", "<input id=box>", true],
+  ])("with a ref, a %s says what it takes", async (_label, body, expected) => {
+    expect(await page(body).takesText()).toBe(expected);
+  });
+
+  test("names the first character no key types", () => {
+    expect(characterWithoutKey("Ab 1!\n")).toBeNull();
+    expect(characterWithoutKey("a한b")).toBe("한");
+    expect(characterWithoutKey("👍")).toBe("👍");
+  });
+});
 
 describe("typed value", () => {
   test("a box that kept its old value refused the text", async () => {

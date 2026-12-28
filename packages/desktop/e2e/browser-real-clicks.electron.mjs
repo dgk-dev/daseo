@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { WebSocket } from "ws";
+import { connectMainProcess } from "./support/main-process.mjs";
 
 const run = promisify(execFile);
 const supportDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "support");
@@ -280,45 +280,6 @@ async function checkPopover({ page, call, browserId, composer, label }) {
   assertEqual(await composerState(composer), before, `${label}: the composer behind its list`);
 }
 
-async function mainProcess(inspectorPort) {
-  const [target] = await (await fetch(`http://127.0.0.1:${inspectorPort}/json/list`)).json();
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    socket.once("open", resolve);
-    socket.once("error", reject);
-  });
-  let id = 0;
-  return {
-    evaluate: (expression) =>
-      new Promise((resolve, reject) => {
-        id += 1;
-        const wanted = id;
-        const onMessage = (data) => {
-          const message = JSON.parse(String(data));
-          if (message.id !== wanted) return;
-          socket.off("message", onMessage);
-          if (message.result?.exceptionDetails) {
-            reject(new Error(JSON.stringify(message.result.exceptionDetails)));
-          } else resolve(message.result?.result?.value);
-        };
-        socket.on("message", onMessage);
-        socket.send(
-          JSON.stringify({
-            id: wanted,
-            method: "Runtime.evaluate",
-            params: {
-              expression,
-              returnByValue: true,
-              awaitPromise: true,
-              includeCommandLineAPI: true,
-            },
-          }),
-        );
-      }),
-    close: () => socket.close(),
-  };
-}
-
 /** Key names on a US keyboard and the text a 2-Set Korean source makes of them. */
 const LATIN = { keys: "real keys stay here ", text: "real keys stay here " };
 const HANGUL = { keys: "gksrmfdlqfur ", text: "한글입력 " };
@@ -397,7 +358,7 @@ async function checkRealKeys({
     execFileSync("swiftc", ["-O", path.join(supportDir, "mac-keys.swift"), "-o", keys]);
   }
   const { stdout: sourceBefore } = await run(keys, ["source"]);
-  const app = await mainProcess(inspectorPort);
+  const app = await connectMainProcess(inspectorPort);
   try {
     const pid = await app.evaluate("process.pid");
     const front = () =>

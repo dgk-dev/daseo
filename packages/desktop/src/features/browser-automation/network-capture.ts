@@ -641,6 +641,11 @@ export class NetworkCaptureBuffer {
     };
   }
 
+  /** Every request the buffer holds, finished or not. */
+  public get size(): number {
+    return this.completed.length + this.pending.size + this.webSockets.size;
+  }
+
   /** Waits for body copies started so far (each bounded by the tab's CDP queue deadline). */
   public async settled(): Promise<void> {
     while (this.snapshots.size > 0) {
@@ -721,6 +726,7 @@ export class NetworkCaptureBuffer {
       if (oldest === undefined) break;
       const dropped = this.pending.get(oldest);
       this.pending.delete(oldest);
+      this.dropped += 1;
       if (dropped) this.releaseRecord(dropped);
       this.chains.delete(oldest);
     }
@@ -1197,6 +1203,7 @@ export class TabNetworkCapture {
   private pageRequestsSent = 0;
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
+  private owner: string | null = null;
   private domainEnabled = false;
   private idleWatchers = 0;
   private detachGeneration = 0;
@@ -1222,6 +1229,11 @@ export class TabNetworkCapture {
     return this.active;
   }
 
+  /** Daseo delta 190: the agent whose start the running capture is. */
+  public get startedBy(): string | null {
+    return this.active ? this.owner : null;
+  }
+
   /** Feeds every debugger event; ignored unless capture or an idle watcher is running. */
   public handleDebuggerMessage(method: string, params: Record<string, unknown> | undefined): void {
     if (!method.startsWith("Network.")) {
@@ -1243,7 +1255,9 @@ export class TabNetworkCapture {
     this.detachGeneration += 1;
   }
 
-  public async start(): Promise<void> {
+  /** Starts afresh; resolves with how many requests of a running capture were thrown away. */
+  public async start(agentId?: string): Promise<number | null> {
+    const cleared = this.active ? this.buffer.size : null;
     this.buffer.clear();
     this.domainEnabled = true;
     await this.cdp.sendCommand("Network.enable", {
@@ -1251,6 +1265,8 @@ export class TabNetworkCapture {
       maxResourceBufferSize: NETWORK_RESOURCE_BUFFER_BYTES,
     });
     this.active = true;
+    this.owner = agentId ?? null;
+    return cleared;
   }
 
   public async stop(): Promise<void> {
@@ -1551,7 +1567,7 @@ function trackedRequestKind(params: Record<string, unknown>): TrackedRequest["ki
 /** What the automation service needs from a tab's capture. */
 export type NetworkCaptureControl = Pick<
   TabNetworkCapture,
-  "capturing" | "start" | "stop" | "list" | "exportData" | "trackInflightRequests"
+  "capturing" | "startedBy" | "start" | "stop" | "list" | "exportData" | "trackInflightRequests"
 >;
 
 function publicEntry(record: CapturedRequestRecord): BrowserAutomationCapturedRequest {

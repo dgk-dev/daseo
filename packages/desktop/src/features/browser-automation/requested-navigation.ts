@@ -21,6 +21,8 @@ export interface RequestedNavigationSource {
   isLoading(): boolean;
   isDestroyed(): boolean;
   onMainFrameNavigationStarted?(listener: (url: string, sameDocument: boolean) => void): () => void;
+  /** A server redirect of the main frame's navigation, with the address it goes to. */
+  onMainFrameRedirected?(listener: (url: string) => void): () => void;
   onMainFrameNavigated?(
     listener: (url: string, response?: RequestedNavigationCommit["response"]) => void,
   ): () => void;
@@ -34,8 +36,14 @@ export interface RequestedNavigationSource {
 }
 
 export type RequestedNavigationOutcome =
-  /** The requested navigation committed and its document is parsed (or the load finished). */
-  | { kind: "committed"; commit: RequestedNavigationCommit; loaded: boolean }
+  /**
+   * The requested navigation committed and its document is parsed (or the load finished).
+   * `waiting` (delta 190): the document was still not parsed at the page limit, because a style
+   * sheet or script of its own never comes; the tab shows it as far as it is.
+   */
+  | { kind: "committed"; commit: RequestedNavigationCommit; loaded: boolean; waiting?: true }
+  /** Delta 190: no server answer at the commit limit; the tab still shows its old page. */
+  | { kind: "unanswered"; commit: null; waitedMs: number }
   /** loadURL resolved: the load finished (same-document moves have no commit). */
   | { kind: "loaded"; commit: RequestedNavigationCommit | null }
   /** Another main-frame navigation replaced the requested one before it committed. */
@@ -54,6 +62,15 @@ export type RequestedNavigationLog = (
 ) => void;
 
 const ERR_ABORTED = -3;
+// What a page that came in just before (or after) the page limit gets to be parsed.
+const LATE_COMMIT_GRACE_MS = 1_000;
+
+export interface RequestedNavigationLimits {
+  /** Answer with the committed page as it is after this long. */
+  pageMs: number;
+  /** Give up on a navigation that has not committed after this long. */
+  commitMs: number;
+}
 
 export function runRequestedNavigation(input: {
   contents: RequestedNavigationSource;
@@ -61,12 +78,17 @@ export function runRequestedNavigation(input: {
   load: () => Promise<void>;
   log?: RequestedNavigationLog;
   now?: () => number;
+  limits?: RequestedNavigationLimits;
 }): Promise<RequestedNavigationOutcome> {
   const { contents, url } = input;
   const now = input.now ?? Date.now;
   const log = input.log ?? (() => {});
   const startedAt = now();
   const elapsed = () => now() - startedAt;
+  // Delta 190: a page on its way when the navigate comes (the first one of a new tab) can still
+  // commit after the requested navigation has started, 2 to 4 ms later (measured). It was answered
+  // for the requested one, and the next command read it.
+  const earlierLoad = contents.isLoading();
 
   return new Promise<RequestedNavigationOutcome>((resolve) => {
     const unsubscribers: Array<() => void> = [];
@@ -74,6 +96,8 @@ export function runRequestedNavigation(input: {
     let loadCalled = false;
     let ownStart: string | null = null;
     let ownSameDocument = false;
+    /** Where the requested navigation goes, its redirects followed. */
+    let ownUrl = url;
     let supersededBy: string | null = null;
     let commit: RequestedNavigationCommit | null = null;
     let laterCommit: RequestedNavigationCommit | null = null;
@@ -146,6 +170,7 @@ export function runRequestedNavigation(input: {
         if (done || !loadCalled) return;
         if (ownStart === null) {
           ownStart = startedUrl;
+          ownUrl = startedUrl;
           ownSameDocument = sameDocument;
           log("did-start-navigation", {
             ms: elapsed(),
@@ -161,6 +186,13 @@ export function runRequestedNavigation(input: {
       }),
     );
     add(
+      contents.onMainFrameRedirected?.((redirectedUrl) => {
+        if (!done && ownStart !== null && commit === null && supersededBy === null) {
+          ownUrl = redirectedUrl;
+        }
+      }),
+    );
+    add(
       contents.onMainFrameNavigated?.((committedUrl, response) => {
         if (done || ownStart === null) return;
         const committed = { url: committedUrl, ...(response ? { response } : {}) };
@@ -171,7 +203,13 @@ export function runRequestedNavigation(input: {
           return;
         }
         if (commit === null && !ownSameDocument) {
+          if (earlierLoad && contents.onMainFrameRedirected && !isSameUrl(committedUrl, ownUrl)) {
+            laterCommit = committed;
+            log("commit-of-earlier-load", { ms: elapsed(), url: committedUrl });
+            return;
+          }
           commit = committed;
+          pageDue(Math.max((input.limits?.pageMs ?? 0) - elapsed(), LATE_COMMIT_GRACE_MS));
           log("commit", {
             ms: elapsed(),
             url: committedUrl,
@@ -219,6 +257,23 @@ export function runRequestedNavigation(input: {
       }),
     );
 
+    const after = (ms: number, act: () => void): void => {
+      const timer = setTimeout(act, ms);
+      add(() => clearTimeout(timer));
+    };
+    const pageDue = (ms: number): void => {
+      if (!input.limits) return;
+      after(ms, () => {
+        if (commit) finish({ kind: "committed", commit, loaded: false, waiting: true });
+      });
+    };
+    if (input.limits) {
+      const { commitMs } = input.limits;
+      after(commitMs, () => {
+        if (!commit) finish({ kind: "unanswered", commit: null, waitedMs: commitMs });
+      });
+    }
+
     log("loadURL", { url });
     loadCalled = true;
     // A source that reports no navigation starts: whatever commits after loadURL is ours.
@@ -258,6 +313,31 @@ export function runRequestedNavigation(input: {
       onLoadResolved();
     })();
   });
+}
+
+/**
+ * Delta 190: the style sheets and scripts a page still waits for before it goes on, the first few.
+ * The browser lists a file under its resources once it has ended, well or not.
+ */
+export const PENDING_FILES_SCRIPT = String.raw`(() => {
+  const ended = new Set(performance.getEntriesByType('resource').map((entry) => entry.name));
+  return Array.from(document.querySelectorAll('script[src]:not([async]), link[rel~="stylesheet"][href]'))
+    .map((element) => String(element.src || element.href).split('#')[0])
+    .filter((url) => /^https?:/.test(url) && !ended.has(url))
+    .slice(0, 3)
+    .map((url) => url.length > 200 ? url.slice(0, 200) + '…' : url);
+})()`;
+
+export function readPendingFiles(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((url): url is string => typeof url === "string") : [];
+}
+
+function isSameUrl(left: string, right: string): boolean {
+  try {
+    return new URL(left).href === new URL(right).href;
+  } catch {
+    return left === right;
+  }
 }
 
 function isAbortError(error: unknown): boolean {

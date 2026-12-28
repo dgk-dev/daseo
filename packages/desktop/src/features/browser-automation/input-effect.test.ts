@@ -187,6 +187,11 @@ describe("describeInputEffect", () => {
         "click",
       ),
     ).toBe("opened popup b-2 at https://a.test/");
+    const tabOpened = { kind: "opened", type: "tab_opened", url: "https://a.test/" } as const;
+    expect(describeInputEffect({ ...tabOpened, browserId: "b-3" }, "click")).toBe(
+      "opened new tab b-3 at https://a.test/",
+    );
+    expect(describeInputEffect(tabOpened, "click")).toBe("opened a new tab at https://a.test/");
     expect(describeInputEffect({ kind: "focus" }, "key")).toBe(
       "no change seen within 500 ms, only focus moved to the element; the key may not have activated it",
     );

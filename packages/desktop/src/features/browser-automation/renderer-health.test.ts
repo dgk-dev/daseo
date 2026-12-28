@@ -4,6 +4,7 @@ import {
   RendererHealthMonitor,
   describeRendererHealth,
   type RendererHealthContents,
+  pagesInSameProcess,
 } from "./renderer-health.js";
 
 type Listener = (...args: unknown[]) => void;
@@ -164,5 +165,33 @@ describe("RendererHealthMonitor", () => {
     expect(describeRendererHealth("b-4", { state: "not_responding", since: 0 })).toContain(
       "Try browser_reload, or close the tab with browser_close_tab.",
     );
+  });
+});
+
+describe("pagesInSameProcess (delta 190)", () => {
+  const page = (id: number, pid: number, framePids: number[] = [], hostId?: number) => ({
+    id,
+    hostWebContents: hostId === undefined ? null : { id: hostId },
+    isDestroyed: () => false,
+    getOSProcessId: () => pid,
+    mainFrame: {
+      osProcessId: pid,
+      framesInSubtree: [pid, ...framePids].map((osProcessId) => ({ osProcessId })),
+    },
+  });
+
+  test("finds another tab and an iframe of another tab in the process, and no one else", () => {
+    const stuck = page(1, 100);
+    const sameSiteTab = page(2, 100);
+    const embedsIt = page(3, 200, [100]);
+    const other = page(4, 300, [301]);
+    expect(pagesInSameProcess(stuck, [stuck, sameSiteTab, embedsIt, other])).toEqual([
+      sameSiteTab,
+      embedsIt,
+    ]);
+    expect(pagesInSameProcess(stuck, [stuck, other])).toEqual([]);
+    // Electron lists a tab's frames under the app window it is embedded in, too.
+    const tab = page(5, 500, [], 9);
+    expect(pagesInSameProcess(tab, [tab, page(9, 900, [500])])).toEqual([]);
   });
 });

@@ -173,6 +173,12 @@ describe("NetworkCaptureBuffer", () => {
     expect(listing.droppedCount).toBe(3);
   });
 
+  it("counts requests dropped while they were still open (delta 190)", () => {
+    const buffer = new NetworkCaptureBuffer();
+    for (let index = 0; index < 503; index += 1) feed(buffer, [sent(`p${index}`)]);
+    expect(buffer.list({ maxEntries: 1 })).toMatchObject({ pendingCount: 500, droppedCount: 3 });
+  });
+
   it("keeps page headers, drops browser-managed ones, and redacts credentials", () => {
     const buffer = new NetworkCaptureBuffer();
     feed(buffer, [
@@ -915,6 +921,16 @@ describe("capture enrichment for export (delta 99)", () => {
       "x-total-count": "42",
       "set-cookie": `sid=${REDACTED}; Path=/\nlang=${REDACTED}`,
     });
+  });
+
+  it("a start on a running capture says how much it threw away, and whose it is (delta 190)", async () => {
+    const { capture } = captureWith({});
+    await expect(capture.start("agent-a")).resolves.toBeNull();
+    deliver(capture, [sent("a"), received("a"), finished("a"), sent("b")]);
+    expect(capture.startedBy).toBe("agent-a");
+    await expect(capture.start("agent-a")).resolves.toBe(2);
+    await capture.stop();
+    expect(capture.startedBy).toBeNull();
   });
 
   it("start clears kept bodies, sockets, and streams", async () => {

@@ -680,6 +680,8 @@ export const BrowserAutomationFillResultSchema = z.object({
   command: z.literal("fill"),
   browserId: BrowserAutomationBrowserIdSchema,
   ref: BrowserAutomationRefSchema,
+  /** Daseo delta 190: what the page made of the text, when it formats it (a phone number). */
+  holds: z.string().optional(),
 });
 
 /** Daseo delta 92: a file an agent tab downloaded into ~/Downloads/Daseo. */
@@ -705,6 +707,8 @@ export const BrowserAutomationTypeResultSchema = z.object({
   ref: BrowserAutomationRefSchema.optional(),
   x: z.number().optional(),
   y: z.number().optional(),
+  /** Daseo delta 190: what got the text as key presses, since it takes no text. */
+  keysTo: z.string().optional(),
 });
 
 export const BrowserAutomationKeypressResultSchema = z.object({
@@ -722,6 +726,13 @@ export const BrowserAutomationKeypressResultSchema = z.object({
 const BrowserAutomationNavigationStatusFields = {
   httpStatus: z.number().int().optional(),
   httpStatusText: z.string().optional(),
+  /**
+   * Daseo delta 190: the new page is in, but its document was still waiting when the answer went
+   * out; the files it waits for (a style sheet or script that never comes), the first few.
+   */
+  stillLoading: z.array(z.string()).optional(),
+  /** Daseo delta 190: the page did not answer, so its process was ended before it was loaded. */
+  restarted: z.boolean().optional(),
 };
 
 export const BrowserAutomationNavigateResultSchema = z.object({
@@ -766,6 +777,17 @@ export const BrowserAutomationScreenshotResultSchema = z.object({
    */
   followsPane: z
     .object({ width: z.number().int().positive(), height: z.number().int().positive() })
+    .optional(),
+  /**
+   * Daseo delta 190: a full page that is taller than the picture, in CSS pixels: too tall for one
+   * picture, or it grew while it was captured.
+   */
+  pageCut: z
+    .object({
+      pageHeight: z.number().int().positive(),
+      shownHeight: z.number().int().positive(),
+      reason: z.enum(["too_tall", "grew", "out_of_time"]),
+    })
     .optional(),
 });
 
@@ -835,6 +857,8 @@ export const BrowserAutomationLogsResultSchema = z.object({
   browserId: BrowserAutomationBrowserIdSchema,
   console: z.array(BrowserAutomationConsoleLogEntrySchema),
   network: z.array(BrowserAutomationNetworkLogEntrySchema),
+  /** Daseo delta 190: older console messages the tab no longer keeps. */
+  droppedConsoleCount: z.number().int().nonnegative().optional(),
 });
 
 export const BrowserAutomationEvaluateResultSchema = z.object({
@@ -844,6 +868,8 @@ export const BrowserAutomationEvaluateResultSchema = z.object({
   truncated: z.boolean(),
   /** Daseo delta 92: the page was still loading when this ran, so the DOM may be partial. */
   loading: z.boolean().optional(),
+  /** Daseo delta 190: a file chooser or picker the function opened, which was kept closed. */
+  note: z.string().optional(),
 });
 
 export const BrowserAutomationScrollResultSchema = z.object({
@@ -937,8 +963,10 @@ export const BrowserAutomationNetworkResultSchema = z.object({
   cursor: z.number().int().nonnegative().optional(),
   hasMore: z.boolean().optional(),
   pendingCount: z.number().int().nonnegative().optional(),
-  /** Completed requests dropped because the tab buffer was full. */
+  /** Requests dropped because the tab buffer was full. */
   droppedCount: z.number().int().nonnegative().optional(),
+  /** Daseo delta 190: start on a tab whose capture was running: the requests it threw away. */
+  clearedCount: z.number().int().nonnegative().optional(),
 });
 
 const NetworkExportCountSchema = z.number().int().nonnegative();
@@ -1229,6 +1257,8 @@ export const BrowserAutomationSettleResultSchema = z.object({
   domChangedMsAgo: z.number().int().nonnegative().optional(),
   /** False when the tab's requests could not be watched (no debugger), so only the DOM counted. */
   networkWatched: z.boolean().optional(),
+  /** Daseo delta 190: the files a document that is still loading waits for, the first few. */
+  stillLoading: z.array(z.string()).optional(),
   snapshot: BrowserAutomationSnapshotResultSchema.optional(),
   /** Why the asked-for snapshot is missing. */
   snapshotError: z.string().optional(),
@@ -1308,7 +1338,7 @@ export const BrowserAutomationTabEventSchema = z.object({
   browserId: z.string(),
   timestamp: z.number(),
   url: z.string().optional(),
-  /** popup_opened: the popup's own browserId. */
+  /** The new popup's or (delta 190) tab's own browserId. */
   popupBrowserId: z.string().optional(),
   download: BrowserAutomationDownloadSchema.optional(),
 });

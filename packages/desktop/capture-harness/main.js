@@ -509,7 +509,7 @@ async function captureFullPageSequence(contents) {
     attachedHere = true;
   }
   try {
-    return await captureFullPage({
+    const { image } = await captureFullPage({
       executeJavaScript: (script) =>
         withTimeout(contents.executeJavaScript(script, true), "full-page guest script"),
       sendDebugCommand: (method, params) =>
@@ -520,6 +520,7 @@ async function captureFullPageSequence(contents) {
       createImageFromBitmap: (bitmap, size) =>
         nativeImage.createFromBitmap(Buffer.from(bitmap), { ...size, scaleFactor: 1 }),
     });
+    return image;
   } finally {
     if (attachedHere && contents.debugger.isAttached()) {
       contents.debugger.detach();
@@ -4313,7 +4314,9 @@ async function verifyCrossOriginSnapshot({ harness, check }) {
   });
   const refOf = (line) => {
     const escaped = line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`${escaped} \\[ref=(@(?:f\\d+)?e\\d+)\\]`).exec(snapshot)?.[1] ?? null;
+    return (
+      new RegExp(`${escaped} \\[(?:[^\\]]* )?ref=(@(?:f\\d+)?e\\d+)\\]`).exec(snapshot)?.[1] ?? null
+    );
   };
   const refs = {
     name: refOf('textbox "Name on order"'),
@@ -6509,12 +6512,12 @@ async function verifyClickEffectToggle(fixture) {
   );
 }
 
-// A form post whose response takes 1.5 s and a link: the navigation is named as soon as it
-// starts. A submit the page cancels is named after the window.
+// A form post whose response takes 1.5 s and a link: the click answers when the new page is in
+// (delta 175). A submit the page cancels is named after the window.
 async function verifyClickEffectNavigations(fixture) {
   let refOf = await fixture.open();
   const post = await fixture.click(refOf('button "Slow post"'));
-  fixture.record("slow post click effect", /navigation/.test(post.effect) && post.ms < 1_000, {
+  fixture.record("slow post click effect", /navigation/.test(post.effect) && post.ms < 3_000, {
     ms: post.ms,
     effect: post.effect,
   });

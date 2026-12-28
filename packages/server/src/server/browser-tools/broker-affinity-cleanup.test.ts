@@ -24,7 +24,7 @@ function createHarness(): Harness {
   let now = 1_000_000;
   let index = 0;
   const broker = new BrowserToolsBroker({
-    defaultTimeoutMs: 5_000,
+    timeLimitMs: () => 5_000,
     createRequestId: () => `req-${++index}`,
     strandedTabTtlMs: 30 * 60_000,
     now: () => now,

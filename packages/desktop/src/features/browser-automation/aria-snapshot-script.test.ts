@@ -274,7 +274,7 @@ describe("ARIA snapshot script with iframes", () => {
 
     expect(await engine.fill({ browserId: "browser-1", page: page(), ref, value: "x" })).toEqual({
       ok: false,
-      reason: "stale_ref",
+      reason: "stale",
     });
   });
 
@@ -316,7 +316,7 @@ describe("ARIA snapshot script with iframes", () => {
 
     expect(result.truncated).toBe(true);
     expect(result.stats.nodeCount).toBe(1500);
-    expect(result.snapshot).toContain('- text: "Snapshot truncated."');
+    expect(result.snapshot).toContain('- text: "Snapshot truncated. It read 1,500 nodes');
   });
 });
 
@@ -992,6 +992,310 @@ describe("field values in snapshots (delta 175)", () => {
     render(COUNTRIES);
     await choose("KR", false);
     expect(await snapshot()).toMatch(/- combobox "Country" \[filled=true [^\]]*\]/);
+  });
+});
+
+describe("what a person sees and can press (delta 190)", () => {
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const originalScroll = Element.prototype.scrollIntoView;
+  let engine: BrowserSnapshotEngine;
+
+  beforeEach(() => {
+    Element.prototype.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, top: 0, left: 0, right: 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    Element.prototype.scrollIntoView = () => undefined;
+    engine = new BrowserSnapshotEngine();
+    forgetPage();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Element.prototype.getBoundingClientRect = originalRect;
+    Element.prototype.scrollIntoView = originalScroll;
+    forgetPage();
+  });
+
+  /** What a new document has: no body content and none of the scripts' state on the window. */
+  function forgetPage(): void {
+    document.body.innerHTML = "";
+    for (const key of [
+      "paseo.browser-automation",
+      "paseo.browser-automation.insertions",
+      "paseo.browser-automation.field-writes",
+    ]) {
+      delete (window as unknown as Record<symbol, unknown>)[Symbol.for(key)];
+    }
+  }
+
+  function render(html: string): void {
+    document.head.innerHTML = `<title>Fixture</title><style>${INLINE_STYLE}</style>`;
+    document.body.innerHTML = html;
+  }
+
+  async function snapshot(scopeRef?: string) {
+    const target = { browserId: "b", page: page(), ...(scopeRef ? { scopeRef } : {}) };
+    const result = await engine.snapshotScoped(target);
+    return "ok" in result ? result : result.snapshot;
+  }
+
+  async function find(name: string) {
+    const query = { role: null, name, exact: false, pattern: null, limit: 10 };
+    return (await engine.find({ browserId: "b", page: page(), query })).matches;
+  }
+
+  const refIn = (text: unknown, name: string) =>
+    new RegExp(`"${name}"[^\\n]*ref=(@e\\d+)`).exec(String(text))?.[1] ?? "";
+
+  function elementOf(ref: string): Element | null {
+    const target = engine.resolveRefTarget({ browserId: "b", ref, page: page() });
+    return "ok" in target ? null : ((0, eval)(target.elementExpression) as Element | null);
+  }
+
+  it("walks on to a visible element inside a hidden one (A1)", async () => {
+    render(
+      '<div style="visibility:hidden">Hidden text<img alt="x"><div role="dialog" aria-label="Fluent" style="visibility:visible"><button>Go</button></div><button>Hidden button</button></div><div style="display:none"><button style="visibility:visible">Never</button></div>',
+    );
+    const text = await snapshot();
+    expect(text).toMatch(
+      /^- document "Fixture"\n {2}- dialog "Fluent"\n {4}- button "Go" \[ref=@e1\]$/,
+    );
+    expect(await find("go")).toHaveLength(1);
+    expect(await find("hidden")).toHaveLength(0);
+  });
+
+  it("names a button or link by its picture, once (A6)", async () => {
+    render(
+      '<button><img alt="Basket"></button><a href="/tee"><img alt="Heavy Tee"><span>Heavy Tee</span></a><a href="/s"><img alt="Sale"> 30%</a><div tabindex="0" data-href="/c"><img alt="A long description of the picture on this card, which nobody needs twice">Winter card</div><input type="image" alt="Search"><button><img alt=""></button>',
+    );
+    const text = await snapshot();
+    expect(text).toContain('- button "Basket" [ref=');
+    expect(text).toContain('- link "Heavy Tee" [ref=');
+    expect(text).toContain('- link "Sale 30%" [ref=');
+    expect(text).toContain('- button "Search" [ref=');
+    expect(text).toContain('- generic "Winter card" [ref=');
+  });
+
+  it("reads a layout table as its text (A6)", async () => {
+    render(
+      '<table role="presentation"><tbody><tr><td>Laid out</td></tr></tbody></table><table><tbody><tr><td>Data</td></tr></tbody></table>',
+    );
+    const text = String(await snapshot());
+    expect(text).toContain('\n  - text: "Laid out"');
+    expect(text.match(/- cell/g)).toHaveLength(1);
+  });
+
+  it("leaves out the closed part of details and skipped content (A7)", async () => {
+    render(
+      '<details><summary>More</summary>Loose<button>Closed</button></details><details open><summary>Less</summary><button>Opened</button></details><div id="cv"><button>Skipped</button></div>',
+    );
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+      element.id === "cv"
+        ? new Proxy(computed(element), {
+            get: (style, key) => (key === "contentVisibility" ? "hidden" : Reflect.get(style, key)),
+          })
+        : computed(element),
+    );
+    const text = await snapshot();
+    expect(text).toContain('- button "More"');
+    expect(text).toContain('- button "Opened"');
+    expect(text).not.toMatch(/Loose|Closed|Skipped/);
+    expect(await find("closed")).toHaveLength(0);
+  });
+
+  it("keeps a control in the first legend of a disabled fieldset enabled (A13)", async () => {
+    render(
+      '<fieldset disabled><legend><button>Toggle</button></legend><button>Send</button></fieldset><x-button role="button" disabled>Custom</x-button>',
+    );
+    const text = await snapshot();
+    expect(text).toMatch(/- button "Toggle" \[ref=/);
+    expect(text).toContain('- button "Send" [disabled=true]');
+    expect(text).toContain('- button "Custom" [disabled=true]');
+  });
+
+  it("never gives a number of one document to an element of the next (A14)", async () => {
+    render("<button>Cancel A</button><button>Other A</button>");
+    const old = refIn(await snapshot(), "Cancel A");
+    expect(old).toBe("@e1");
+
+    forgetPage();
+    render("<button>Pay B</button>");
+    expect(elementOf(old)).toBeNull();
+    const [found] = await find("Pay B");
+    expect(found?.ref).toBe("@e3");
+    expect(elementOf(old)).toBeNull();
+    expect(elementOf("@e3")).toBe(document.querySelector("button"));
+
+    // A navigation command drops the tab's refs, not its count.
+    engine.clearBrowser("b");
+    forgetPage();
+    render("<button>Third C</button>");
+    expect(await snapshot()).toContain('- button "Third C" [ref=@e4]');
+    expect(elementOf(old)).toBeNull();
+    expect(elementOf("@e3")).toBeNull();
+  });
+
+  it("starts a scoped snapshot at its element and keeps every other ref (A15)", async () => {
+    const rows = Array.from({ length: 1600 }, (_, index) => `<p>row ${index}</p>`).join("");
+    render(
+      `<button>First</button>${rows}<table><tbody><tr aria-selected="false" tabindex="0"><td>Late <button>Buy</button></td></tr></tbody></table>`,
+    );
+    const first = refIn(await snapshot(), "First");
+    const row = (
+      await engine.find({
+        browserId: "b",
+        page: page(),
+        query: { role: "row", name: null, exact: false, pattern: null, limit: 1 },
+      })
+    ).matches[0]?.ref;
+    expect(await snapshot(row)).toMatch(
+      /^- row "Late Buy" \[selected=false ref=@e2\]\n {2}- cell\n {4}- text: "Late"\n {4}- button "Buy" \[ref=@e3\]$/,
+    );
+    for (const ref of [first, row ?? "", "@e3"]) expect(elementOf(ref)).not.toBeNull();
+
+    expect(await snapshot("@e99")).toEqual({ ok: false, reason: "stale_ref" });
+    (document.querySelector("table") as HTMLElement).style.display = "none";
+    expect(await snapshot(row)).toEqual({ ok: false, reason: "stale_ref" });
+    expect(elementOf(first)).not.toBeNull();
+  });
+
+  it("keeps the refs when a snapshot fails half way (A15)", async () => {
+    render("<button>Save</button>");
+    const ref = refIn(await snapshot(), "Save");
+    const failing = document.createElement("p");
+    failing.getBoundingClientRect = () => {
+      throw new Error("page broke");
+    };
+    document.body.prepend(failing);
+    await expect(snapshot()).rejects.toThrow("page broke");
+    expect(elementOf(ref)).toBe(document.querySelector("button"));
+  });
+
+  it("says what a cut snapshot read, and the iframes it did not (A16)", async () => {
+    const rows = Array.from({ length: 1600 }, (_, index) => `<p>row ${index}</p>`).join("");
+    render(`<button>First</button>${rows}<iframe title="Card form"></iframe>`);
+    const note = String(await snapshot())
+      .split("\n")
+      .at(-1);
+    expect(note).toMatch(
+      /^- text: "Snapshot truncated\. It read 1,500 nodes of about 1,60\d elements and gave 1 refs\. browser_find with a role or name searches the whole page and gives refs; .* Iframes not read: Card form\."$/,
+    );
+  });
+
+  it("sees a dialog whose own element is hidden and whose surface is not (A1)", async () => {
+    render('<button id="go">Go</button>');
+    const open = () => {
+      const shell = document.createElement("div");
+      shell.setAttribute("role", "dialog");
+      shell.setAttribute("aria-label", "Shell");
+      shell.setAttribute("style", "visibility:hidden");
+      shell.innerHTML = '<div style="visibility:visible">Surface</div>';
+      document.body.append(shell);
+    };
+    document.getElementById("go")?.addEventListener("click", open);
+    const expression = "document.getElementById('go')";
+    const observed = await observeInputEffect({
+      page: page(),
+      elementExpression: expression,
+      signals: {},
+      windowMs: 50,
+      dispatch: () => dispatchFocusIsolatedClick(page(), expression, { x: 5, y: 5 }),
+    });
+    expect(observed.effect).toMatchObject({ kind: "overlay", role: "dialog", name: "Shell" });
+
+    render(
+      '<button id="go">Go</button><div role="menu" id="menu" style="visibility:hidden"><p style="visibility:hidden">Item</p></div>',
+    );
+    const show = () => {
+      (document.querySelector("#menu p") as HTMLElement).style.visibility = "visible";
+    };
+    document.getElementById("go")?.addEventListener("click", show);
+    const shown = await observeInputEffect({
+      page: page(),
+      elementExpression: expression,
+      signals: {},
+      windowMs: 50,
+      dispatch: () => dispatchFocusIsolatedClick(page(), expression, { x: 5, y: 5 }),
+    });
+    expect(shown.effect).toMatchObject({ kind: "overlay", role: "menu" });
+  });
+
+  describe("a fill says what the field did with the text", () => {
+    async function fill(html: string, value: string, valueVisible = true) {
+      render(html);
+      const ref = /ref=(@e\d+)/.exec(String(await snapshot()))?.[1] ?? "";
+      return engine.fill({ browserId: "b", page: page(), ref, value, valueVisible });
+    }
+    const field = () => document.querySelector("input, textarea, select") as HTMLInputElement;
+
+    it("refuses a read-only field and a text over maxlength, and leaves them alone", async () => {
+      expect(await fill('<input readonly value="keep">', "x")).toEqual({
+        ok: false,
+        reason: "read_only",
+      });
+      expect(field().value).toBe("keep");
+      expect(await fill('<input maxlength="5">', "1234567")).toEqual({
+        ok: false,
+        reason: "too_long",
+        limit: 5,
+      });
+      expect(field().value).toBe("");
+      expect(await fill('<input maxlength="5">', "12345")).toEqual({ ok: true });
+    });
+
+    it.each([
+      ['<input type="number">', "abc", ""],
+      ['<input type="date">', "28/12/2026", ""],
+      ['<input type="range" max="100">', "500", "100"],
+      ['<input type="color">', "#zzz", "#000000"],
+      ['<input oninput="this.value=this.value.slice(0, 3)">', "abcdef", "abc"],
+    ])("%s rejects %s and holds %j", async (html, value, holds) => {
+      expect(await fill(html, value)).toEqual({ ok: false, reason: "rejected", holds });
+    });
+
+    it.each([
+      ["<input oninput=\"this.value='010-1234-5678'\">", "01012345678", "010-1234-5678"],
+      ['<input oninput="this.value=this.value.toUpperCase()">', "save10", "SAVE10"],
+      ['<input type="color">', "#FF8800", "#ff8800"],
+    ])("%s only formats %s", async (html, value, holds) => {
+      expect(await fill(html, value)).toEqual({ ok: true, holds });
+    });
+
+    it("reads the field after a microtask, where frameworks put a value back", async () => {
+      render("<input>");
+      const ref = /ref=(@e\d+)/.exec(String(await snapshot()))?.[1] ?? "";
+      const undo = () => {
+        field().value = "";
+      };
+      field().addEventListener("input", queueMicrotask.bind(null, undo));
+      expect(
+        await engine.fill({ browserId: "b", page: page(), ref, value: "x", valueVisible: true }),
+      ).toEqual({ ok: false, reason: "rejected", holds: "" });
+    });
+
+    it("never says what a snapshot would hide", async () => {
+      const putsBack = `<input value="sk-live-1" oninput="this.value='sk-live-1'">`;
+      expect(await fill(putsBack, "hello")).toEqual({ ok: false, reason: "rejected" });
+      const cuts = 'oninput="this.value=this.value.slice(0, 3)"';
+      expect(await fill(`<input type="password" ${cuts}>`, "abcdef")).toEqual({
+        ok: false,
+        reason: "rejected",
+      });
+      expect(await fill(`<input ${cuts}>`, "abcdef", false)).toEqual({
+        ok: false,
+        reason: "rejected",
+      });
+    });
+
+    it("touches nothing that is no text field", async () => {
+      expect(await fill("<button>Send</button>", "x")).toEqual({ ok: false, reason: "rejected" });
+      expect(document.querySelector("button")?.textContent).toBe("Send");
+      expect(await fill('<input type="checkbox">', "true")).toMatchObject({ reason: "rejected" });
+      expect(await fill("<select><option>KR</option></select>", "JP")).toMatchObject({
+        reason: "rejected",
+      });
+      expect(field().value).toBe("KR");
+    });
   });
 });
 

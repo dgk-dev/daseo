@@ -184,6 +184,14 @@ export function getBrowserRegistrationStage(browserId: string): BrowserRegistrat
   return registrationsByBrowserId.get(browserId)?.stage ?? null;
 }
 
+/** Whether the tab has a webview that main does not know yet. */
+export function isBrowserRegistering(browserId: string): boolean {
+  const stage = getBrowserRegistrationStage(browserId);
+  return (
+    stage === "waiting-for-attach" || stage === "waiting-for-identity" || stage === "registering"
+  );
+}
+
 function registerBrowserWhenAttached(
   webview: BrowserWebviewElement,
   identity: BrowserWebviewIdentity & { requestedUrl?: string | null },
@@ -552,6 +560,10 @@ export function presentBrowserWebview(
   surface.style.display = "flex";
   surface.style.visibility = "visible";
   clearResidentWebviewParkingStyle(webview);
+  if (!reportedPresentationByBrowserId.get(normalizedBrowserId)) {
+    // Delta 190: a parked tab may be squeezed for a picture (automation/whole-tab-drawing.ts).
+    webview.style.transform = "";
+  }
   applyBrowserWebviewDimensions(
     webview,
     viewport.mode === "responsive"

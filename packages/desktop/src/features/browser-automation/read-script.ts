@@ -72,17 +72,29 @@ ${READ_PAGE_SOURCE}
 const READ_PAGE_SOURCE = String.raw`
   const SKIPPED_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'OBJECT', 'EMBED', 'CANVAS',
-    'VIDEO', 'AUDIO', 'SOURCE', 'TRACK', 'MAP', 'INPUT', 'TEXTAREA', 'DIALOG'
+    'VIDEO', 'AUDIO', 'SOURCE', 'TRACK', 'MAP', 'INPUT', 'TEXTAREA'
   ]);
   const KEPT_ATTRIBUTES = ['id', 'class', 'role', 'alt', 'colspan', 'rowspan', 'start', 'align'];
   const SECTIONING_TAGS = new Set(['ARTICLE', 'ASIDE', 'MAIN', 'NAV', 'SECTION']);
   const PAGE_LANDMARK_ROLES = new Set(['banner', 'contentinfo', 'navigation', 'complementary']);
   const inert = document.implementation.createHTMLDocument('');
 
-  function isHidden(element) {
-    if (element.hasAttribute('hidden') || element.getAttribute('aria-hidden') === 'true') return true;
+  // The snapshot's rule (visibilityFor), so the text read is the text a person sees: false leaves the
+  // element out whole, 'hidden' only its own text.
+  function shownAs(element) {
+    if (element.hasAttribute('hidden') || element.getAttribute('aria-hidden') === 'true') return false;
+    if (element.nodeName === 'DIALOG' && !element.hasAttribute('open')) return false;
+    return visibilityFor(element) || (awaitsScroll(element) ? 'box' : false);
+  }
+
+  // Pages keep a section transparent until it is scrolled to, then fade it in. Below the window that
+  // is text a person will see; within it, transparent text is text nobody sees.
+  function awaitsScroll(element) {
     const style = styleOf(element);
-    return style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse';
+    if (style.display === 'none' || hiddenByVisibility(style) || opacityOf(style) !== 0) return false;
+    const view = element.ownerDocument.defaultView || window;
+    const rect = element.getBoundingClientRect();
+    return rect.height > 0 && rect.top >= view.innerHeight;
   }
 
   // Page-level landmarks as HTML-AAM maps them: nav is always navigation, header
@@ -135,6 +147,18 @@ const READ_PAGE_SOURCE = String.raw`
     return paragraph;
   }
 
+  // Readability would drop an open dialog from the article, so 'main' reads it on its own.
+  let dialogsApart = false;
+
+  function openDialogs() {
+    return Array.from(document.querySelectorAll('dialog[open]'))
+      .filter((dialog) => isReached(dialog, null) && !dialog.parentElement.closest('dialog[open]'))
+      .map((dialog) => markdownOf(cleanCopy(dialog, false)))
+      .filter(Boolean)
+      .map((text) => 'Open dialog:\n\n' + text + '\n\n---\n\n')
+      .join('');
+  }
+
   // A copy of the rendered tree in an inert document: hidden elements, scripts,
   // and media are left out, open shadow roots and same-origin frames are inlined,
   // links carry absolute URLs, and images keep only their alt text.
@@ -143,11 +167,17 @@ const READ_PAGE_SOURCE = String.raw`
     if (!isElement(node)) return null;
     const tag = node.tagName.toUpperCase();
     if (SKIPPED_TAGS.has(tag) || node.namespaceURI === 'http://www.w3.org/2000/svg') return null;
-    if (isHidden(node)) return null;
+    const shown = shownAs(node);
+    if (!shown || (tag === 'DIALOG' && dialogsApart)) return null;
     if (context.stripLandmarks && isPageLandmark(node, context.insideSectioning)) return null;
     if (tag === 'IFRAME' || tag === 'FRAME') return frameNode(node);
+    if (shown === 'hidden') {
+      const visible = inert.createElement('div');
+      appendChildren(visible, renderedChildren(node).filter(isElement), context);
+      return visible.childNodes.length > 0 ? visible : null;
+    }
     if (tag === 'SELECT') return selectSummary(node);
-    const copy = inert.createElement(isHtmlElement(node) ? node.tagName.toLowerCase() : 'span');
+    const copy = inert.createElement(tag === 'DIALOG' ? 'div' : isHtmlElement(node) ? node.tagName.toLowerCase() : 'span');
     for (const name of KEPT_ATTRIBUTES) {
       const value = node.getAttribute(name);
       if (value !== null) copy.setAttribute(name, value);
@@ -505,12 +535,14 @@ const READ_PAGE_SOURCE = String.raw`
         if (isProductPage()) {
           mainFallback = 'product_page';
         } else {
+          dialogsApart = true;
           article = articleOf(cleanCopy(null, false));
+          dialogsApart = false;
           if (!article) mainFallback = 'no_article';
         }
       }
       scope = article ? 'main' : 'page';
-      body = markdownOf(article || cleanCopy(null, true));
+      body = article ? openDialogs() + markdownOf(article) : markdownOf(cleanCopy(null, true));
     }
     const structured = element ? '' : structuredDataBlock();
     return {

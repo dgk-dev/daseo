@@ -146,6 +146,8 @@ export interface DesktopBrowserNewTabRequestEvent {
   workspaceId?: string;
   /** Delta 187: an agent's input made the page open it; it opens in the background. */
   byAgent?: boolean;
+  /** Delta 190: the id the new tab gets, which the agent's click has already reported. */
+  newBrowserId?: string;
 }
 
 export interface DesktopAttachedBrowserRegistration {

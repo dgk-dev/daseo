@@ -5416,6 +5416,53 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Key files:** `packages/app/src/screens/workspace/workspace-screen.tsx`,
        `components/app-surface-frame.tsx`, `stores/panel-store/{state,index}.ts`.
 
+187. **An agent reaches every control a person can see, presses nothing it was not shown, and gets the
+     whole picture** (delta 190) — PO 2026-12-28: "daseo browser 버그나 엣지케이스나 고쳐야 되는거
+     싹다 고쳐줘". The audit drove the installed 0.5.207 with torture pages
+     (`~/.pi/agent/plans/-Users-ddgk/data/browser-audit-20261228/`) and read 14,000 calls of two
+     weeks: 473 times in six days an agent pressed or filled with page code instead of the tools.
+     - **Refs.** Numbers only go up, per tab and per frame, whatever document is loaded. Until then a
+       frame that loaded another page started again at `@f1e1`, and an old "Cancel A" pressed "Pay
+       B". A snapshot with `ref` starts at that element and leaves every other ref alone; it used to
+       walk the capped page, answer "stale" for a ref `browser_find` had just given, and throw the
+       good refs away. A failed snapshot changes no ref.
+     - **Seen.** A `visibility:hidden` element's visible children (Fluent UI dialogs), styled opacity-0
+       checkboxes, radios, file inputs and selects when something is drawn for them, unrendered ones
+       through their label, links without a box of their own, image-map areas. Not seen: the closed
+       part of `<details>`, `content-visibility:hidden`, a transparent control with nothing drawn for
+       it. `inert=true` marks what lies behind a dialog; it has no ref and an old one is refused.
+     - **Pressed.** When the middle is covered, other points of the visible part are tried, line by
+       line for a wrapped link; an element covered everywhere still fails and names the cover. A
+       checkbox under its own styling is pressed through its label. What never stands still is
+       clicked by page events after the wait, and the text says so. A page-made click carries point,
+       keys and count.
+     - **Pictures.** Chromium draws an embedded page only as far as the app window reaches plus 30%, so
+       a tab larger than that was cut without a word (1280x1500 came as 1280x1365) or squeezed. The
+       tab is drawn whole for the picture (`whole-tab-drawing.ts`): a transform behind the 1x1 parked
+       surface, and a still of the surface when the tab is open in a pane. A picture that is not whole
+       fails. A full page is taken at its height at the start; one too tall for the bitmap limit, or
+       too slow for the 30 s, is cut and the text says where and why. What is fixed or sticky is judged per tile, so a header that turns
+       fixed on scroll does not repeat over the content; a fixed `::before` or CSS background still
+       can. PNG encoding left the main process's thread.
+     - **Time.** `time-limits.ts` in the protocol package is the one table: the desktop ends each
+       command at its limit, the daemon's is always longer. A page whose style sheet or script never
+       comes is answered after 10 s as it is, naming the file.
+     - **Dead tab.** Reload and navigate end the process of a page whose script never ends and load
+       again. When another tab lives in that process it is not ended: the normal load is tried, and
+       only when no page comes does the command fail, naming that tab.
+     - **Truth.** `browser_fill` reads the field back: read-only, over `maxlength`, or not taken fails
+       (pi-local reads the words "read-only" and "at most N"). `browser_type` puts the caret at the end.
+       Text without a ref no longer lands in the field that had the focus before (Chromium inserts at
+       the last text selection). A navigate right after new_tab is not answered with the tab's first
+       page (1 of 80 before). An unknown key name fails. A second agent cannot wipe a running network
+       capture. A download is still found after a wait that ran out. A new tab's id is in the click's answer.
+     - **The owner's screen.** No file chooser, date or colour picker, select list or suggestion list
+       opens from an agent's click, key, text or page code.
+     - **Key files:** `packages/desktop/src/features/browser-automation/{aria-snapshot-script,snapshot-engine,actionability,full-page-capture,pinned-elements,file-chooser,renderer-health,service}.ts`,
+       `packages/app/src/desktop/browser/automation/whole-tab-drawing.ts`,
+       `packages/protocol/src/browser-automation/time-limits.ts`,
+       `packages/desktop/e2e/browser-pictures.electron.mjs`.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { compileFunction } from "node:vm";
@@ -30,6 +31,14 @@ import {
   BROWSER_AUTOMATION_SNAPSHOT_SETTLE_TIMEOUT_MS,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import {
+  BROWSER_FULL_PAGE_CAPTURE_LIMIT_MS,
+  BROWSER_NAVIGATION_COMMIT_LIMIT_MS,
+  BROWSER_NAVIGATION_PAGE_LIMIT_MS,
+  BROWSER_PAGE_FUNCTION_LIMIT_MS,
+  BROWSER_VIEWPORT_CAPTURE_LIMIT_MS,
+  BROWSER_WAIT_DEFAULT_MS,
+} from "@getpaseo/protocol/browser-automation/time-limits";
+import {
   waitForActionableRefTarget,
   waitForActionableTarget,
   type ActionabilityResult,
@@ -45,11 +54,24 @@ import {
   readyForPress,
   type RealPress,
 } from "./element-press.js";
-import type { FileChoice } from "./file-chooser.js";
+import {
+  describeKeptPicker,
+  endPickerGuard,
+  pickerValueForm,
+  withPickersClosed,
+  type FileChoice,
+  type FileChooserHold,
+  type KeptPicker,
+} from "./file-chooser.js";
 import { dispatchFocusIsolatedClick, dispatchFocusIsolatedDrag } from "./focus-isolated-input.js";
 import type { ScreencastFramePayload, ScreencastOptions } from "./screencast.js";
 import { planStreamInputCdpSteps } from "./stream-input.js";
-import { FullPageCaptureUnsupportedError } from "./full-page-capture.js";
+import {
+  FullPageCaptureUnsupportedError,
+  hasWholeSize,
+  TabPartlyDrawnError,
+  type FullPageCapture,
+} from "./full-page-capture.js";
 import type { TabLoadingInfo } from "./load-tracker.js";
 import type { NetworkCaptureControl } from "./network-capture.js";
 import {
@@ -79,8 +101,14 @@ import {
   type NavigationEnd,
 } from "./input-effect.js";
 import { watchPageSettle, type PageSettleWatch } from "./page-settle.js";
-import { runRequestedNavigation } from "./requested-navigation.js";
 import {
+  PENDING_FILES_SCRIPT,
+  readPendingFiles,
+  runRequestedNavigation,
+  type RequestedNavigationOutcome,
+} from "./requested-navigation.js";
+import {
+  type BrowserFillResult,
   type BrowserSelectFailure,
   BrowserSnapshotEngine,
   type BrowserRefTarget,
@@ -89,10 +117,15 @@ import {
 import { FIELD_WRITES_SOURCE } from "./aria-snapshot-script.js";
 import {
   armTypedValueScript,
+  EDITOR_WAIT_MS,
   KEYS_WAIT_MS,
+  readEditorScript,
   readTypedOutcome,
+  characterWithoutKey,
+  FOCUS_WITHOUT_TEXT_SCRIPT,
   takesTextScript,
   TEXT_WAIT_MS,
+  type TypedOutcome,
 } from "./typed-value.js";
 import {
   FOCUSED_FRAME_SCRIPT,
@@ -107,6 +140,8 @@ import {
   dispatchTrustedHover,
   dispatchTrustedKey,
   isActivationKey,
+  KEY_NAME_HELP,
+  readKeyName,
   dispatchTrustedScroll,
   planHover,
   type CdpInputStep,
@@ -131,7 +166,21 @@ export interface TabContents {
   goForward(): void;
   reload(): void;
   capturePage(options?: TabCapturePageOptions): Promise<TabImage>;
-  captureFullPage?(options?: { signal?: AbortSignal }): Promise<TabImage>;
+  captureFullPage?(options?: {
+    signal?: AbortSignal;
+    budgetMs?: number;
+  }): Promise<TabFullPageCapture>;
+  /**
+   * Delta 190: ends the page's process when the page does not answer, so that it can be loaded
+   * again. `shared` names what else lives in that process, and nothing was ended.
+   */
+  restartIfStuck?(): Promise<
+    { kind: "answering" | "restarted" } | { kind: "shared"; with: string }
+  >;
+  /** Delta 190: whether the page answers a trivial script in time. */
+  answers?(timeoutMs: number): Promise<boolean>;
+  /** The page's zoom, as the person set it; 1 when absent. */
+  getZoomFactor?(): number;
   invalidate(): void;
   /** Runs a pixel capture with the tab producing frames (upstream #4646). */
   withFrameProduction<T>(capture: () => Promise<T>): Promise<T>;
@@ -142,6 +191,8 @@ export interface TabContents {
   ): Promise<void>;
   stopScreencast?(): Promise<void>;
   getConsoleMessages?(): BrowserAutomationConsoleLogEntry[];
+  /** Delta 190: older messages the tab's list no longer holds. */
+  getDroppedConsoleCount?(): number;
   /** Daseo delta 93: the tab's page-dialog owner (page-dialogs.ts). */
   pageDialogs?: TabPageDialogs;
   sendDebugCommand?(command: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -149,6 +200,8 @@ export interface TabContents {
   realPress?: RealPress;
   /** Daseo delta 187: presses a control and answers the file chooser it opens. */
   chooseFiles?(files: string[], press: () => Promise<boolean>): Promise<FileChoice>;
+  /** Daseo delta 190: file choosers are handed over instead of shown until the hold is released. */
+  holdFileChoosers?(): Promise<FileChooserHold>;
   /** Daseo delta 187: input steps into a frame of another process, in its own coordinates. */
   sendFrameSteps?(frameId: number, steps: CdpInputStep[]): Promise<void>;
   /**
@@ -163,6 +216,8 @@ export interface TabContents {
    * included), and when the tab opens a popup, a tab, or a download; each returns an unsubscribe.
    */
   onMainFrameNavigationStarted?(listener: (url: string, sameDocument: boolean) => void): () => void;
+  /** Daseo delta 190: a server redirect of the main frame's navigation; returns an unsubscribe. */
+  onMainFrameRedirected?(listener: (url: string) => void): () => void;
   /** Daseo delta 123: main-frame did-fail-load (URL, net error code, its name); returns an unsubscribe. */
   onMainFrameLoadFailed?(
     listener: (url: string, errorCode: number, errorDescription: string) => void,
@@ -222,9 +277,13 @@ export interface TabImage {
   getSize(): { width: number; height: number };
 }
 
+export type TabFullPageCapture = Pick<FullPageCapture, "pageCut" | "encodePng"> & {
+  image: TabImage;
+};
+
 export interface TabCapturePageOptions {
   stayHidden?: boolean;
-  /** CSS-pixel area of the viewport to capture; the whole viewport when absent. */
+  /** Area of the viewport to capture, in window pixels; the whole viewport when absent. */
   rect?: { x: number; y: number; width: number; height: number };
 }
 
@@ -252,24 +311,23 @@ export type AutomationCommandPayload = BrowserAutomationExecuteResponse["payload
 type FailurePayload = Extract<AutomationCommandPayload, { ok: false }>;
 
 const defaultSnapshotEngine = new BrowserSnapshotEngine();
-const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
 const WAIT_POLL_INTERVAL_MS = 25;
-// back/forward/reload wait this long for the main frame to commit so they can report its HTTP
-// status; a navigation still waiting for its response after that returns without one.
-const NAVIGATION_COMMIT_WAIT_MS = 10_000;
 // Delta 175: shorter for a click or key, which may have waited for its element first; together they
 // must stay inside the broker's 15 s, or an input that went through would be reported as failed.
 const INPUT_NAVIGATION_COMMIT_WAIT_MS = 5_000;
 const ERR_ABORTED = -3;
-const PIXEL_CAPTURE_TIMEOUT_MS = 5_000;
-const FULL_PAGE_CAPTURE_TIMEOUT_MS = 30_000;
 const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
 // A tab just woken from frozen or throttled may still show its last surface. Waiting for two
 // animation frames lets pending DOM updates paint first. Best effort: a page whose frames never
 // arrive (a hidden window) still gets the invalidate-and-retry capture it always had.
 const PIXEL_CAPTURE_PAINT_WAIT_MS = 1_000;
-const WAIT_FOR_PAINT_SCRIPT =
-  "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))";
+const VIEWPORT_SIZE_SOURCE =
+  "[innerWidth, innerHeight, visualViewport ? visualViewport.scale : 1, devicePixelRatio]";
+const WAIT_FOR_PAINT_SCRIPT = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(${VIEWPORT_SIZE_SOURCE}))))`;
+// How long a picture may stay cut before it fails: the app draws a tab larger than its window whole
+// from the moment the picture is asked for (delta 190).
+const WHOLE_PICTURE_WAIT_MS = 2_000;
+const WHOLE_PICTURE_RETRY_MS = 30;
 const SCREENSHOT_NO_FRAME_MESSAGE = "The tab has not painted yet. Retry the screenshot.";
 const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
 const MAX_EVALUATE_RESULT_JSON_LENGTH = 80_000;
@@ -638,19 +696,50 @@ function isKnownNoFrameCaptureError(error: unknown): boolean {
   );
 }
 
-async function waitForPaint(contents: TabContents, deadline: number): Promise<void> {
+/** The tab's viewport: its size in window pixels, and how many a picture may have for each. */
+interface TabViewport {
+  width: number;
+  height: number;
+  zoom: number;
+  pixelRatio: number;
+}
+
+function readTabViewport(contents: TabContents, value: unknown): TabViewport | null {
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "number" && entry > 0)) {
+    return null;
+  }
+  const [innerWidth, innerHeight, pageScale, devicePixelRatio] = value as number[];
+  if (!innerWidth || !innerHeight || !pageScale || !devicePixelRatio) return null;
+  const zoom = contents.getZoomFactor?.() ?? 1;
+  return {
+    width: innerWidth * pageScale * zoom,
+    height: innerHeight * pageScale * zoom,
+    zoom,
+    pixelRatio: devicePixelRatio / zoom,
+  };
+}
+
+/** Waits for a painted frame, and says how large the viewport is; null when the page did not. */
+async function waitForPaint(contents: TabContents, deadline: number): Promise<TabViewport | null> {
   const waitMs = Math.min(PIXEL_CAPTURE_PAINT_WAIT_MS, deadline - Date.now());
   if (waitMs <= 0) {
-    return;
+    return null;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    const painted = await Promise.race([
       contents.executeJavaScript(WAIT_FOR_PAINT_SCRIPT).catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), waitMs);
       }),
     ]);
+    if (painted !== undefined) return readTabViewport(contents, painted);
+    // No frame came; the size can still be asked for.
+    const asked = await pollBeforeDeadline(
+      contents.executeJavaScript(VIEWPORT_SIZE_SOURCE).catch(() => undefined),
+      Math.min(deadline, Date.now() + PIXEL_CAPTURE_PAINT_WAIT_MS),
+    );
+    return asked.kind === "value" ? readTabViewport(contents, asked.value) : null;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -659,20 +748,57 @@ async function waitForPaint(contents: TabContents, deadline: number): Promise<vo
 // Paint and pixel capture share one deadline, so the paint wait never extends the budget.
 async function runPaintedPixelCapture<T>(
   contents: TabContents,
-  capture: (signal: AbortSignal) => Promise<T>,
+  capture: (signal: AbortSignal, viewport: TabViewport | null) => Promise<T>,
   options?: PixelCaptureOptions,
 ): Promise<T> {
   return runSerializedPixelCapture(contents.id, () =>
     contents.withFrameProduction(async () => {
-      const deadline = Date.now() + (options?.timeoutMs ?? PIXEL_CAPTURE_TIMEOUT_MS);
-      await waitForPaint(contents, deadline);
-      return capturePixelFrameWithRetry(contents, capture, deadline, options);
+      const deadline = Date.now() + (options?.timeoutMs ?? BROWSER_VIEWPORT_CAPTURE_LIMIT_MS);
+      const viewport = await waitForPaint(contents, deadline);
+      return capturePixelFrameWithRetry(
+        contents,
+        (signal) => capture(signal, viewport),
+        deadline,
+        options,
+      );
     }),
   );
 }
 
 async function capturePaintedViewport(contents: TabContents): Promise<TabImage> {
-  return runPaintedPixelCapture(contents, () => contents.capturePage({ stayHidden: false }));
+  return runPaintedPixelCapture(contents, (signal, viewport) =>
+    captureWhole(() => contents.capturePage({ stayHidden: false }), viewport, viewport, signal),
+  );
+}
+
+/**
+ * Delta 190: takes the picture until it has every pixel of `area` (window pixels). Chromium copies
+ * only what it has drawn of a tab, and its answer says nothing about the rest.
+ */
+async function captureWhole(
+  capture: () => Promise<TabImage>,
+  area: { width: number; height: number } | null,
+  viewport: TabViewport | null,
+  signal: AbortSignal,
+): Promise<TabImage> {
+  const deadline = Date.now() + WHOLE_PICTURE_WAIT_MS;
+  for (;;) {
+    const image = await capture();
+    if (!area || !viewport) return image;
+    const size = image.getSize();
+    // A picture comes in window pixels, or in the display's on a high-density one.
+    const whole = [1, viewport.pixelRatio].some((scale) =>
+      hasWholeSize(size, { width: area.width * scale, height: area.height * scale }),
+    );
+    if (whole) return image;
+    if (Date.now() >= deadline || signal.aborted) {
+      throw new TabPartlyDrawnError(size, {
+        width: Math.round(area.width),
+        height: Math.round(area.height),
+      });
+    }
+    await delay(WHOLE_PICTURE_RETRY_MS);
+  }
 }
 
 function tabInfoFromContents(
@@ -892,7 +1018,7 @@ async function executeSettle(
         workspaceId,
         target,
         watch,
-        timeoutMs: args.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+        timeoutMs: args.timeoutMs ?? BROWSER_WAIT_DEFAULT_MS,
         snapshot: args.snapshot === true,
         registry,
         snapshotEngine,
@@ -925,6 +1051,7 @@ async function settleTab(input: {
     command: "settle",
     browserId: target.browserId,
     ...outcome,
+    ...(outcome.loading ? { stillLoading: await readStillLoading(target.contents) } : {}),
   };
   if (!input.snapshot || input.signal?.aborted) {
     return result;
@@ -1253,9 +1380,9 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
     const streamCommand = command as Extract<BrowserAutomationCommand, { command: "stream_input" }>;
     return executeStreamInput(requestId, workspaceId, streamCommand.args, registry);
   },
-  network: ({ command, requestId, workspaceId, registry }) => {
+  network: ({ request, command, requestId, workspaceId, registry }) => {
     const networkCommand = command as Extract<BrowserAutomationCommand, { command: "network" }>;
-    return executeNetwork(requestId, workspaceId, networkCommand.args, registry);
+    return executeNetwork(requestId, workspaceId, networkCommand.args, request.agentId, registry);
   },
   read: ({ command, requestId, workspaceId, registry, snapshotEngine }) => {
     const readCommand = command as Extract<BrowserAutomationCommand, { command: "read" }>;
@@ -1698,7 +1825,7 @@ function readTimeoutFailure(requestId: string, target: ResolvedTabTarget): Failu
   return fail(
     requestId,
     "browser_timeout",
-    `Reading the page did not finish within ${EVALUATE_RESULT_TIMEOUT_MS / 1000}s. Read one element with a ref from browser_snapshot instead.`,
+    `Reading the page did not finish within ${BROWSER_PAGE_FUNCTION_LIMIT_MS / 1000}s. Read one element with a ref from browser_snapshot instead.`,
     true,
   );
 }
@@ -1761,6 +1888,7 @@ async function executeNetwork(
   requestId: string,
   workspaceId: string | undefined,
   args: Extract<BrowserAutomationCommand, { command: "network" }>["args"],
+  agentId: string | undefined,
   registry: BrowserRegistry,
 ): Promise<AutomationCommandPayload> {
   const target = resolveTabTarget({ requestId, workspaceId, browserId: args.browserId, registry });
@@ -1774,8 +1902,24 @@ async function executeNetwork(
   const result = { command: "network" as const, browserId: target.browserId, action: args.action };
   try {
     if (args.action === "start") {
-      await capture.start();
-      return { requestId, ok: true, result: { ...result, capturing: true } };
+      const owner = capture.startedBy;
+      if (owner && agentId && owner !== agentId) {
+        return fail(
+          requestId,
+          "browser_denied",
+          `Agent ${owner} is capturing the network on tab ${target.browserId}; starting again would wipe its requests, so nothing was changed. Use action list to read that capture, open a tab of your own, or call action stop first if it is no longer needed.`,
+        );
+      }
+      const clearedCount = await capture.start(agentId);
+      return {
+        requestId,
+        ok: true,
+        result: {
+          ...result,
+          capturing: true,
+          ...(typeof clearedCount === "number" ? { clearedCount } : {}),
+        },
+      };
     }
     if (args.action === "stop") {
       await capture.stop();
@@ -2247,30 +2391,37 @@ async function executeClick(
   }
   let pageMade: PageMadeReason | null = null;
   // Daseo delta 100: the result names what the click caused.
-  const observed = await observeInputEffectToCommit(target.contents, {
-    page: refTarget.page,
-    elementExpression,
-    signals: inputEffectSignals(target.contents),
-    dispatch: async () => {
-      if (trustedInput) {
-        await dispatchTrustedClick(cdpSender(target.contents), actionable.target.point, options);
-        return true;
-      }
-      const clicked = await clickElement({
-        contents: target.contents,
-        refTarget,
-        target: actionable.target,
-        options,
-      });
-      pageMade = clicked.pageMade;
-      return clicked.dispatched;
-    },
-  });
+  const { value: observed, kept } = await withPickersClosed(target.contents, refTarget.page, () =>
+    observeInputEffectToCommit(target.contents, {
+      page: refTarget.page,
+      elementExpression,
+      signals: inputEffectSignals(target.contents),
+      dispatch: async () => {
+        if (trustedInput) {
+          await dispatchTrustedClick(cdpSender(target.contents), actionable.target.point, options);
+          return true;
+        }
+        const clicked = await clickElement({
+          contents: target.contents,
+          refTarget,
+          target: actionable.target,
+          options,
+        });
+        pageMade = clicked.pageMade;
+        return clicked.dispatched;
+      },
+    }),
+  );
   if (!observed.dispatched) {
     return staleRefFailure(requestId, ref);
   }
+  if (kept?.kind === "file") {
+    return fileChooserFailure(requestId, `Clicking ${ref}`, ref);
+  }
   onInputEffect(observed.effect);
   const effect = [
+    actionable.note,
+    kept && describeKeptPicker(kept),
     observed.effect && describeInputEffect(observed.effect, "click"),
     target.contents.realPress && describePageMadeClick(pageMade, observed.effect),
   ]
@@ -2292,6 +2443,15 @@ async function executeClick(
       ...(effect ? { effect } : {}),
     },
   };
+}
+
+/** Delta 190: the input meant to open the system's dialog on the owner's screen. */
+function fileChooserFailure(requestId: string, action: string, ref?: string): FailurePayload {
+  return fail(
+    requestId,
+    "browser_denied",
+    `${action} opens a file chooser, which was kept off the owner's screen; no file was chosen. Use browser_upload with ${ref ? `ref ${ref}` : "the ref of the upload control"} and filePaths.`,
+  );
 }
 
 /**
@@ -2357,7 +2517,11 @@ async function executeFill(
   // update it from real input events; rewriting textContent showed the text
   // while the editor still held the old value. Replace the contents with
   // trusted input instead, as browser_type does.
-  if (await isContentEditableRef(target, ref, snapshotEngine)) {
+  const editor = await contentEditableRef(target, ref, snapshotEngine);
+  if (editor) {
+    const before = await editor.page.executeJavaScript(
+      `String((${editor.elementExpression})?.innerText ?? "")`,
+    );
     const typed = await typeIntoTarget({
       requestId,
       target,
@@ -2371,6 +2535,22 @@ async function executeFill(
     if ("failure" in typed) {
       return typed.failure;
     }
+    const outcome = readEditorOutcome(
+      await editor.page.executeJavaScript(
+        readEditorScript(editor.elementExpression, {
+          text: value,
+          before: typeof before === "string" ? before : "",
+          waitMs: EDITOR_WAIT_MS,
+        }),
+      ),
+    );
+    if (!outcome.took) {
+      return fillFailure(requestId, ref, {
+        ok: false,
+        reason: "rejected",
+        ...(valueVisible ? { holds: outcome.holds } : {}),
+      });
+    }
     return { requestId, ok: true, result: { command: "fill", browserId: target.browserId, ref } };
   }
   const result = await snapshotEngine.fill({
@@ -2381,25 +2561,77 @@ async function executeFill(
     valueVisible,
   });
   if (!result.ok) {
-    return staleRefFailure(requestId, ref);
+    return fillFailure(requestId, ref, result);
   }
-  return { requestId, ok: true, result: { command: "fill", browserId: target.browserId, ref } };
+  return {
+    requestId,
+    ok: true,
+    result: {
+      command: "fill",
+      browserId: target.browserId,
+      ref,
+      ...(result.holds !== undefined ? { holds: result.holds } : {}),
+    },
+  };
 }
 
-async function isContentEditableRef(
+/**
+ * Delta 190: why the field does not hold the value. The requested text is never repeated: it can be
+ * a stored secret. The words "read-only" and "at most N" are read by pi-local's credential tools.
+ */
+function fillFailure(
+  requestId: string,
+  ref: string,
+  failure: Extract<BrowserFillResult, { ok: false }>,
+): FailurePayload {
+  const now = failure.holds === undefined ? "" : ` It now holds ${JSON.stringify(failure.holds)}.`;
+  switch (failure.reason) {
+    case "stale":
+      return staleRefFailure(requestId, ref);
+    case "read_only":
+      return fail(
+        requestId,
+        "browser_denied",
+        `Field ${ref} is read-only, so nothing was filled in.${now} Use the page's own control for it (a calendar or search button beside it).`,
+      );
+    case "too_long":
+      return fail(
+        requestId,
+        "browser_denied",
+        `Field ${ref} takes at most ${failure.limit ?? "a few"} characters and the text is longer, so nothing was filled in.${now}`,
+      );
+    case "rejected":
+      return fail(
+        requestId,
+        "browser_denied",
+        `Field ${ref} did not take the value.${now} Use the form the field expects (a date like 2026-12-31, a time like 14:30, a colour like #1a2b3c, a number within its limits), or the page's own control.`,
+      );
+  }
+}
+
+function readEditorOutcome(value: unknown): { took: boolean; holds: string } {
+  const record = (value ?? {}) as { took?: unknown; holds?: unknown };
+  return {
+    took: record.took !== false,
+    holds: typeof record.holds === "string" ? record.holds : "",
+  };
+}
+
+/** The ref when it is an editor (contenteditable), else null. */
+async function contentEditableRef(
   target: ResolvedTabTarget,
   ref: string,
   snapshotEngine: BrowserSnapshotEngine,
-): Promise<boolean> {
+): Promise<BrowserRefTarget | null> {
   const refTarget = resolveRef(target, ref, snapshotEngine);
   if (!refTarget) {
-    return false;
+    return null;
   }
   const result = await refTarget.page.executeJavaScript(String.raw`(() => {
     const element = ${refTarget.elementExpression};
     return Boolean(element && element.isContentEditable && !('value' in element));
   })()`);
-  return result === true;
+  return result === true ? refTarget : null;
 }
 
 async function executeSelect(
@@ -2629,6 +2861,7 @@ async function executeLogs(
   if ("ok" in target) {
     return target;
   }
+  const droppedConsoleCount = target.contents.getDroppedConsoleCount?.() ?? 0;
   const consoleMessages = filterConsoleByLevel(target.contents.getConsoleMessages?.() ?? [], level);
   const networkEntries = parseNetworkEntries(
     await target.contents.executeJavaScript(NETWORK_PERFORMANCE_SCRIPT),
@@ -2641,6 +2874,7 @@ async function executeLogs(
       browserId: target.browserId,
       console: consoleMessages.slice(-maxEntries),
       network: networkEntries.slice(-maxEntries),
+      ...(droppedConsoleCount > 0 ? { droppedConsoleCount } : {}),
     },
   };
 }
@@ -2700,11 +2934,20 @@ async function executeEvaluate(
   }
 
   let settled: EvaluateSettlement;
+  let kept: KeptPicker | null = null;
   try {
-    settled = await settleEvaluate(
+    const guarded = await withPickersClosed(
       target.contents,
-      page.executeJavaScript(buildEvaluateScript(functionSource, elementExpression)),
+      page,
+      () =>
+        settleEvaluate(
+          target.contents,
+          page.executeJavaScript(buildEvaluateScript(functionSource, elementExpression)),
+        ),
+      { personMayOpen: true },
     );
+    settled = guarded.value;
+    kept = guarded.kept;
   } catch (error) {
     if (error instanceof PageNotRespondingError) {
       return fail(requestId, "browser_timeout", error.message, true);
@@ -2722,7 +2965,7 @@ async function executeEvaluate(
     return fail(
       requestId,
       "browser_timeout",
-      `The page function did not return within ${EVALUATE_RESULT_TIMEOUT_MS / 1000}s and may still be running in the page. To wait for the page, use browser_wait with selector or script (a function polled until it returns truthy) instead of a loop inside browser_evaluate.`,
+      `The page function did not return within ${BROWSER_PAGE_FUNCTION_LIMIT_MS / 1000}s and may still be running in the page. To wait for the page, use browser_wait with selector or script (a function polled until it returns truthy) instead of a loop inside browser_evaluate.`,
       true,
     );
   }
@@ -2744,9 +2987,16 @@ async function executeEvaluate(
       browserId: target.browserId,
       resultJson: capped.resultJson,
       truncated: result.truncated || capped.truncated,
+      ...(kept ? { note: describeKeptByCode(kept) } : {}),
       ...stillLoading(target.contents),
     },
   };
+}
+
+function describeKeptByCode(kept: KeptPicker): string {
+  return kept.kind === "file"
+    ? "The function opened a file chooser, which was kept off the owner's screen; no file was chosen. Use browser_upload with the ref of the upload control."
+    : `The function opened a picker: ${describeKeptPicker(kept)}.`;
 }
 
 async function executeScroll(
@@ -2829,9 +3079,12 @@ function actionabilityFailure(
     return staleRefFailure(requestId, ref);
   }
   const reason = result.detail ? ` (last check: ${result.detail})` : "";
-  const hint = result.detail?.startsWith("covered by")
-    ? " Dismiss or interact with the covering element first, then take a new snapshot."
-    : "";
+  let hint = "";
+  if (result.detail?.startsWith("covered by")) {
+    hint = " Dismiss or interact with the covering element first, then take a new snapshot.";
+  } else if (result.detail?.startsWith("inert:")) {
+    hint = " Close the dialog in front of it first, then take a new snapshot.";
+  }
   return fail(
     requestId,
     "browser_timeout",
@@ -2897,7 +3150,7 @@ async function executeWait(
   if ("ok" in target) {
     return target;
   }
-  const deadline = Date.now() + (condition.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
+  const deadline = Date.now() + (condition.timeoutMs ?? BROWSER_WAIT_DEFAULT_MS);
   if (condition.selector) {
     return waitForSelector(requestId, target, condition.selector, deadline);
   }
@@ -3341,8 +3594,23 @@ async function executeType(
       browserId: target.browserId,
       ...(ref ? { ref } : {}),
       ...(typed.point ? { x: typed.point.x, y: typed.point.y } : {}),
+      ...(typed.keysTo ? { keysTo: typed.keysTo } : {}),
     },
   };
+}
+
+function selectContents(refTarget: BrowserRefTarget): Promise<unknown> {
+  return refTarget.page.executeJavaScript(String.raw`(() => {
+    const element = ${refTarget.elementExpression};
+    if (!element) return false;
+    const doc = element.ownerDocument;
+    const range = doc.createRange();
+    range.selectNodeContents(element);
+    const selection = doc.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  })()`);
 }
 
 async function typeIntoTarget(input: {
@@ -3354,12 +3622,12 @@ async function typeIntoTarget(input: {
   snapshotEngine: BrowserSnapshotEngine;
   valueVisible: boolean;
   replaceContents?: boolean;
-}): Promise<{ failure: FailurePayload } | { point?: { x: number; y: number } }> {
+}): Promise<{ failure: FailurePayload } | { point?: { x: number; y: number }; keysTo?: string }> {
   const { requestId, target, ref, text, registry, snapshotEngine } = input;
   // The trusted click before typing goes with a tab the person is in; real presses replace it.
   const clicksFirst =
     !target.contents.realPress && registry.isBrowserInputFocused(target.browserId);
-  let keysOnly = false;
+  let place: TextPlace = { kind: "text" };
   let actionable: ActionabilityResult | null = null;
   let refTarget: BrowserRefTarget | null = null;
   if (ref) {
@@ -3368,19 +3636,19 @@ async function typeIntoTarget(input: {
       return { failure: staleRefFailure(requestId, ref) };
     }
     // Daseo delta 187: a focusable box that is no text input listens to keys.
-    keysOnly =
-      (await refTarget.page.executeJavaScript(takesTextScript(refTarget.elementExpression))) ===
-      false;
+    place = await readRefTextPlace(refTarget, ref);
     actionable = await waitForActionableRefTarget({
       tab: target.contents,
       refTarget,
-      editable: !keysOnly,
+      editable: place.kind !== "keys",
       pointerDelivered: clicksFirst,
     });
     if (!actionable.ok) {
       return { failure: actionabilityFailure(requestId, ref, actionable) };
     }
-    const focused = await focusAutomationTarget(refTarget.page, refTarget.elementExpression);
+    const focused = await focusAutomationTarget(refTarget.page, refTarget.elementExpression, {
+      caretToEnd: true,
+    });
     if (focused === "stale_ref") {
       return { failure: staleRefFailure(requestId, ref) };
     }
@@ -3399,29 +3667,26 @@ async function typeIntoTarget(input: {
   }
   if (input.replaceContents && refTarget) {
     // Select after focusing and any trusted click, both of which move the caret.
-    await refTarget.page.executeJavaScript(String.raw`(() => {
-      const element = ${refTarget.elementExpression};
-      if (!element) return false;
-      const doc = element.ownerDocument;
-      const range = doc.createRange();
-      range.selectNodeContents(element);
-      const selection = doc.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return true;
-    })()`);
+    await selectContents(refTarget);
   }
   const route = await keyboardRoute(target.contents, refTarget ? refTarget.frame : undefined);
   if (route.kind === "unreachable") {
     return { failure: unreachableFocusFailure(requestId, "browser_type") };
   }
+  if (!ref) place = await readFocusedTextPlace(target.contents);
+  const refusal = refusedByTextPlace(place, text);
+  if (refusal) {
+    return { failure: fail(requestId, "browser_denied", `Nothing was typed: ${refusal}`) };
+  }
   // Before the text goes in, so no snapshot can catch a credential tool's text unmarked.
   await recordTypedField(target.contents, refTarget, text, input.valueVisible);
-  if (keysOnly) {
-    await sendKeysAlong(target.contents, route, text);
-    return actionable?.ok ? { point: actionable.target.point } : {};
-  }
-  const typed = await typeAndCheck({ contents: target.contents, route, refTarget, text });
+  const typed = await typeAndCheck({
+    contents: target.contents,
+    route,
+    refTarget,
+    text,
+    keysOnly: place.kind === "keys",
+  });
   if (typed === "refused") {
     return {
       failure: fail(
@@ -3431,19 +3696,78 @@ async function typeIntoTarget(input: {
       ),
     };
   }
-  return actionable?.ok ? { point: actionable.target.point } : {};
+  return {
+    ...(actionable?.ok ? { point: actionable.target.point } : {}),
+    ...(place.kind === "keys" ? { keysTo: place.name } : {}),
+  };
+}
+
+/**
+ * What typed text meets: a field that takes it, something that only hears keys (named for the
+ * answer), or a date box, which takes neither.
+ */
+type TextPlace =
+  | { kind: "text" }
+  | { kind: "keys"; name: string }
+  | { kind: "date"; name: string; type: string };
+
+async function readRefTextPlace(refTarget: BrowserRefTarget, ref: string): Promise<TextPlace> {
+  const answer = await refTarget.page.executeJavaScript(
+    takesTextScript(refTarget.elementExpression),
+  );
+  if (answer === false) return { kind: "keys", name: ref };
+  return typeof answer === "string" ? { kind: "date", name: ref, type: answer } : { kind: "text" };
+}
+
+async function readFocusedTextPlace(contents: TabContents): Promise<TextPlace> {
+  const frame = await findFocusedFrame(contents, new FrameLocator(contents.listFrames?.() ?? []));
+  if (frame === "unreachable") return { kind: "text" };
+  const answer = await (frame
+    ? runFrameScript(frame, FOCUS_WITHOUT_TEXT_SCRIPT)
+    : contents.executeJavaScript(FOCUS_WITHOUT_TEXT_SCRIPT));
+  if (typeof answer === "string") {
+    const name = answer ? `the focused ${answer}` : "the page (no field has the focus)";
+    return { kind: "keys", name };
+  }
+  const dateType = (answer as { dateType?: unknown } | null)?.dateType;
+  return typeof dateType === "string"
+    ? { kind: "date", name: "the focused field", type: dateType }
+    : { kind: "text" };
+}
+
+function refusedByTextPlace(place: TextPlace, text: string): string | null {
+  if (place.kind === "date") {
+    return `${place.name} is a ${place.type} field, which takes no text; set it with browser_fill (value like ${pickerValueForm(place.type)}).`;
+  }
+  const keyless = place.kind === "keys" ? characterWithoutKey(text) : null;
+  return keyless === null || place.kind !== "keys"
+    ? null
+    : `${place.name} takes no text, and no key types ${JSON.stringify(keyless)}. Pass the ref of a text field.`;
 }
 
 /**
  * Delta 187: types the text in one piece, and key by key when the field did not take it (nothing
  * on the page changed). "refused" when it still holds what it held before.
  */
-async function typeAndCheck(input: {
+async function typeAndCheck(input: TypedInput & { keysOnly: boolean }): Promise<TypedOutcome> {
+  const { contents, route, refTarget, text, keysOnly } = input;
+  const page = refTarget?.page ?? contents;
+  const { value } = await withPickersClosed(contents, page, async (): Promise<TypedOutcome> => {
+    if (!keysOnly) return typeTextOrKeys(input);
+    await sendKeysAlong(contents, route, text);
+    return "taken";
+  });
+  return value;
+}
+
+interface TypedInput {
   contents: TabContents;
   route: Exclude<KeyboardRoute, { kind: "unreachable" }>;
   refTarget: BrowserRefTarget | null;
   text: string;
-}): Promise<"taken" | "refused"> {
+}
+
+async function typeTextOrKeys(input: TypedInput): Promise<TypedOutcome> {
   const { contents, route, refTarget, text } = input;
   const page = refTarget?.page ?? contents;
   // Only a field that is named is checked: without a ref the text follows the page's focus, which
@@ -3520,16 +3844,25 @@ async function pressActivationKey(input: {
   onInputEffect: CommandHandlerContext["onInputEffect"];
 }): Promise<AutomationCommandPayload> {
   const { contents, browserId } = input.target;
-  const { effect } = await observeInputEffectToCommit(contents, {
-    page: input.page,
-    elementExpression: input.elementExpression,
-    signals: inputEffectSignals(contents),
-    dispatch: async () => {
-      await sendKeyAlong(contents, input.route, input.key);
-      return true;
-    },
-  });
+  const { value: observed, kept } = await withPickersClosed(contents, input.page, () =>
+    observeInputEffectToCommit(contents, {
+      page: input.page,
+      elementExpression: input.elementExpression,
+      signals: inputEffectSignals(contents),
+      dispatch: async () => {
+        await sendKeyAlong(contents, input.route, input.key);
+        return true;
+      },
+    }),
+  );
+  if (kept?.kind === "file") {
+    return fileChooserFailure(input.requestId, `Pressing ${input.key}`, input.aimedAt?.ref);
+  }
+  const { effect } = observed;
   input.onInputEffect(effect);
+  const seen = [kept && describeKeptPicker(kept), effect && describeInputEffect(effect, "key")]
+    .filter(Boolean)
+    .join("; ");
   return {
     requestId: input.requestId,
     ok: true,
@@ -3538,7 +3871,7 @@ async function pressActivationKey(input: {
       browserId,
       key: input.key,
       ...input.aimedAt,
-      ...(effect ? { effect: describeInputEffect(effect, "key") } : {}),
+      ...(seen ? { effect: seen } : {}),
     },
   };
 }
@@ -3548,7 +3881,7 @@ async function executeKeypress(
   workspaceId: string | undefined,
   browserId: string,
   ref: string | undefined,
-  key: string,
+  requestedKey: string,
   registry: BrowserRegistry,
   snapshotEngine: BrowserSnapshotEngine,
   onInputEffect: CommandHandlerContext["onInputEffect"],
@@ -3557,82 +3890,191 @@ async function executeKeypress(
   if ("ok" in target) {
     return target;
   }
-  let actionable: ActionabilityResult | null = null;
-  let refTarget: BrowserRefTarget | null = null;
-  if (ref) {
-    refTarget = resolveRef(target, ref, snapshotEngine);
-    if (!refTarget) {
-      return staleRefFailure(requestId, ref);
-    }
-    const { elementExpression } = refTarget;
-    actionable = await waitForActionableRefTarget({ tab: target.contents, refTarget });
-    if (!actionable.ok) {
-      return actionabilityFailure(requestId, ref, actionable);
-    }
-    const focused = await focusAutomationTarget(refTarget.page, elementExpression);
-    if (focused === "stale_ref") {
-      return staleRefFailure(requestId, ref);
-    }
-    if (
-      focused === "editable" &&
-      !target.contents.realPress &&
-      registry.isBrowserInputFocused(target.browserId)
-    ) {
-      if (!target.contents.sendDebugCommand) {
-        return fail(
-          requestId,
-          "browser_unsupported",
-          "browser_keypress requires trusted browser input",
-        );
-      }
-      await dispatchTrustedClick(cdpSender(target.contents), actionable.target.point);
-    }
-    const route = await keyboardRoute(target.contents, refTarget.frame);
-    if (route.kind === "unreachable") {
-      return unreachableFocusFailure(requestId, "browser_keypress");
-    }
-    if (isActivationKey(key)) {
-      return pressActivationKey({
-        requestId,
-        target,
-        route,
-        key,
-        page: refTarget.page,
-        elementExpression,
-        aimedAt: { ref, x: actionable.target.point.x, y: actionable.target.point.y },
-        onInputEffect,
-      });
-    }
-    await sendKeyAlong(target.contents, route, key);
-  } else {
-    const route = await keyboardRoute(target.contents, undefined);
-    if (route.kind === "unreachable") {
-      return unreachableFocusFailure(requestId, "browser_keypress");
-    }
-    if (isActivationKey(key) && route.kind === "tab") {
-      return pressActivationKey({
-        requestId,
-        target,
-        route,
-        key,
-        page: target.contents,
-        elementExpression: FOCUSED_ELEMENT_EXPRESSION,
-        onInputEffect,
-      });
-    }
-    await sendKeyAlong(target.contents, route, key);
+  const named = readKeyName(requestedKey);
+  if (named.kind === "unknown") {
+    return fail(
+      requestId,
+      "browser_denied",
+      `Unknown key ${JSON.stringify(requestedKey)}; nothing was pressed. Valid: ${KEY_NAME_HELP}. For text use browser_type.`,
+    );
   }
+  if (named.kind === "text") {
+    return typeCharacter({ requestId, target, ref, text: named.text, registry, snapshotEngine });
+  }
+  const press = { requestId, target, key: named.name, registry, snapshotEngine, onInputEffect };
+  return ref ? pressKeyOnRef({ ...press, ref }) : pressKeyOnFocus(press);
+}
+
+interface KeyPressInput {
+  requestId: string;
+  target: ResolvedTabTarget;
+  key: string;
+  registry: BrowserRegistry;
+  snapshotEngine: BrowserSnapshotEngine;
+  onInputEffect: CommandHandlerContext["onInputEffect"];
+}
+
+async function pressKeyOnRef(
+  input: KeyPressInput & { ref: string },
+): Promise<AutomationCommandPayload> {
+  const { requestId, target, key, ref, registry, snapshotEngine, onInputEffect } = input;
+  const refTarget = resolveRef(target, ref, snapshotEngine);
+  if (!refTarget) {
+    return staleRefFailure(requestId, ref);
+  }
+  const { elementExpression } = refTarget;
+  if (await opensSelectList(refTarget.page, elementExpression, key)) {
+    return selectKeyFailure(requestId, key, ref);
+  }
+  const actionable = await waitForActionableRefTarget({ tab: target.contents, refTarget });
+  if (!actionable.ok) {
+    return actionabilityFailure(requestId, ref, actionable);
+  }
+  const focused = await focusAutomationTarget(refTarget.page, elementExpression);
+  if (focused === "stale_ref") {
+    return staleRefFailure(requestId, ref);
+  }
+  if (
+    focused === "editable" &&
+    !target.contents.realPress &&
+    registry.isBrowserInputFocused(target.browserId)
+  ) {
+    if (!target.contents.sendDebugCommand) {
+      return fail(
+        requestId,
+        "browser_unsupported",
+        "browser_keypress requires trusted browser input",
+      );
+    }
+    await dispatchTrustedClick(cdpSender(target.contents), actionable.target.point);
+  }
+  const route = await keyboardRoute(target.contents, refTarget.frame);
+  if (route.kind === "unreachable") {
+    return unreachableFocusFailure(requestId, "browser_keypress");
+  }
+  const aimedAt = { ref, x: actionable.target.point.x, y: actionable.target.point.y };
+  if (isActivationKey(key)) {
+    return pressActivationKey({
+      requestId,
+      target,
+      route,
+      key,
+      page: refTarget.page,
+      elementExpression,
+      aimedAt,
+      onInputEffect,
+    });
+  }
+  await withPickersClosed(target.contents, refTarget.page, () =>
+    sendKeyAlong(target.contents, route, key),
+  );
+  return keyPressed(requestId, target.browserId, key, aimedAt);
+}
+
+async function pressKeyOnFocus(input: KeyPressInput): Promise<AutomationCommandPayload> {
+  const { requestId, target, key, onInputEffect } = input;
+  const { contents } = target;
+  const focusFrame = await findFocusedFrame(
+    contents,
+    new FrameLocator(contents.listFrames?.() ?? []),
+  );
+  const page = focusFrame && focusFrame !== "unreachable" ? focusFrame : contents;
+  if (await opensSelectList(page, FOCUSED_ELEMENT_EXPRESSION, key)) {
+    return selectKeyFailure(requestId, key);
+  }
+  const route = await keyboardRoute(contents, undefined);
+  if (route.kind === "unreachable") {
+    return unreachableFocusFailure(requestId, "browser_keypress");
+  }
+  if (isActivationKey(key) && route.kind === "tab") {
+    return pressActivationKey({
+      requestId,
+      target,
+      route,
+      key,
+      page: contents,
+      elementExpression: FOCUSED_ELEMENT_EXPRESSION,
+      onInputEffect,
+    });
+  }
+  const { kept } = await withPickersClosed(contents, page, () =>
+    sendKeyAlong(contents, route, key),
+  );
+  if (kept?.kind === "file") return fileChooserFailure(requestId, `Pressing ${key}`);
+  return keyPressed(requestId, target.browserId, key);
+}
+
+function keyPressed(
+  requestId: string,
+  browserId: string,
+  key: string,
+  aimedAt?: { ref: string; x: number; y: number },
+): AutomationCommandPayload {
   return {
     requestId,
     ok: true,
     result: {
       command: "keypress",
-      browserId: target.browserId,
+      browserId,
       key,
-      ...(ref ? { ref } : {}),
-      ...(actionable?.ok ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
+      ...aimedAt,
+      ...(RELOAD_KEYS.has(key.toLowerCase())
+        ? { effect: "the page got the key, but it does not reload the tab; use browser_reload" }
+        : {}),
     },
   };
+}
+
+const RELOAD_KEYS = new Set(["f5", "meta+r", "control+r", "meta+shift+r", "control+shift+r"]);
+
+/** Delta 190: a character without a key of its own is put in as text. */
+async function typeCharacter(input: {
+  requestId: string;
+  target: ResolvedTabTarget;
+  ref: string | undefined;
+  text: string;
+  registry: BrowserRegistry;
+  snapshotEngine: BrowserSnapshotEngine;
+}): Promise<AutomationCommandPayload> {
+  const typed = await typeIntoTarget({ ...input, valueVisible: false });
+  if ("failure" in typed) return typed.failure;
+  return {
+    requestId: input.requestId,
+    ok: true,
+    result: {
+      command: "keypress",
+      browserId: input.target.browserId,
+      key: input.text,
+      ...(input.ref ? { ref: input.ref } : {}),
+      effect: "no key types this character, so it was put in as text",
+    },
+  };
+}
+
+const SELECT_LIST_KEYS =
+  /^(?:.+\+)?(?:Arrow(?:Up|Down|Left|Right)|Up|Down|Left|Right|Enter|Return|NumpadEnter|Space| )$/;
+
+/** Delta 190: whether the key would open a select's own list, a window on the owner's screen. */
+async function opensSelectList(
+  page: ScriptPage,
+  elementExpression: string,
+  key: string,
+): Promise<boolean> {
+  if (!SELECT_LIST_KEYS.test(key)) return false;
+  const answer = await page.executeJavaScript(String.raw`(() => {
+    let element = ${elementExpression};
+    while (element && element.tagName === 'IFRAME' && element.contentDocument) element = element.contentDocument.activeElement;
+    return element && element.tagName === 'SELECT' && !element.multiple && element.size <= 1 ? 'opens-list' : '';
+  })()`);
+  return answer === "opens-list";
+}
+
+function selectKeyFailure(requestId: string, key: string, ref?: string): FailurePayload {
+  return fail(
+    requestId,
+    "browser_denied",
+    `${key} on a select opens its list on the owner's screen, so it was not pressed. Choose the option with browser_select${ref ? ` (ref ${ref})` : ""}.`,
+  );
 }
 
 async function executeNavigate(
@@ -3654,13 +4096,18 @@ async function executeNavigate(
       "Browser navigation only supports http and https URLs.",
     );
   }
-  snapshotEngine.clearBrowser(browserId);
   const contents = target.contents;
+  const restart = await restartStuckPage(target);
+  snapshotEngine.clearBrowser(browserId);
   // Delta 123: the navigate follows its own main-frame commit (requested-navigation.ts).
   const outcome = await runRequestedNavigation({
     contents,
     url,
     load: () => contents.loadURL(url),
+    limits: {
+      pageMs: BROWSER_NAVIGATION_PAGE_LIMIT_MS,
+      commitMs: BROWSER_NAVIGATION_COMMIT_LIMIT_MS,
+    },
     log: (stage, fields) =>
       contents.logBrowserStage?.("browser-nav", stage, {
         browserId: target.browserId,
@@ -3668,17 +4115,22 @@ async function executeNavigate(
         ...fields,
       }),
   });
+  const { sharedWith } = restart;
+  if (sharedWith && !outcome.commit && !(await pageAnswers(contents))) {
+    return sharedProcessFailure(requestId, target.browserId, sharedWith);
+  }
+  if (outcome.kind === "unanswered") {
+    return unansweredNavigation(requestId, target, url, outcome.waitedMs);
+  }
   if (outcome.kind === "committed" || outcome.kind === "loaded") {
-    return {
+    return arrivedNavigation({
       requestId,
-      ok: true,
-      result: {
-        command: "navigate",
-        browserId: target.browserId,
-        url: outcome.commit?.url || url,
-        ...navigationStatusFields(outcome.commit),
-      },
-    };
+      target,
+      url: outcome.commit?.url || url,
+      commit: outcome.commit,
+      waiting: outcome.kind === "committed" && outcome.waiting === true,
+      restart,
+    });
   }
   if (outcome.kind === "superseded" && outcome.commit && !contents.isDestroyed()) {
     // A redirect or a script navigation that took over: report the page the tab holds now.
@@ -3694,19 +4146,45 @@ async function executeNavigate(
       },
     };
   }
-  const error =
-    outcome.kind === "failed" && outcome.netError && outcome.netError.code !== -3
-      ? new Error(
-          `${outcome.netError.description || "net error"} (${outcome.netError.code}) loading '${url}'`,
-        )
-      : outcome.error;
-  return navigationFailure(
+  return navigationFailure(requestId, url, contents, navigationError(outcome, url), outcome.commit);
+}
+
+function navigationError(
+  outcome: Extract<RequestedNavigationOutcome, { kind: "failed" | "superseded" }>,
+  url: string,
+): unknown {
+  if (outcome.kind === "failed" && outcome.netError && outcome.netError.code !== ERR_ABORTED) {
+    const { code, description } = outcome.netError;
+    return new Error(`${description || "net error"} (${code}) loading '${url}'`);
+  }
+  return outcome.error ?? new Error("ERR_ABORTED (-3)");
+}
+
+async function arrivedNavigation(input: {
+  requestId: string;
+  target: ResolvedTabTarget;
+  url: string;
+  commit: MainFrameCommit | null;
+  /** The document still waits for a file of its own. */
+  waiting: boolean;
+  restart: StuckPageOutcome;
+}): Promise<AutomationCommandPayload> {
+  const { requestId, target, url, commit, waiting, restart } = input;
+  if (waiting && !(await pageAnswers(target.contents))) {
+    return busyPageFailure(requestId, target.browserId, url);
+  }
+  return {
     requestId,
-    url,
-    contents,
-    error ?? new Error("ERR_ABORTED (-3)"),
-    outcome.commit,
-  );
+    ok: true,
+    result: {
+      command: "navigate",
+      browserId: target.browserId,
+      url,
+      ...navigationStatusFields(commit),
+      ...(waiting ? { stillLoading: await readStillLoading(target.contents) } : {}),
+      ...(restart.restarted ? { restarted: true } : {}),
+    },
+  };
 }
 
 async function executeNavigationAction(
@@ -3727,8 +4205,10 @@ async function executeNavigationAction(
   if (action === "forward" && !target.contents.canGoForward()) {
     return fail(requestId, "browser_denied", "There is nothing to go forward to.");
   }
+  const restart = await restartStuckPage(target);
   snapshotEngine.clearBrowser(browserId);
   const commits = watchMainFrameCommits(target.contents);
+  const startedAt = Date.now();
   let commit: MainFrameCommit | null;
   try {
     if (action === "back") {
@@ -3738,9 +4218,31 @@ async function executeNavigationAction(
     } else {
       target.contents.reload();
     }
-    commit = await waitForMainFrameCommit(target.contents, commits);
+    // A busy page takes the navigation only when its script ends.
+    if (restart.sharedWith && !(await pageAnswers(target.contents, STUCK_PAGE_WAIT_MS))) {
+      return sharedProcessFailure(requestId, target.browserId, restart.sharedWith);
+    }
+    const waitedMs = Date.now() - startedAt;
+    commit = await waitForMainFrameCommit(
+      target.contents,
+      commits,
+      Math.max(BROWSER_NAVIGATION_COMMIT_LIMIT_MS - waitedMs, PAGE_ANSWER_MIN_MS),
+    );
   } finally {
     commits.stop();
+  }
+  if (!commit && target.contents.getLoadingInfo?.()?.pendingUrl !== undefined) {
+    const { pendingUrl } = target.contents.getLoadingInfo()!;
+    return unansweredNavigation(
+      requestId,
+      target,
+      pendingUrl ?? "",
+      BROWSER_NAVIGATION_COMMIT_LIMIT_MS,
+    );
+  }
+  const answerBy = startedAt + BROWSER_NAVIGATION_PAGE_LIMIT_MS;
+  if (commit && !(await pageAnswers(target.contents, answerBy - Date.now()))) {
+    return busyPageFailure(requestId, target.browserId, commit.url);
   }
   return {
     requestId,
@@ -3749,8 +4251,88 @@ async function executeNavigationAction(
       command: action,
       browserId: target.browserId,
       ...(commit ? { url: commit.url, ...navigationStatusFields(commit) } : {}),
+      ...(restart.restarted ? { restarted: true } : {}),
     },
   };
+}
+
+interface StuckPageOutcome {
+  /** The page's process was ended, so that it can load again. */
+  restarted: boolean;
+  /** What else runs in the process, which was therefore left alone: the page may still come back. */
+  sharedWith?: string;
+}
+
+/**
+ * Delta 190: a page whose script never ends takes no navigation: the reload said "complete" and the
+ * tab stayed dead. Its process is ended first, unless another page lives in it. Then the navigation
+ * is sent as usual, since a page that is only busy takes it once its script ends.
+ */
+async function restartStuckPage(target: ResolvedTabTarget): Promise<StuckPageOutcome> {
+  const outcome = await target.contents.restartIfStuck?.();
+  if (outcome?.kind === "shared") return { restarted: false, sharedWith: outcome.with };
+  return { restarted: outcome?.kind === "restarted" };
+}
+
+/** With the check before it and the page's own load behind it, inside the command's limit. */
+const STUCK_PAGE_WAIT_MS = 11_000;
+
+function sharedProcessFailure(
+  requestId: string,
+  browserId: string,
+  sharedWith: string,
+): FailurePayload {
+  return fail(
+    requestId,
+    "browser_timeout",
+    `The page in tab ${browserId} does not answer: its script has not ended, so the tab cannot load anything. Its process also runs ${sharedWith}, so it was not ended and nothing is lost there. Close this tab with browser_close_tab and open the address in a new one.`,
+  );
+}
+
+const PAGE_ANSWER_MIN_MS = 3_000;
+
+function pageAnswers(contents: TabContents, timeoutMs = 0): Promise<boolean> {
+  return contents.answers?.(Math.max(timeoutMs, PAGE_ANSWER_MIN_MS)) ?? Promise.resolve(true);
+}
+
+function busyPageFailure(requestId: string, browserId: string, url: string): FailurePayload {
+  return fail(
+    requestId,
+    "browser_timeout",
+    `${url} loaded in tab ${browserId}, but the page does not answer: its script has been busy since. Wait and take a browser_snapshot, or call browser_reload, which ends the page's process and loads it again.`,
+    true,
+  );
+}
+
+function unansweredNavigation(
+  requestId: string,
+  target: ResolvedTabTarget,
+  url: string,
+  waitedMs: number,
+): FailurePayload {
+  const current = target.contents.isDestroyed() ? "" : target.contents.getURL();
+  const where = current ? ` The tab still shows ${current}.` : "";
+  return fail(
+    requestId,
+    "browser_timeout",
+    `No page came from ${url} within ${waitedMs / 1000}s; the tab is still loading it.${where} Wait for it with browser_wait load "load", or try another URL.`,
+    true,
+  );
+}
+
+const PENDING_FILES_ANSWER_MS = 1_000;
+
+/** Delta 190: what a document that is still loading waits for; empty when the page cannot tell. */
+async function readStillLoading(contents: TabContents): Promise<string[]> {
+  try {
+    const asked = await pollBeforeDeadline(
+      contents.executeJavaScript(PENDING_FILES_SCRIPT),
+      Date.now() + PENDING_FILES_ANSWER_MS,
+    );
+    return asked.kind === "value" ? readPendingFiles(asked.value) : [];
+  } catch {
+    return [];
+  }
 }
 
 interface MainFrameCommit {
@@ -3815,7 +4397,7 @@ async function followNavigation(
 async function waitForMainFrameCommit(
   contents: TabContents,
   commits: MainFrameCommitWatch,
-  waitMs = NAVIGATION_COMMIT_WAIT_MS,
+  waitMs = BROWSER_NAVIGATION_COMMIT_LIMIT_MS,
 ): Promise<MainFrameCommit | null> {
   const deadline = Date.now() + waitMs;
   do {
@@ -3864,22 +4446,55 @@ async function executeScreenshot(
   try {
     image = await capturePaintedViewport(target.contents);
   } catch (error) {
-    if (isScreenshotNoFrameError(error)) {
-      return screenshotNoFrameFailure(requestId, error);
-    }
-    throw error;
+    return pictureFailure(requestId, error);
   }
-  const size = image.getSize();
+  return pictureResult(requestId, target.browserId, {
+    size: image.getSize(),
+    png: image.toPNG(),
+  });
+}
+
+/** Why there is no picture, for the failures a capture knows; others are thrown on. */
+function pictureFailure(requestId: string, error: unknown): FailurePayload {
+  if (isScreenshotNoFrameError(error)) {
+    return screenshotNoFrameFailure(requestId, error);
+  }
+  if (error instanceof ScreenshotCaptureTimeoutError) {
+    return fail(requestId, "browser_timeout", error.message, true);
+  }
+  if (error instanceof TabPartlyDrawnError) {
+    return fail(requestId, "screenshot_no_frame", error.message, true);
+  }
+  if (error instanceof FullPageCaptureUnsupportedError) {
+    return fail(requestId, "browser_unsupported", error.message);
+  }
+  throw error;
+}
+
+function pictureResult(
+  requestId: string,
+  browserId: string,
+  picture: {
+    size: { width: number; height: number };
+    png: Uint8Array;
+    pageCut?: TabFullPageCapture["pageCut"];
+  },
+): AutomationCommandPayload {
+  const { size, png, pageCut } = picture;
+  if (png.length === 0) {
+    return fail(requestId, "browser_unsupported", "browser_screenshot returned no data");
+  }
   return {
     requestId,
     ok: true,
     result: {
       command: "screenshot",
-      browserId: target.browserId,
+      browserId,
       mimeType: "image/png",
-      dataBase64: Buffer.from(image.toPNG()).toString("base64"),
+      dataBase64: Buffer.from(png).toString("base64"),
       width: size.width,
       height: size.height,
+      ...(pageCut ? { pageCut } : {}),
     },
   };
 }
@@ -3978,28 +4593,28 @@ async function executeElementScreenshot(
   }
   let image: TabImage;
   try {
-    image = await runPaintedPixelCapture(target.contents, () =>
-      target.contents.capturePage({ stayHidden: false, rect: clip }),
-    );
+    image = await runPaintedPixelCapture(target.contents, (signal, viewport) => {
+      const zoom = viewport?.zoom ?? 1;
+      const area = {
+        x: Math.round(clip.x * zoom),
+        y: Math.round(clip.y * zoom),
+        width: Math.round(clip.width * zoom),
+        height: Math.round(clip.height * zoom),
+      };
+      return captureWhole(
+        () => target.contents.capturePage({ stayHidden: false, rect: area }),
+        area,
+        viewport,
+        signal,
+      );
+    });
   } catch (error) {
-    if (isScreenshotNoFrameError(error)) {
-      return screenshotNoFrameFailure(requestId, error);
-    }
-    throw error;
+    return pictureFailure(requestId, error);
   }
-  const size = image.getSize();
-  return {
-    requestId,
-    ok: true,
-    result: {
-      command: "screenshot",
-      browserId: target.browserId,
-      mimeType: "image/png",
-      dataBase64: Buffer.from(image.toPNG()).toString("base64"),
-      width: size.width,
-      height: size.height,
-    },
-  };
+  return pictureResult(requestId, target.browserId, {
+    size: image.getSize(),
+    png: image.toPNG(),
+  });
 }
 
 interface CdpRuntimeEvaluateResult {
@@ -4031,42 +4646,25 @@ async function executeFullPageScreenshot(
   if (!captureFullPage) {
     return fail(requestId, "browser_unsupported", "browser_screenshot fullPage requires CDP");
   }
-  let image: TabImage;
+  let capture: TabFullPageCapture;
   try {
-    image = await runPaintedPixelCapture(target.contents, (signal) => captureFullPage({ signal }), {
-      timeoutMs: FULL_PAGE_CAPTURE_TIMEOUT_MS,
-      createTimeoutError: () => new ScreenshotCaptureTimeoutError(),
-      waitForCaptureAfterTimeout: true,
-    });
+    capture = await runPaintedPixelCapture(
+      target.contents,
+      (signal) => captureFullPage({ signal, budgetMs: BROWSER_FULL_PAGE_CAPTURE_LIMIT_MS }),
+      {
+        timeoutMs: BROWSER_FULL_PAGE_CAPTURE_LIMIT_MS,
+        createTimeoutError: () => new ScreenshotCaptureTimeoutError(),
+        waitForCaptureAfterTimeout: true,
+      },
+    );
   } catch (error) {
-    if (isScreenshotNoFrameError(error)) {
-      return screenshotNoFrameFailure(requestId, error);
-    }
-    if (error instanceof ScreenshotCaptureTimeoutError) {
-      return fail(requestId, "browser_timeout", error.message, true);
-    }
-    if (error instanceof FullPageCaptureUnsupportedError) {
-      return fail(requestId, "browser_unsupported", error.message);
-    }
-    throw error;
+    return pictureFailure(requestId, error);
   }
-  const png = image.toPNG();
-  if (png.length === 0) {
-    return fail(requestId, "browser_unsupported", "browser_screenshot fullPage returned no data");
-  }
-  const size = image.getSize();
-  return {
-    requestId,
-    ok: true,
-    result: {
-      command: "screenshot",
-      browserId: target.browserId,
-      mimeType: "image/png",
-      dataBase64: Buffer.from(png).toString("base64"),
-      width: size.width,
-      height: size.height,
-    },
-  };
+  return pictureResult(requestId, target.browserId, {
+    size: capture.image.getSize(),
+    png: await capture.encodePng(),
+    ...(capture.pageCut ? { pageCut: capture.pageCut } : {}),
+  });
 }
 
 function isAllowedPageUrl(value: string): boolean {
@@ -4121,14 +4719,11 @@ async function executeUpload(
   if (!workspaceRoot) {
     return fail(requestId, "browser_unsupported", "browser_upload requires request cwd");
   }
-  const filePaths = resolveWorkspaceFilePaths(input.filePaths, workspaceRoot);
-  if (!filePaths) {
-    return fail(
-      requestId,
-      "browser_unsupported",
-      "browser_upload only accepts files inside the agent workspace.",
-    );
+  const files = await resolveWorkspaceFilePaths(input.filePaths, workspaceRoot);
+  if ("refused" in files) {
+    return fail(requestId, "browser_unsupported", files.refused);
   }
+  const { filePaths } = files;
 
   try {
     await target.contents.sendDebugCommand("DOM.setFileInputFiles", {
@@ -4171,6 +4766,8 @@ async function uploadThroughChooser(
   }
   const actionable = await readyForPress({ contents, refTarget });
   if (!actionable.ok) return actionabilityFailure(requestId, input.ref, actionable);
+  // This press is meant to open the chooser.
+  await endPickerGuard(refTarget.page);
   const choice = await contents.chooseFiles(input.filePaths, async () => {
     const clicked = await clickElement({
       contents,
@@ -4194,14 +4791,26 @@ function resolveUploadWorkspaceRoot(cwd: string | undefined): string | null {
   return cwd ? resolvePath(cwd) : null;
 }
 
-function resolveWorkspaceFilePaths(filePaths: string[], workspaceRoot: string): string[] | null {
-  const resolvedPaths = filePaths.map((filePath) =>
-    isAbsolute(filePath) ? resolvePath(filePath) : resolvePath(workspaceRoot, filePath),
-  );
-  if (resolvedPaths.some((filePath) => !isPathInsideDirectory(filePath, workspaceRoot))) {
-    return null;
+/** Delta 190: by the real path, so a link in the workspace does not carry a file from outside. */
+async function resolveWorkspaceFilePaths(
+  filePaths: string[],
+  workspaceRoot: string,
+): Promise<{ filePaths: string[] } | { refused: string }> {
+  const outside = "browser_upload only accepts files inside the agent workspace.";
+  const root = await realpath(workspaceRoot).catch(() => workspaceRoot);
+  const resolved: string[] = [];
+  for (const filePath of filePaths) {
+    const named = isAbsolute(filePath)
+      ? resolvePath(filePath)
+      : resolvePath(workspaceRoot, filePath);
+    const real = await realpath(named).catch(() => null);
+    // Not said of a path outside, which would tell whether that file exists.
+    if (!isPathInsideDirectory(real ?? named, real ? root : workspaceRoot))
+      return { refused: outside };
+    if (!real) return { refused: `browser_upload found no file at ${filePath}.` };
+    resolved.push(named);
   }
-  return resolvedPaths;
+  return { filePaths: resolved };
 }
 
 function isPathInsideDirectory(filePath: string, directory: string): boolean {
@@ -4344,9 +4953,6 @@ function capEvaluateErrorMessage(message: string): string {
     : message.slice(0, MAX_EVALUATE_ERROR_MESSAGE_LENGTH);
 }
 
-// Just under the daemon broker's 15s default, so the agent learns the page
-// function is slow rather than seeing a generic "browser did not respond".
-const EVALUATE_RESULT_TIMEOUT_MS = 14_000;
 // A result sent just before the old document unloaded can still arrive after
 // the navigation commits; the sync `location.href = x; return 1` case relies on it.
 const EVALUATE_NAVIGATION_GRACE_MS = 250;
@@ -4365,7 +4971,7 @@ async function settleEvaluate(
 ): Promise<EvaluateSettlement> {
   const cleanups: Array<() => void> = [];
   const timedOut = new Promise<EvaluateSettlement>((resolve) => {
-    const timer = setTimeout(() => resolve({ kind: "timeout" }), EVALUATE_RESULT_TIMEOUT_MS);
+    const timer = setTimeout(() => resolve({ kind: "timeout" }), BROWSER_PAGE_FUNCTION_LIMIT_MS);
     cleanups.push(() => clearTimeout(timer));
   });
   const navigated = new Promise<EvaluateSettlement>((resolve) => {
@@ -4442,9 +5048,14 @@ function buildEvaluateScript(
 	  })()`;
 }
 
+/**
+ * Delta 190: `caretToEnd` puts the caret behind what a field that was not focused holds, so typed
+ * text is appended; a caret the agent placed in a focused field stays.
+ */
 async function focusAutomationTarget(
   page: ScriptPage,
   elementExpression: string,
+  options: { caretToEnd?: boolean } = {},
 ): Promise<"editable" | "focused" | "stale_ref"> {
   const result = await page.executeJavaScript(String.raw`(() => {
     const element = ${elementExpression};
@@ -4454,8 +5065,16 @@ async function focusAutomationTarget(
     const editableInput = tagName === 'textarea' ||
       (tagName === 'input' && !['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'].includes(inputType));
     const editable = editableInput || element.isContentEditable === true;
+    const wasFocused = element.getRootNode().activeElement === element && element.ownerDocument.hasFocus();
     if (typeof element.focus === 'function') {
       element.focus({ preventScroll: true });
+    }
+    if (${options.caretToEnd === true} && editable && !wasFocused) {
+      // By the selection itself, which every text field has, also one without setSelectionRange
+      // (an e-mail or number field), and which finds the last line of an editor.
+      const selection = element.ownerDocument.getSelection();
+      if (element.isContentEditable) selection.selectAllChildren(element);
+      selection.modify('move', 'forward', 'documentboundary');
     }
     return { editable };
   })()`);

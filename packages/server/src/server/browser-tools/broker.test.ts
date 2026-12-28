@@ -6,6 +6,7 @@ import type {
   BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import { browserDesktopTimeLimitMs } from "@getpaseo/protocol/browser-automation/time-limits";
 import { BrowserToolsBroker, type BrowserHostClient } from "./broker.js";
 import type { BrowserHostStall, BrowserHostStallListener } from "./host-stall.js";
 
@@ -67,7 +68,7 @@ class FailingBrowserHostClient implements BrowserHostClient {
 
 function createBroker(options: { timeoutMs?: number } = {}): BrowserToolsBroker {
   return new BrowserToolsBroker({
-    defaultTimeoutMs: options.timeoutMs ?? 100,
+    timeLimitMs: () => options.timeoutMs ?? 100,
     createRequestId: () => "req-1",
   });
 }
@@ -102,7 +103,7 @@ describe("BrowserToolsBroker", () => {
     function createClockedBroker(): { broker: BrowserToolsBroker; clock: { now: number } } {
       const clock = { now: DAEMON_START };
       const broker = new BrowserToolsBroker({
-        defaultTimeoutMs: 100,
+        timeLimitMs: () => 100,
         createRequestId: () => "req-1",
         now: () => clock.now,
       });
@@ -1008,39 +1009,25 @@ describe("BrowserToolsBroker", () => {
     ]);
   });
 
-  test("a command with snapshot gets the settle and snapshot budget on top of its deadline (delta 104)", async () => {
+  test("the daemon waits for a full-page picture as long as the desktop may take (delta 190)", async () => {
     vi.useFakeTimers();
-    const broker = createBroker({ timeoutMs: 15_000 });
+    const broker = new BrowserToolsBroker({ createRequestId: () => "req-1" });
     const client = new FakeBrowserHostClient("host-1");
     broker.registerClient(client);
+    const command: BrowserAutomationCommand = {
+      command: "screenshot",
+      args: { browserId: BROWSER_ID, fullPage: true },
+    };
 
-    const navigate = broker.execute({
-      command: {
-        command: "navigate",
-        args: { browserId: BROWSER_ID, url: "https://a.test/", snapshot: true },
-      },
-    });
-    // 15 s plus 4 s settle, 5 s snapshot, 2 s arming and transport.
-    await vi.advanceTimersByTimeAsync(25_900);
-    expect(broker.getPendingRequestCount()).toBeGreaterThanOrEqual(1);
-    const navigateRequest = client.receivedRequests.find(
-      (request) => request.command.command === "navigate",
-    )!;
-    client.resolveRequestWith(broker, navigateRequest, {
+    const picture = broker.execute({ command });
+    await vi.advanceTimersByTimeAsync(browserDesktopTimeLimitMs(command));
+    client.resolveRequestWith(broker, client.receivedRequests[0]!, {
       requestId: "req-1",
-      ok: true,
-      result: { command: "navigate", browserId: BROWSER_ID, url: "https://a.test/" },
-    });
-    await expect(navigate).resolves.toMatchObject({ ok: true });
-
-    const plain = broker.execute({
-      command: { command: "navigate", args: { browserId: BROWSER_ID, url: "https://a.test/" } },
-    });
-    await vi.advanceTimersByTimeAsync(15_000);
-    await expect(plain).resolves.toMatchObject({
       ok: false,
-      error: { message: expect.stringContaining("did not respond within 15000ms") },
+      error: { code: "browser_timeout", message: "too slow", retryable: true },
     });
+
+    await expect(picture).resolves.toMatchObject({ error: { message: "too slow" } });
   });
 
   test("unregistering a host strands its browser ids instead of routing them to another host", async () => {
@@ -1441,7 +1428,7 @@ describe("BrowserToolsBroker host stall diagnosis (delta 92)", () => {
   function stallBroker(securityPrompt: boolean) {
     let probes = 0;
     const broker = new BrowserToolsBroker({
-      defaultTimeoutMs: 50,
+      timeLimitMs: () => 50,
       createRequestId: () => "req-1",
       securityPromptProbe: async () => {
         probes += 1;

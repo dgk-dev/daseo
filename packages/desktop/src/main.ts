@@ -654,18 +654,24 @@ function installBrowserWindowOpenHandler(input: {
 
     const sourceBrowserId = getPaseoBrowserIdForWebContents(sourceContents);
     if (sourceBrowserId) {
+      const byAgent = wasPaseoBrowserRecentlyAutomated(contents.id);
+      // Delta 190: named here, so that the click that opened it can tell the agent. A tab a person
+      // opens is named by the screen that shows it.
+      const newBrowserId = byAgent ? randomUUID() : undefined;
       mainWindow.webContents.send(BROWSER_NEW_TAB_REQUEST_EVENT, {
         sourceBrowserId,
         url: decision.url,
         workspaceId: getPaseoBrowserWorkspaceId(sourceBrowserId),
-        byAgent: wasPaseoBrowserRecentlyAutomated(contents.id),
+        byAgent,
+        ...(newBrowserId ? { newBrowserId } : {}),
       });
-      // Delta 92: the agent hears that the page opened a tab (browser_list_tabs shows its id).
+      // Delta 92: the agent hears that the page opened a tab.
       getPaseoBrowserTabEvents().record(
         getPaseoBrowserIdForWebContents(contents) ?? sourceBrowserId,
         {
           type: "tab_opened",
           url: decision.url,
+          ...(newBrowserId ? { popupBrowserId: newBrowserId } : {}),
         },
       );
     } else {

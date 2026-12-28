@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   runRequestedNavigation,
   type RequestedNavigationCommit,
@@ -26,6 +26,10 @@ class FakeNavigationSource implements RequestedNavigationSource {
     return this.add("start", listener);
   }
 
+  public onMainFrameRedirected(listener: (url: string) => void): () => void {
+    return this.add("redirect", listener);
+  }
+
   public onMainFrameNavigated(
     listener: (url: string, response?: RequestedNavigationCommit["response"]) => void,
   ): () => void {
@@ -49,6 +53,10 @@ class FakeNavigationSource implements RequestedNavigationSource {
   public start(url: string, sameDocument = false): void {
     this.loading = true;
     this.emit("start", url, sameDocument);
+  }
+
+  public redirect(url: string): void {
+    this.emit("redirect", url);
   }
 
   public commit(url: string, httpStatus?: number): void {
@@ -326,5 +334,71 @@ describe("runRequestedNavigation", () => {
       kind: "committed",
       commit: { url: "https://example.com/hang", response: { httpStatus: 200 } },
     });
+  });
+
+  it("answers a committed page whose head never comes, as it is (delta 190)", async () => {
+    vi.useFakeTimers();
+    try {
+      const source = new FakeNavigationSource();
+      const outcome = runRequestedNavigation({
+        contents: source,
+        url: "https://example.com/head",
+        load: () => {
+          source.start("https://example.com/head");
+          source.commit("https://example.com/head", 200);
+          return new Promise(() => {});
+        },
+        limits: { pageMs: 10_000, commitMs: 14_000 },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(outcome).resolves.toMatchObject({ kind: "committed", waiting: true });
+      expect(source.listenerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not take the page that was on its way before it for its own (delta 190)", async () => {
+    const source = new FakeNavigationSource();
+    source.loading = true;
+    const load = deferred();
+    const outcome = runRequestedNavigation({
+      contents: source,
+      url: "https://example.com/wanted",
+      load: () => load.promise,
+      limits: { pageMs: 10_000, commitMs: 14_000 },
+    });
+    source.start("https://example.com/wanted");
+    source.commit("https://example.com/first", 200);
+    source.domReady();
+    load.reject(new Error("ERR_ABORTED (-3) loading 'https://example.com/wanted'"));
+    await tick();
+    source.redirect("https://example.com/moved");
+    source.commit("https://example.com/moved", 200);
+    source.domReady();
+    await expect(outcome).resolves.toMatchObject({
+      kind: "committed",
+      commit: { url: "https://example.com/moved" },
+    });
+  });
+
+  it("gives up on a server that never answers (delta 190)", async () => {
+    vi.useFakeTimers();
+    try {
+      const source = new FakeNavigationSource();
+      const outcome = runRequestedNavigation({
+        contents: source,
+        url: "https://example.com/silent",
+        load: () => {
+          source.start("https://example.com/silent");
+          return new Promise(() => {});
+        },
+        limits: { pageMs: 10_000, commitMs: 14_000 },
+      });
+      await vi.advanceTimersByTimeAsync(14_000);
+      await expect(outcome).resolves.toMatchObject({ kind: "unanswered", waitedMs: 14_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

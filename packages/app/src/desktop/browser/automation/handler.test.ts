@@ -657,6 +657,23 @@ describe("mountBrowserAutomationHandler", () => {
     );
   });
 
+  test("browser_resize does not call a size the page did not confirm a success (delta 190)", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({ serverId: "server-1" });
+    browser.receive(browserNewTabRequest());
+    await flushAsyncWork();
+    const { browserId } = newTabResultFrom(browser.client.payloadAt(0));
+    browser.browser.tabSizeOutcome = "unknown";
+
+    browser.receive(browserResizeRequest(browserId, {}));
+    await waitForRegistrationTimeout();
+
+    expect(browser.client.payloadAt(1)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("did not answer whether it has it") },
+    });
+  });
+
   test("browser_resize sends device emulation to the desktop host and turns it off later", async () => {
     const browser = new BrowserAutomationHandlerHarness();
     browser.mount({ serverId: "server-1" });
@@ -1661,9 +1678,11 @@ describe("mountBrowserAutomationHandler", () => {
       url: "https://shop.example/voucher",
       workspaceId: "wks_workspace_a",
       byAgent: true,
+      // The id the agent's click has already told the agent (delta 190).
+      newBrowserId: "33333333-3333-4333-8333-333333333333",
     });
     const opened = browserIds().filter((id) => !before.includes(id));
-    expect(opened).toHaveLength(1);
+    expect(opened).toEqual(["33333333-3333-4333-8333-333333333333"]);
     expect(getBrowserRecord(opened[0]!)?.url).toBe("https://shop.example/voucher");
     expect(useBrowserProvenanceStore.getState().provenanceByBrowserId[opened[0]!]).toMatchObject({
       openedBy: "agent",

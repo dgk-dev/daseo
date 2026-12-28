@@ -179,6 +179,24 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return text;
   }
 
+  // Daseo delta 190. The text that names an element: a picture's alt counts where it stands, unless
+  // the text says the same already (a product card's picture and title).
+  function namingText(element) {
+    const text = textOf(element);
+    if (!element || !element.querySelector || !element.querySelector('img[alt]')) return text;
+    let said = normalizeText(text).toLowerCase();
+    const collect = (node) => {
+      if (node.nodeType === 3) return node.data;
+      if (node.nodeType !== 1 || node.nodeName === 'TEXTAREA' || hidesItsText(node)) return '';
+      if (node.nodeName !== 'IMG') return Array.from(node.childNodes).map(collect).join('');
+      const alt = normalizeText(node.getAttribute('alt'));
+      if (!alt || said.includes(alt.toLowerCase())) return '';
+      said += ' ' + alt.toLowerCase();
+      return ' ' + alt + ' ';
+    };
+    return collect(element);
+  }
+
   const MAX_SHOWN_VALUE = 100;
 
   function shownValue(value) {
@@ -222,9 +240,32 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return isElement(node) && node.namespaceURI === 'http://www.w3.org/1999/xhtml';
   }
 
+  // The walk asks several questions of one element in a row; its style object is live, so the last
+  // one is kept.
+  let styledElement = null;
+  let lastStyle = null;
+
   function styleOf(element) {
-    const view = element.ownerDocument && element.ownerDocument.defaultView;
-    return (view || window).getComputedStyle(element);
+    if (element !== styledElement) {
+      const view = element.ownerDocument && element.ownerDocument.defaultView;
+      lastStyle = (view || window).getComputedStyle(element);
+      styledElement = element;
+    }
+    return lastStyle;
+  }
+
+  // jsdom leaves an unset opacity empty.
+  function opacityOf(style) {
+    const opacity = style.opacity;
+    return opacity === '1' || opacity === '' ? 1 : Number(opacity);
+  }
+
+  // The element this one is drawn in: its slot, its parent, or the host of its shadow root.
+  function renderedParent(node) {
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode ? node.getRootNode() : null;
+    return root && root.host ? root.host : null;
   }
 
   // The frame's document when this script may reach into it: contentDocument is
@@ -297,7 +338,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
   }
 
   function appearingFor(element, style) {
-    const opacity = Number(style.opacity);
+    const opacity = opacityOf(style);
     if (!(opacity < 1)) return false;
     const animations = typeof element.getAnimations === 'function' ? element.getAnimations() : [];
     if (animations.some(animationEndsVisible)) return true;
@@ -306,13 +347,343 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return at !== null && performance.now() - at < APPEARING_WINDOW_MS;
   }
 
+  // false ends the subtree. 'hidden' is visibility:hidden on this element alone: a descendant may
+  // set itself visible again (Fluent UI's dialogs do), so the walk goes on through its elements.
   function visibilityFor(element) {
     if (!isElement(element)) return false;
+    if (element.nodeName === 'AREA') return areaShape(element) ? 'box' : false;
     const style = styleOf(element);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
-    if (Number(style.opacity) === 0 && !appearingFor(element, style)) return false;
+    if (style.display === 'none') return false;
+    if (opacityOf(style) === 0 && !appearingFor(element, style) && !isStyledControl(element)) return false;
+    // What an iframe shows does not inherit from this document.
+    if (hiddenByVisibility(style)) return isFrameElement(element) ? false : 'hidden';
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 ? 'box' : 'boxless';
+  }
+
+  function hiddenByVisibility(style) {
+    const visibility = style.visibility;
+    return visibility === 'hidden' || visibility === 'collapse';
+  }
+
+  // Daseo delta 190. The closed part of <details> is a content-visibility:hidden slot; a page can
+  // keep it on screen through ::details-content.
+  function isClosedDetails(element) {
+    if (element.nodeName !== 'DETAILS' || element.open) return false;
+    if (!('contentVisibility' in styleOf(element))) return true;
+    const view = element.ownerDocument.defaultView || window;
+    return view.getComputedStyle(element, '::details-content').contentVisibility !== 'visible';
+  }
+
+  function detailsSummary(element) {
+    return Array.from(element.children).find((child) => child.nodeName === 'SUMMARY') || null;
+  }
+
+  function skipsItsContents(element) {
+    return styleOf(element).contentVisibility === 'hidden';
+  }
+
+  // Whether the walk gets to this element, for a script that starts at one. Ancestors that also hold
+  // the stop element are taken as reached; so is the body, which the walk never asks about.
+  function isReached(element, stop) {
+    for (let child = element; child; ) {
+      const parent = renderedParent(child);
+      if (!parent) {
+        let frame = null;
+        try {
+          frame = child.ownerDocument.defaultView.frameElement;
+        } catch {}
+        if (!frame) return true;
+        if (visibilityFor(frame) === false || frame.getAttribute('aria-hidden') === 'true') return false;
+        child = frame;
+        continue;
+      }
+      if (stop && parent.contains(stop)) return true;
+      if (parent.nodeName !== 'BODY' && parent.nodeName !== 'HTML') {
+        if (!visibilityFor(parent) || parent.getAttribute('aria-hidden') === 'true') return false;
+      }
+      if (skipsItsContents(parent)) return false;
+      if (isClosedDetails(parent) && child !== detailsSummary(parent)) return false;
+      child = parent;
+    }
+    return true;
+  }
+
+  // Daseo delta 190. What a person has in front of them when the control itself draws nothing. A
+  // styled checkbox, radio, file button or select is an opacity-0 (or unrendered) control with
+  // something else drawn for it: its label, its wrapper, or a sibling at the same place.
+  const PICTURE_TAGS = new Set(['IMG', 'SVG', 'CANVAS', 'VIDEO', 'OBJECT', 'EMBED', 'IFRAME']);
+  const STYLED_CONTROL_TAGS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
+  const LABEL_PRESSED_TYPES = new Set(['checkbox', 'radio', 'file']);
+  const MAX_DRAWN_PROBES = 60;
+
+  function isTransparentColor(color) {
+    return !color || color === 'transparent' || /^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(color);
+  }
+
+  // A background in the colour of what lies behind it shows nobody anything.
+  function hasOwnBackground(element, style) {
+    if (style.backgroundImage && style.backgroundImage !== 'none') return true;
+    if (isTransparentColor(style.backgroundColor)) return false;
+    for (let node = renderedParent(element); node; node = renderedParent(node)) {
+      const behind = styleOf(node);
+      if (behind.backgroundImage && behind.backgroundImage !== 'none') return true;
+      if (!isTransparentColor(behind.backgroundColor)) return behind.backgroundColor !== style.backgroundColor;
+    }
+    return style.backgroundColor !== 'rgb(255, 255, 255)';
+  }
+
+  function drawsSomething(element) {
+    if (PICTURE_TAGS.has(element.nodeName.toUpperCase())) return true;
+    if (Array.from(element.childNodes).some((child) => child.nodeType === 3 && child.data.trim())) return true;
+    const style = styleOf(element);
+    if (hasOwnBackground(element, style)) return true;
+    if (style.boxShadow && style.boxShadow !== 'none') return true;
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const line = style['border' + side + 'Style'];
+      if (line && line !== 'none' && line !== 'hidden' && parseFloat(style['border' + side + 'Width']) > 0 &&
+        !isTransparentColor(style['border' + side + 'Color'])) return true;
+    }
+    const view = element.ownerDocument.defaultView || window;
+    return ['::before', '::after'].some((part) => {
+      const content = view.getComputedStyle(element, part).content;
+      return Boolean(content) && content !== 'none' && content !== 'normal';
+    });
+  }
+
+  // On the page with a box a person can see: not 1px screen-reader text, not off the page's top or
+  // left edge, not transparent through an ancestor.
+  function isOnShow(element) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    const view = element.ownerDocument.defaultView || window;
+    if (rect.right + (view.scrollX || 0) <= 0 || rect.bottom + (view.scrollY || 0) <= 0) return false;
+    if (hiddenByVisibility(styleOf(element))) return false;
+    for (let node = element; node; node = renderedParent(node)) {
+      const style = styleOf(node);
+      if (style.display === 'none' || opacityOf(style) === 0) return false;
+    }
+    return true;
+  }
+
+  function containsPoint(rect, point) {
+    return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+  }
+
+  // Whether root or something in it, apart from the control, is drawn (at the point, when given).
+  function isDrawn(root, control, point) {
+    const stack = [root];
+    for (let probes = 0; stack.length > 0 && probes < MAX_DRAWN_PROBES; probes += 1) {
+      const element = stack.pop();
+      if (element === control) continue;
+      if ((!point || containsPoint(element.getBoundingClientRect(), point)) && isOnShow(element) &&
+        drawsSomething(element)) return true;
+      stack.push(...Array.from(element.children).reverse());
+    }
+    return false;
+  }
+
+  // The label a person presses for the control: its index in control.labels, or -1.
+  function shownLabelIndex(control) {
+    return Array.from(control.labels || []).findIndex((label) => isDrawn(label, control, null));
+  }
+
+  function coversMostOf(rect, wrapper) {
+    const width = Math.min(rect.right, wrapper.right) - Math.max(rect.left, wrapper.left);
+    const height = Math.min(rect.bottom, wrapper.bottom) - Math.max(rect.top, wrapper.top);
+    return width > 0 && height > 0 && width * height * 4 >= wrapper.width * wrapper.height;
+  }
+
+  function isStyledControl(element) {
+    if (!STYLED_CONTROL_TAGS.has(element.nodeName) || String(element.type).toLowerCase() === 'hidden') return false;
+    const rect = element.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    if (shownLabelIndex(element) >= 0) return true;
+    const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    let inner = element;
+    for (let depth = 0; depth < 3; depth += 1) {
+      const wrapper = renderedParent(inner);
+      if (!wrapper || wrapper.nodeName === 'BODY') return false;
+      const own = coversMostOf(rect, wrapper.getBoundingClientRect());
+      if (depth > 0 && !own) return false;
+      for (const sibling of Array.from(wrapper.children)) {
+        if (sibling !== inner && isDrawn(sibling, element, center)) return true;
+      }
+      if (own && isOnShow(wrapper) && drawsSomething(wrapper)) return true;
+      inner = wrapper;
+    }
+    return false;
+  }
+
+  function isPressedByLabel(element) {
+    return element.nodeName === 'INPUT' && LABEL_PRESSED_TYPES.has(String(element.type).toLowerCase());
+  }
+
+  // The checkbox, radio or file input that is not on the page itself and is pressed through this
+  // label, which then stands for it. The first label that shows something carries it.
+  function carriedControl(label) {
+    if (label.nodeName !== 'LABEL') return null;
+    const control = label.control;
+    if (!control || !isPressedByLabel(control) || ACTIONABLE_ROLES.has(explicitRole(label))) return null;
+    if (visibilityFor(control) === 'box' && control.getAttribute('aria-hidden') !== 'true' && isReached(control, label)) return null;
+    return control.labels[shownLabelIndex(control)] === label ? control : null;
+  }
+
+  // The first thing with a box inside an element that has none of its own (display:contents, or a
+  // 0x0 link around an absolutely placed child): an element, or a range over its text.
+  function boxInside(element) {
+    const stack = renderedChildren(element).slice().reverse();
+    for (let probes = 0; stack.length > 0 && probes < MAX_DRAWN_PROBES; probes += 1) {
+      const node = stack.pop();
+      let box = null;
+      if (node.nodeType === 3 && node.data.trim()) {
+        box = node.ownerDocument.createRange();
+        box.selectNodeContents(node);
+        if (typeof box.getBoundingClientRect !== 'function') box = null;
+      } else if (isElement(node)) {
+        const visibility = visibilityFor(node);
+        if (!visibility) continue;
+        if (visibility === 'box') box = node;
+        else stack.push(...renderedChildren(node).filter((child) => visibility !== 'hidden' || isElement(child)).reverse());
+      }
+      if (!box) continue;
+      const rect = box.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return box;
+    }
+    return null;
+  }
+
+  // An <area> has no box: its place is its shape on the picture that uses its map.
+  function mapOf(picture) {
+    const name = String(picture.getAttribute('usemap') || '').replace(/^[^#]*#/, '');
+    if (!name) return null;
+    return Array.from(treeRootOf(picture).querySelectorAll('map')).find((map) => map.name === name || map.id === name) || null;
+  }
+
+  function areaShape(area) {
+    const map = area.closest('map');
+    if (!map) return null;
+    const picture = Array.from(treeRootOf(area).querySelectorAll('img[usemap]')).find((candidate) =>
+      mapOf(candidate) === map && visibilityFor(candidate) === 'box');
+    if (!picture) return null;
+    const box = picture.getBoundingClientRect();
+    const style = styleOf(picture);
+    const scaleX = picture.offsetWidth ? box.width / picture.offsetWidth : 1;
+    const scaleY = picture.offsetHeight ? box.height / picture.offsetHeight : 1;
+    const left = (picture.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0);
+    const top = (picture.clientTop || 0) + (parseFloat(style.paddingTop) || 0);
+    const width = box.width / scaleX - 2 * (picture.clientLeft || 0) - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    const height = box.height / scaleY - 2 * (picture.clientTop || 0) - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+    const coords = String(area.getAttribute('coords') || '').split(/[\s,;]+/).map(Number).filter(Number.isFinite);
+    const shape = String(area.getAttribute('shape') || 'rect').toLowerCase();
+    let bounds = [0, 0, width, height];
+    let inside = () => true;
+    if (shape.startsWith('circ')) {
+      if (coords.length < 3) return null;
+      const [x, y, radius] = coords;
+      bounds = [x - radius, y - radius, x + radius, y + radius];
+      inside = (px, py) => (px - x) ** 2 + (py - y) ** 2 < radius ** 2;
+    } else if (shape.startsWith('poly')) {
+      const corners = [];
+      for (let index = 0; index + 1 < coords.length; index += 2) corners.push([coords[index], coords[index + 1]]);
+      if (corners.length < 3) return null;
+      const xs = corners.map((corner) => corner[0]);
+      const ys = corners.map((corner) => corner[1]);
+      bounds = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      inside = (px, py) => {
+        let odd = false;
+        for (let index = 0, last = corners.length - 1; index < corners.length; last = index, index += 1) {
+          const [ax, ay] = corners[index];
+          const [bx, by] = corners[last];
+          if ((ay > py) !== (by > py) && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) odd = !odd;
+        }
+        return odd;
+      };
+    } else if (shape !== 'default') {
+      if (coords.length < 4) return null;
+      bounds = [Math.min(coords[0], coords[2]), Math.min(coords[1], coords[3]), Math.max(coords[0], coords[2]), Math.max(coords[1], coords[3])];
+    }
+    const [x1, y1, x2, y2] = [Math.max(0, bounds[0]), Math.max(0, bounds[1]), Math.min(width, bounds[2]), Math.min(height, bounds[3])];
+    if (!(x2 > x1 && y2 > y1)) return null;
+    // Points on the very edge of a shape come last.
+    const points = [];
+    const onEdge = [];
+    const steps = [0.5, 0.3, 0.7, 0.1, 0.9, 0.04, 0.96];
+    for (const fy of steps) {
+      for (const fx of steps) {
+        const px = x1 + (x2 - x1) * fx;
+        const py = y1 + (y2 - y1) * fy;
+        if (!inside(px, py)) continue;
+        const isClear = [[-1, -1], [1, -1], [-1, 1], [1, 1]].every(([dx, dy]) => inside(px + dx, py + dy));
+        (isClear ? points : onEdge).push({ x: box.left + (left + px) * scaleX, y: box.top + (top + py) * scaleY });
+      }
+    }
+    points.push(...onEdge);
+    if (points.length === 0) return null;
+    const rect = { x: box.left + (left + x1) * scaleX, y: box.top + (top + y1) * scaleY, width: (x2 - x1) * scaleX, height: (y2 - y1) * scaleY };
+    return { picture, points, rect: { ...rect, left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height } };
+  }
+
+  // Daseo delta 190. Behind an inert attribute, or outside the modal dialog on top: a person can
+  // press nothing there. The top dialog's backdrop covers the whole window, so a corner names it.
+  const blockingModals = new Map();
+
+  function modalsOver(doc) {
+    let modals = blockingModals.get(doc);
+    if (modals) return modals;
+    modals = [];
+    try {
+      modals = Array.from(doc.querySelectorAll('dialog:modal'));
+      let hit = doc.elementFromPoint(1, 1);
+      while (hit && hit.shadowRoot && hit.nodeName !== 'DIALOG') {
+        const inner = hit.shadowRoot.elementFromPoint(1, 1);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      const top = hit && hit.closest('dialog');
+      if (top && top.matches(':modal')) modals = [top];
+    } catch {}
+    blockingModals.set(doc, modals);
+    return modals;
+  }
+
+  // Answers per element, since most of them share their ancestors.
+  let inertAnswers = new Map();
+
+  function forgetInert() {
+    blockingModals.clear();
+    inertAnswers = new Map();
+  }
+
+  function isBehindInert(element) {
+    const path = [];
+    let answer = false;
+    for (let node = element; node; ) {
+      const known = inertAnswers.get(node);
+      if (known !== undefined) {
+        answer = known;
+        break;
+      }
+      path.push(node);
+      const inModal = modalsOver(node.ownerDocument).includes(node);
+      if (!inModal && node.hasAttribute('inert')) {
+        answer = true;
+        break;
+      }
+      let parent = inModal ? null : renderedParent(node);
+      if (!parent) {
+        if (!inModal && modalsOver(node.ownerDocument).length > 0) {
+          answer = true;
+          break;
+        }
+        try {
+          parent = node.ownerDocument.defaultView.frameElement;
+        } catch {}
+      }
+      node = parent;
+    }
+    for (const node of path) inertAnswers.set(node, answer);
+    return answer;
   }
 
   function explicitRole(element) {
@@ -321,10 +692,14 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return role.split(/\s+/)[0].toLowerCase();
   }
 
+  function isLayoutTable(table) {
+    return table !== null && table.hasAttribute('role') && /^\s*(presentation|none)(\s|$)/i.test(table.getAttribute('role') || '');
+  }
+
   function implicitRole(element) {
     const tag = element.tagName.toLowerCase();
     if (/^h[1-6]$/.test(tag)) return 'heading';
-    if (tag === 'a' && element.hasAttribute('href')) return 'link';
+    if ((tag === 'a' || tag === 'area') && element.hasAttribute('href')) return 'link';
     if (tag === 'button') return 'button';
     if (tag === 'select') return 'combobox';
     if (tag === 'textarea') return 'textbox';
@@ -337,16 +712,18 @@ export const ARIA_SHARED_SOURCE = String.raw`
     if (tag === 'section') return element.getAttribute('aria-label') ? 'region' : null;
     if (tag === 'ul' || tag === 'ol') return 'list';
     if (tag === 'li') return 'listitem';
-    if (tag === 'table') return 'table';
-    if (tag === 'tr') return 'row';
-    if (tag === 'th') return 'columnheader';
-    if (tag === 'td') return 'cell';
+    if (tag === 'table' || tag === 'tr' || tag === 'th' || tag === 'td') {
+      if (isLayoutTable(element.closest('table'))) return null;
+      if (tag === 'td') return 'cell';
+      if (tag === 'th') return 'columnheader';
+      return tag === 'tr' ? 'row' : 'table';
+    }
     if (tag === 'iframe' || tag === 'frame') return 'iframe';
     if (tag === 'input') {
       const type = (element.getAttribute('type') || 'text').toLowerCase();
       if (type === 'checkbox') return 'checkbox';
       if (type === 'radio') return 'radio';
-      if (type === 'button' || type === 'submit' || type === 'reset') return 'button';
+      if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return 'button';
       if (type === 'range') return 'slider';
       if (type === 'number') return 'spinbutton';
       if (type === 'search') return 'searchbox';
@@ -371,16 +748,17 @@ export const ARIA_SHARED_SOURCE = String.raw`
   }
 
   function labelText(element) {
-    if (!isHtmlElement(element)) return '';
+    // A link inside a label is not what the label names ("I agree to <a>the terms</a>").
+    if (!isHtmlElement(element) || element.nodeName === 'A') return '';
     if (element.id) {
       const escapedId = window.CSS && typeof window.CSS.escape === 'function'
         ? window.CSS.escape(element.id)
         : String(element.id).replace(/"/g, '\\"');
       const label = treeRootOf(element).querySelector('label[for="' + escapedId + '"]');
-      if (label) return normalizeText(textOf(label));
+      if (label) return normalizeText(namingText(label));
     }
     const closestLabel = element.closest('label');
-    return closestLabel ? normalizeText(textOf(closestLabel)) : '';
+    return closestLabel ? normalizeText(namingText(closestLabel)) : '';
   }
 
   function nameFor(element, role) {
@@ -388,7 +766,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
     const labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy) {
       const root = treeRootOf(element);
-      const text = labelledBy.split(/\s+/).map((id) => textOf(root.getElementById ? root.getElementById(id) : element.ownerDocument.getElementById(id))).join(' ');
+      const text = labelledBy.split(/\s+/).map((id) => namingText(root.getElementById ? root.getElementById(id) : element.ownerDocument.getElementById(id))).join(' ');
       const normalized = normalizeText(text);
       if (normalized) return normalized;
     }
@@ -400,7 +778,7 @@ export const ARIA_SHARED_SOURCE = String.raw`
       tag === 'input' || tag === 'textarea' ? element.getAttribute('placeholder') : null,
       tag === 'input' && !isTextField(element) ? element.value : null,
       role === 'button' || role === 'link' || role === 'heading' || ACTIONABLE_ROLES.has(role)
-        ? textOf(element)
+        ? namingText(element)
         : pressableText(element, role)
     ];
     return normalizeText(pieces.find((piece) => normalizeText(piece).length > 0) || '');
@@ -413,7 +791,8 @@ export const ARIA_SHARED_SOURCE = String.raw`
   function pressableText(element, role) {
     if (!PRESSABLE_ROLES.has(role) || !takesPress(element, role)) return null;
     if (role === 'row' && element.querySelectorAll('[role="gridcell"], [role="cell"], [role="rowheader"], td, th').length > 1) return null;
-    const text = normalizeText(textOf(element));
+    // Its own text first: a card's picture description would push it over the limit.
+    const text = normalizeText(textOf(element)) || normalizeText(namingText(element));
     return text.length <= MAX_PRESSABLE_NAME ? text : null;
   }
 
@@ -426,16 +805,30 @@ export const ARIA_SHARED_SOURCE = String.raw`
 
   function inheritedDisabled(element) {
     if (!isElement(element)) return false;
-    if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return true;
-    if (element.closest('fieldset[disabled]')) return true;
+    // :disabled knows the rules for form controls (a control in the first legend of a disabled
+    // fieldset stays enabled); a custom element only says it with the attribute.
+    if (element.matches(':disabled')) return true;
+    if (element.localName.includes('-') && element.hasAttribute('disabled')) return true;
     return element.closest('[aria-disabled="true"]') !== null;
   }
 
   function isActionable(element, role) {
     if (!role || !takesPress(element, role)) return false;
-    if (visibilityFor(element) !== 'box') return false;
-    if (inheritedDisabled(element)) return false;
-    return true;
+    return hasPressPlace(element) && !inheritedDisabled(element) && !isBehindInert(element);
+  }
+
+  // Where a press on the element goes: its own box, its label's, or that of something inside it.
+  function hasPressPlace(element) {
+    const visibility = visibilityFor(element);
+    if (visibility === 'box') return true;
+    if (isPressedByLabel(element) && shownLabelIndex(element) >= 0) return true;
+    return visibility === 'boxless' && boxInside(element) !== null;
+  }
+
+  // Whether the element gets a line of its own: it has a box, or it takes a press through one inside.
+  function isListed(element, role, visibility) {
+    if (visibility === 'box') return true;
+    return visibility === 'boxless' && Boolean(role) && takesPress(element, role) && boxInside(element) !== null;
   }
 
   function fingerprintFor(element, role, name) {
@@ -466,18 +859,18 @@ export const ARIA_SHARED_SOURCE = String.raw`
   // next row's "Delete" button. The resolver itself is rebuilt each snapshot.
   // Elements inside same-origin iframes share this registry; a frame that
   // navigated or was removed leaves its old document without a window.
-  // keepRefs (browser_find) adds to the refs of the latest snapshot instead of
-  // starting a new set, so the snapshot's refs keep resolving.
-  function ensureRuntime(keepRefs) {
+  // Daseo delta 190: firstRef is the first number the host has not given out in this tab (or this
+  // cross-origin frame), whatever document was there, so a new document never says "@e1" again and
+  // an old ref can only be stale.
+  function ensureRuntime(firstRef) {
     ensureInsertionLog();
     const previous = ${BROWSER_AUTOMATION_RUNTIME};
-    if (keepRefs && previous && previous.refs instanceof Map && previous.numbering &&
+    if (previous && previous.refs instanceof Map && previous.numbering &&
       previous.numbering.refByElement instanceof WeakMap) {
+      previous.numbering.nextRef = Math.max(previous.numbering.nextRef, firstRef);
       return previous;
     }
-    const numbering = previous && previous.numbering && previous.numbering.refByElement instanceof WeakMap
-      ? previous.numbering
-      : { refByElement: new WeakMap(), nextRef: 1 };
+    const numbering = { refByElement: new WeakMap(), nextRef: firstRef };
     const runtime = {
       refs: new Map(),
       numbering,
@@ -511,8 +904,9 @@ export const ARIA_SHARED_SOURCE = String.raw`
     if (element.getAttribute('aria-expanded')) attrs.push('expanded=' + element.getAttribute('aria-expanded'));
     if (element.getAttribute('aria-pressed')) attrs.push('pressed=' + element.getAttribute('aria-pressed'));
     if (element.getAttribute('aria-selected')) attrs.push('selected=' + element.getAttribute('aria-selected'));
-    // Disabled controls get no ref (isActionable); the attribute says why.
+    // Disabled and inert controls get no ref (isActionable); the attribute says why.
     if (ACTIONABLE_ROLES.has(role) && inheritedDisabled(element)) attrs.push('disabled=true');
+    if (takesPress(element, role) && isBehindInert(element)) attrs.push('inert=true');
     const value = valueAttribute(element);
     if (value) attrs.push(value);
     if (element === focusedElement) attrs.push('focused=true');
@@ -556,13 +950,24 @@ export const ARIA_SHARED_SOURCE = String.raw`
       const body = doc && (doc.body || doc.documentElement);
       return body ? renderedChildren(body) : [];
     }
+    if (element.nodeName === 'IMG') {
+      const map = element.hasAttribute('usemap') ? mapOf(element) : null;
+      if (!map) return [];
+      return Array.from(map.querySelectorAll('area')).filter((area) => areaShape(area)?.picture === element);
+    }
+    if (skipsItsContents(element)) return [];
+    if (isClosedDetails(element)) {
+      const summary = detailsSummary(element);
+      return summary ? [summary] : [];
+    }
     if (element.nodeName === 'SLOT' && typeof element.assignedNodes === 'function') {
       const assigned = element.assignedNodes();
       if (assigned.length) return assigned;
     }
     const children = [];
     for (const child of Array.from(element.childNodes)) {
-      if (!child.assignedSlot) children.push(child);
+      // An area is listed with the picture that uses its map.
+      if (!child.assignedSlot && child.nodeName !== 'AREA') children.push(child);
     }
     if (element.shadowRoot) {
       for (const child of Array.from(element.shadowRoot.childNodes)) children.push(child);
@@ -570,15 +975,15 @@ export const ARIA_SHARED_SOURCE = String.raw`
     return children;
   }
 
-  // Assigns the element's document-lifetime ref and registers it for resolving.
-  function refFor(runtime, element) {
+  // Assigns the element's document-lifetime ref and registers it in refs for resolving.
+  function refFor(runtime, refs, element) {
     let ref = runtime.numbering.refByElement.get(element);
     if (!ref) {
       ref = '@e' + runtime.numbering.nextRef;
       runtime.numbering.nextRef += 1;
       runtime.numbering.refByElement.set(element, ref);
     }
-    runtime.refs.set(ref, element);
+    refs.set(ref, element);
     return ref;
   }
 `;
@@ -600,12 +1005,23 @@ export interface AriaSnapshotLimits {
 
 export const ARIA_SNAPSHOT_LIMITS: AriaSnapshotLimits = { nodes: 1500, refs: 500, text: 80_000 };
 
-export function buildAriaSnapshotScript(limits: AriaSnapshotLimits = ARIA_SNAPSHOT_LIMITS): string {
+export interface AriaSnapshotScriptOptions {
+  /** The first ref number a new document may use (delta 190). */
+  firstRef?: number;
+  /** Walk only this element's subtree and keep every other ref. */
+  scope?: { ref: string; fingerprint: unknown };
+}
+
+export function buildAriaSnapshotScript(
+  limits: AriaSnapshotLimits = ARIA_SNAPSHOT_LIMITS,
+  options: AriaSnapshotScriptOptions = {},
+): string {
   return String.raw`(() => {
   const MARKER = ${JSON.stringify(ARIA_SNAPSHOT_SCRIPT_MARKER)};
   const MAX_NODES = ${Math.max(0, Math.floor(limits.nodes))};
   const MAX_REFS = ${Math.max(0, Math.floor(limits.refs))};
   const MAX_TEXT_LENGTH = ${Math.max(0, Math.floor(limits.text))};
+  const SCOPE = ${JSON.stringify(options.scope ?? null)};
 ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
   // leadingSpace/trailingSpace record whitespace the page had at the edges of the
   // run before normalizeText trimmed it, so the renderer joins inline runs with a
@@ -634,7 +1050,11 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
   let maxDepth = 0;
   let truncated = false;
   let textBudget = MAX_TEXT_LENGTH;
-  const runtime = ensureRuntime(false);
+  const runtime = ensureRuntime(${options.firstRef ?? 1});
+  // Taken over by the runtime once the walk is done, so a walk that fails costs no ref.
+  const refs = SCOPE ? new Map(runtime.refs) : new Map();
+  const listedRefs = [];
+  const visitedFrames = new Set();
   const focusedElement = deepActiveElement();
 
   function countNode(depth) {
@@ -672,26 +1092,31 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
     if (!visibility) return null;
     if (domNode.getAttribute('aria-hidden') === 'true') return null;
 
-    const role = roleFor(domNode);
-    const name = role ? nameFor(domNode, role) : '';
     const children = [];
+    const isFrame = isFrameElement(domNode);
+    if (isFrame) {
+      iframeCount += 1;
+      visitedFrames.add(domNode);
+    }
     for (const child of renderedChildren(domNode)) {
+      if (visibility === 'hidden' && !isElement(child)) continue;
       const childSnapshot = visitNode(child, depth + 1);
       if (childSnapshot) children.push(childSnapshot);
       if (truncated) break;
     }
-
-    const isFrame = isFrameElement(domNode);
-    if (isFrame) {
-      iframeCount += 1;
+    if (visibility === 'hidden') {
+      return children.length > 0 ? { kind: 'group', block: true, children } : null;
     }
 
-    if (visibility === 'boxless') {
+    const element = carriedControl(domNode) || domNode;
+    const role = roleFor(element);
+    if (!isListed(domNode, role, visibility)) {
       return children.length > 0 ? { kind: 'group', children } : null;
     }
     if (!role && children.length === 0) return null;
+    const name = role ? nameFor(element, role) : '';
     const snapshotNode = role
-      ? elementNode(domNode, role, name)
+      ? elementNode(element, role, name)
       : { kind: 'group', block: !/^inline/.test(styleOf(domNode).display), children: [] };
     // Say why a frame has no children and where its content comes from; the
     // agent can open a cross-origin frame's URL in its own tab.
@@ -706,16 +1131,58 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
       if (frame) snapshotNode.frame = { path: frame.path, depth };
     }
     snapshotNode.children = children;
-    if (role && isActionable(domNode, role) && refCount < MAX_REFS) {
-      const ref = refFor(runtime, domNode);
-      const fingerprint = fingerprintFor(domNode, role, name);
+    if (role && isActionable(element, role)) {
+      if (refCount >= MAX_REFS) {
+        truncated = true;
+        return snapshotNode;
+      }
       refCount += 1;
-      snapshotNode.ref = ref;
-      snapshotNode.fingerprint = fingerprint;
-    } else if (role && isActionable(domNode, role)) {
-      truncated = true;
+      snapshotNode.ref = refFor(runtime, refs, element);
+      snapshotNode.fingerprint = fingerprintFor(element, role, name);
+      listedRefs.push({ ref: snapshotNode.ref, fingerprint: snapshotNode.fingerprint });
     }
     return snapshotNode;
+  }
+
+  // The scope element's own line and subtree; null when it is no longer there to be seen.
+  function visitScope() {
+    const resolved = runtime.resolve(SCOPE.ref, SCOPE.fingerprint);
+    if (!resolved.ok) return null;
+    const label = isPressedByLabel(resolved.element) ? resolved.element.labels[shownLabelIndex(resolved.element)] : null;
+    const start = label && carriedControl(label) ? label : resolved.element;
+    const node = start.nodeName === 'AREA' || isReached(start, null) ? visitNode(start, 1) : null;
+    return node && node.kind === 'role' ? node : null;
+  }
+
+  // What the limits cut off: how big the page is, and its iframes the walk never came to.
+  function whatWasCut(within) {
+    const scopeRoot = within && within.querySelectorAll ? within : document;
+    const frames = [];
+    for (const frame of scopeRoot.querySelectorAll('iframe, frame')) {
+      if (frames.length >= 10) break;
+      if (visitedFrames.has(frame) || visibilityFor(frame) !== 'box' || !isReached(frame, null)) continue;
+      const rect = frame.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      frames.push(normalizeText(nameFor(frame, 'iframe') || frame.getAttribute('name') || frame.src || 'unnamed').slice(0, 100));
+    }
+    return { elements: scopeRoot.querySelectorAll('*').length, frames };
+  }
+
+  if (SCOPE) {
+    const node = visitScope();
+    if (!node) return JSON.stringify({ marker: MARKER, staleRef: true });
+    runtime.refs = refs;
+    return JSON.stringify({
+      marker: MARKER,
+      pending: false,
+      root: node,
+      refs: listedRefs,
+      nextRef: runtime.numbering.nextRef,
+      truncated,
+      ...(truncated ? { cut: whatWasCut(runtime.resolve(SCOPE.ref, SCOPE.fingerprint).element) } : {}),
+      stats: { nodeCount, refCount, textLength: 0, iframeCount, maxDepth },
+      remaining: { nodes: MAX_NODES - nodeCount, refs: MAX_REFS - refCount, text: textBudget }
+    });
   }
 
   const root = {
@@ -732,16 +1199,15 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
     if (truncated) break;
   }
 
+  runtime.refs = refs;
   return JSON.stringify({
     marker: MARKER,
     pending,
     root,
-    refs: Array.from(runtime.refs.entries()).map(([ref, element]) => {
-      const role = roleFor(element) || 'generic';
-      const name = nameFor(element, role);
-      return { ref, fingerprint: fingerprintFor(element, role, name) };
-    }),
+    refs: listedRefs,
+    nextRef: runtime.numbering.nextRef,
     truncated,
+    ...(truncated ? { cut: whatWasCut(null) } : {}),
     stats: { nodeCount, refCount, textLength: 0, iframeCount, maxDepth },
     remaining: { nodes: MAX_NODES - nodeCount, refs: MAX_REFS - refCount, text: textBudget }
   });
@@ -763,13 +1229,13 @@ export interface AriaFindQuery {
 // only elements whose role and accessible name match. Hidden elements never
 // match, as in Playwright's getByRole; actionable matches get the element's
 // document-lifetime ref.
-export function buildAriaFindScript(query: AriaFindQuery): string {
+export function buildAriaFindScript(query: AriaFindQuery, firstRef = 1): string {
   return String.raw`(() => {
   const MARKER = ${JSON.stringify(ARIA_FIND_SCRIPT_MARKER)};
   const QUERY = ${JSON.stringify(query)};
   const MAX_TEXT = 200;
 ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
-  const runtime = ensureRuntime(true);
+  const runtime = ensureRuntime(${firstRef});
   const focusedElement = deepActiveElement();
   const LANDMARK_ROLES = new Set([
     'banner', 'complementary', 'contentinfo', 'form', 'main', 'navigation', 'region', 'search',
@@ -822,16 +1288,17 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
     return null;
   }
 
-  function describeMatch(element, role, name) {
+  // place is the element the match was found at: the control itself, or the label standing for it.
+  function describeMatch(element, role, name, place) {
     const match = { role, name, states: stateAttributes(element, role) };
     if (isActionable(element, role)) {
-      match.ref = refFor(runtime, element);
+      match.ref = refFor(runtime, runtime.refs, element);
       match.fingerprint = fingerprintFor(element, role, name);
     } else {
       const text = normalizeText(textOf(element));
       if (text && text !== name) match.text = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '…' : text;
     }
-    const landmark = landmarkFor(element);
+    const landmark = landmarkFor(place);
     if (landmark) match.landmark = landmark;
     return match;
   }
@@ -850,18 +1317,21 @@ ${ARIA_SHARED_SOURCE}${DOCUMENT_PENDING_SOURCE}
       const frame = crossOriginFrameTarget(node);
       if (frame) frames.push(frame);
     }
-    const role = roleFor(node);
-    if (visibility === 'box' && role && (!roleQuery || role === roleQuery)) {
-      const name = nameFor(node, role);
-      if (nameMatches(name)) {
-        total += 1;
-        if (matches.length < QUERY.limit) matches.push(describeMatch(node, role, name));
+    if (visibility !== 'hidden') {
+      const element = carriedControl(node) || node;
+      const role = roleFor(element);
+      if (role && (!roleQuery || role === roleQuery) && isListed(node, role, visibility)) {
+        const name = nameFor(element, role);
+        if (nameMatches(name)) {
+          total += 1;
+          if (matches.length < QUERY.limit) matches.push(describeMatch(element, role, name, node));
+        }
       }
     }
     const children = renderedChildren(node);
     for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
   }
 
-  return JSON.stringify({ marker: MARKER, pending, matches, total, frames });
+  return JSON.stringify({ marker: MARKER, pending, matches, total, frames, nextRef: runtime.numbering.nextRef });
 })()`;
 }

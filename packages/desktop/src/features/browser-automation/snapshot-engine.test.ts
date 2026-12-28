@@ -5,6 +5,7 @@ class SnapshotFixture implements SnapshotPage {
   public currentUrl = "https://example.com/form";
   public actionResult: unknown = { ok: true };
   public alreadyTruncated = false;
+  public documentName = "Fixture";
   public snapshotNodes: unknown[] = [
     {
       kind: "role",
@@ -44,7 +45,7 @@ class SnapshotFixture implements SnapshotPage {
         root: {
           kind: "role",
           role: "document",
-          name: "Fixture",
+          name: this.documentName,
           tagName: "document",
           attributes: [],
           children: this.snapshotNodes,
@@ -108,15 +109,21 @@ describe("BrowserSnapshotEngine", () => {
     ];
   }
 
-  it("renders only the subtree of a scope ref", async () => {
+  it("asks the page for one element's subtree by its ref and fingerprint", async () => {
     const page = new SnapshotFixture();
-    page.snapshotNodes = navWithSaveButton();
     const engine = new BrowserSnapshotEngine();
+    await engine.snapshot({ browserId: "b", page });
+    const scripts: string[] = [];
+    const run = page.executeJavaScript.bind(page);
+    page.executeJavaScript = async (code) => {
+      scripts.push(code);
+      return run(code);
+    };
 
-    const result = await engine.snapshotScoped({ browserId: "b", page, scopeRef: "@e1" });
+    await engine.snapshotScoped({ browserId: "b", page, scopeRef: "@e1" });
 
-    expect("snapshot" in result ? result.snapshot : result).toBe(
-      '- button "Save changes" [ref=@e1]',
+    expect(scripts[0]).toContain(
+      'const SCOPE = {"ref":"@e1","fingerprint":{"role":"button","name":"Save changes"',
     );
   });
 
@@ -275,8 +282,23 @@ describe("BrowserSnapshotEngine", () => {
     const snapshot = await engine.snapshot({ browserId: "browser-1", page });
 
     expect(snapshot.truncated).toBe(true);
-    expect(snapshot.snapshot.endsWith('- text: "Snapshot truncated."')).toBe(true);
+    expect(snapshot.snapshot).toMatch(
+      /\n- text: "Snapshot truncated\. .*only the first 80,000 characters are shown\..*"$/,
+    );
     expect(snapshot.stats.textLength).toBeLessThanOrEqual(80_000);
+  });
+
+  it("closes the quotes of a first line over the limit (A16)", async () => {
+    const page = new SnapshotFixture();
+    page.documentName = '"'.repeat(81_000);
+
+    const { snapshot } = await new BrowserSnapshotEngine().snapshot({ browserId: "b", page });
+
+    const lines = snapshot.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0]?.replace("- document ", "") ?? "")).toMatch(/^"+…$/);
+    expect(JSON.parse(lines[1]?.replace("- text: ", "") ?? "")).toContain("Snapshot truncated.");
+    expect(snapshot.length).toBeLessThanOrEqual(80_000);
   });
 
   it("keeps the last rendered node when a short snapshot was capped by node count", async () => {
@@ -309,7 +331,7 @@ describe("BrowserSnapshotEngine", () => {
       [
         '- document "Fixture"',
         '  - button "Final action" [ref=@e1]',
-        '- text: "Snapshot truncated."',
+        '- text: "Snapshot truncated. It read 4 nodes and gave 1 refs. browser_find with a role or name searches the whole page and gives refs; browser_snapshot with a ref reads that part."',
       ].join("\n"),
     );
   });
@@ -350,7 +372,9 @@ describe("BrowserSnapshotEngine with cross-origin frames", () => {
     });
   }
 
-  function framedPage(options: { mainTruncated?: boolean; frameGone?: boolean } = {}) {
+  function framedPage(
+    options: { mainTruncated?: boolean; frameGone?: boolean; nextRef?: number } = {},
+  ) {
     const frameScripts: string[] = [];
     const frame = {
       id: 42,
@@ -375,6 +399,7 @@ describe("BrowserSnapshotEngine with cross-origin frames", () => {
               },
             ],
             [{ ref: "@e1", fingerprint: payFingerprint }],
+            options.nextRef ? { nextRef: options.nextRef } : {},
           );
         }
         if (code.includes("__PASEO_ARIA_FIND__")) {
@@ -510,5 +535,39 @@ describe("BrowserSnapshotEngine with cross-origin frames", () => {
     expect(frameScripts).toEqual([]);
     expect(result.snapshot).not.toContain("Card number");
     expect(result.truncated).toBe(true);
+    expect(result.snapshot).toContain("Iframes not read: Secure card form.");
+  });
+
+  // Delta 190: "Cancel A" of the frame's first page must never become "Pay B" of its next one.
+  it("goes on counting when a frame loads another document, and numbers no frame twice", async () => {
+    const { page, frame, frameScripts } = framedPage({ nextRef: 4 });
+    const engine = new BrowserSnapshotEngine();
+    const firstRefs = () =>
+      frameScripts.flatMap((code) => /ensureRuntime\((\d+)\);\n/.exec(code)?.[1] ?? []);
+    await engine.snapshot({ browserId: "b", page });
+    await engine.find({
+      browserId: "b",
+      page,
+      query: { role: "textbox", name: null, exact: false, pattern: null, limit: 10 },
+    });
+    expect(firstRefs()).toEqual(["1", "4"]);
+
+    engine.clearBrowser("b");
+    const other = { ...page, listFrames: () => [{ ...frame, id: 43 }] };
+    const { snapshot } = await engine.snapshot({ browserId: "b", page: other });
+    expect(snapshot).toContain("ref=@f2e1");
+  });
+
+  it("does not call a fill done when the frame gave no answer", async () => {
+    const { page, frame } = framedPage();
+    const engine = new BrowserSnapshotEngine();
+    await engine.snapshot({ browserId: "b", page });
+    frame.executeJavaScript = async () => {
+      throw new Error("frame is gone");
+    };
+    expect(await engine.fill({ browserId: "b", page, ref: "@f1e1", value: "4242" })).toEqual({
+      ok: false,
+      reason: "stale",
+    });
   });
 });

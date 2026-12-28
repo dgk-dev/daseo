@@ -149,13 +149,43 @@ interface KeyPress {
   text: string | null;
 }
 
+/** The key names a browser_keypress takes; the failure for any other name lists them. */
+export const KEY_NAME_HELP =
+  "a single character, or Enter, Tab, Escape, Backspace, Delete, Insert, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, NumpadEnter, F1-F24, Shift, Control, Alt, Meta, with Shift+, Control+, Alt+, or Meta+ in front if needed";
+
+export type KeyName =
+  | { kind: "key"; name: string }
+  /** A character no key types ("ㅁ", an emoji): it goes in as text. */
+  | { kind: "text"; text: string }
+  | { kind: "unknown" };
+
+/** Daseo delta 190: reads a key name whatever its case; Electron ignores one it does not know. */
+export function readKeyName(name: string): KeyName {
+  const [modifiers, key] = splitKeyName(name);
+  if (key === null) return { kind: "unknown" };
+  const prefix = modifiers.map((modifier) => `${modifier}+`).join("");
+  if (/^[\x20-\x7e]$/.test(key)) return { kind: "key", name: prefix + key };
+  const canonical = CANONICAL_KEY_NAMES.get(key.toLowerCase());
+  if (canonical) return { kind: "key", name: prefix + canonical };
+  if (modifiers.length === 0 && [...new Intl.Segmenter().segment(key)].length === 1) {
+    return { kind: "text", text: key };
+  }
+  return { kind: "unknown" };
+}
+
+function splitKeyName(name: string): [InputModifier[], string | null] {
+  if (name.length === 1) return [[], name];
+  // "Control++" is the plus key with Control.
+  const parts = name.endsWith("++") ? [...name.slice(0, -2).split("+"), "+"] : name.split("+");
+  const modifiers = parts.slice(0, -1).map((part) => MODIFIER_NAMES[part.toLowerCase()]);
+  const key = parts.at(-1);
+  return key && modifiers.every(Boolean) ? [modifiers as InputModifier[], key] : [[], null];
+}
+
 /** One key as every input path sends it: "Enter", "a", "Space", "NumpadEnter", "Shift+Enter". */
 function resolveKeyPress(name: string): KeyPress {
-  const parts = name.length > 1 ? name.split("+") : [name];
-  const held = parts.slice(0, -1).map((part) => MODIFIER_NAMES[part.toLowerCase()]);
-  const isCombination = held.length > 0 && parts.at(-1) !== "" && held.every(Boolean);
-  const named = isCombination ? (parts.at(-1) ?? name) : name;
-  const modifiers = isCombination ? (held as InputModifier[]) : [];
+  const [modifiers, last] = splitKeyName(name);
+  const named = last ?? name;
   const keypad = named === "NumpadEnter";
   const key = keypad || named === "Return" ? "Enter" : named;
   // Control, Alt, and Meta make a shortcut of a key; only Shift leaves it typing.
@@ -247,12 +277,28 @@ const CDP_NAMED_KEYS: Record<string, CdpKeyDefinition> = {
   End: { key: "End", code: "End", keyCode: 35 },
   PageUp: { key: "PageUp", code: "PageUp", keyCode: 33 },
   PageDown: { key: "PageDown", code: "PageDown", keyCode: 34 },
+  Shift: { key: "Shift", code: "ShiftLeft", keyCode: 16 },
+  Control: { key: "Control", code: "ControlLeft", keyCode: 17 },
+  Alt: { key: "Alt", code: "AltLeft", keyCode: 18 },
+  Meta: { key: "Meta", code: "MetaLeft", keyCode: 91 },
 };
+
+const CANONICAL_KEY_NAMES = new Map(
+  [
+    ...Object.keys(CDP_NAMED_KEYS),
+    "Return",
+    "NumpadEnter",
+    ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
+  ].map((name) => [name.toLowerCase(), name]),
+);
+for (const [alias, modifier] of Object.entries(MODIFIER_NAMES)) {
+  CANONICAL_KEY_NAMES.set(alias, modifier);
+}
 
 function cdpKeyDefinition(key: string): CdpKeyDefinition | null {
   const named = CDP_NAMED_KEYS[key];
   if (named) return named;
-  const functionKey = /^F([1-9]|1[0-2])$/.exec(key);
+  const functionKey = /^F([1-9]|1\d|2[0-4])$/.exec(key);
   if (functionKey) {
     return { key, code: key, keyCode: 111 + Number(functionKey[1]) };
   }

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { getDesktopHost, type DesktopBrowserNewTabRequestEvent } from "@/desktop/host";
 import { collectAllTabs, type WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { getIsElectron } from "@/constants/platform";
@@ -33,6 +34,9 @@ export function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTab
     url: candidate.url,
     ...(typeof candidate.workspaceId === "string" ? { workspaceId: candidate.workspaceId } : {}),
     ...(candidate.byAgent === true ? { byAgent: true } : {}),
+    ...(BrowserAutomationBrowserIdSchema.safeParse(candidate.newBrowserId).success
+      ? { newBrowserId: candidate.newBrowserId }
+      : {}),
   };
 }
 

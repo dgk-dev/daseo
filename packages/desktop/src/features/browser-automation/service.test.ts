@@ -1,5 +1,5 @@
 import { runInNewContext } from "node:vm";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 
@@ -16,7 +16,7 @@ import { PageDialogController } from "./page-dialogs.js";
 import { setPaseoBrowserPasskeys, type PaseoBrowserPasskeys } from "./passkeys.js";
 import { TabNetworkCapture } from "./network-capture.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
-import type { BrowserRegistry, TabContents, TabImage } from "./service.js";
+import type { BrowserRegistry, TabContents, TabFullPageCapture, TabImage } from "./service.js";
 import { clipElementRectToViewport, executeAutomationCommand } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
@@ -128,6 +128,8 @@ class FakeTab implements TabContents {
   public canNavigateBack = true;
   public canNavigateForward = false;
   public keypressTargetEditable = false;
+  /** What has the focus when it takes no text. */
+  public focusWithoutText: string | { dateType: string } | null = null;
 
   public constructor(
     public readonly id: number,
@@ -174,6 +176,10 @@ class FakeTab implements TabContents {
 
   public async executeJavaScript(code: string): Promise<unknown> {
     this.scripts.push(code);
+    if (code.includes("innerWidth, innerHeight, visualViewport")) return this.viewportSize;
+    if (code.includes("__DASEO_FOCUS_WITHOUT_TEXT__")) return this.focusWithoutText;
+    if (code.includes("'opens-list'")) return this.focusedSelect ? "opens-list" : "";
+    if (this.editorOutcome && code.includes("const took = ()")) return this.editorOutcome;
     // The settle probe is Daseo's own observer script; the page never opens a dialog from it.
     if (code.includes("paseo.browser-automation.settle")) return this.settleState;
     await this.raiseScriptDialog(code);
@@ -318,10 +324,10 @@ class FakeTab implements TabContents {
     return new FakeImage();
   }
 
-  public async captureFullPage(options?: { signal?: AbortSignal }): Promise<TabImage> {
+  public async captureFullPage(options?: { signal?: AbortSignal }): Promise<TabFullPageCapture> {
     this.actions.push("capture-full-page");
     if (this.fullPageCaptureWaitsForAbort) {
-      return new Promise<TabImage>((_resolve, reject) => {
+      return new Promise<TabFullPageCapture>((_resolve, reject) => {
         options?.signal?.addEventListener(
           "abort",
           () => {
@@ -347,11 +353,22 @@ class FakeTab implements TabContents {
     if (this.fullPageScreenshotThrows) {
       throw new Error(this.fullPageScreenshotErrorMessage);
     }
-    return new FakeImage(Buffer.from(this.fullPageScreenshotData, "base64"), {
+    const image = new FakeImage(Buffer.from(this.fullPageScreenshotData, "base64"), {
       width: 390,
       height: 1200,
     });
+    return {
+      image,
+      encodePng: async () => image.toPNG(),
+      ...(this.pageCut ? { pageCut: this.pageCut } : {}),
+    };
   }
+
+  public editorOutcome: { took: boolean; holds: string } | null = null;
+  public focusedSelect = false;
+  public pageCut: TabFullPageCapture["pageCut"];
+  /** What the page says of its viewport: width, height, page scale, device pixel ratio. */
+  public viewportSize: number[] | undefined;
 
   public invalidate(): void {
     this.actions.push("invalidate");
@@ -503,10 +520,7 @@ class BrowserAutomationHarness {
     this.registry.setActiveBrowser(WORKSPACE_A, BROWSER_A);
   }
 
-  public async execute(
-    command: BrowserAutomationCommand,
-    input: { requestId?: string; workspaceId?: string; cwd?: string } = {},
-  ) {
+  public async execute(command: BrowserAutomationCommand, input: AutomationRequestFields = {}) {
     return executeAutomationCommand(automationRequest(command, input), this.registry, {
       snapshotEngine: this.snapshotEngine,
     });
@@ -520,9 +534,16 @@ class BrowserAutomationHarness {
   }
 }
 
+interface AutomationRequestFields {
+  requestId?: string;
+  workspaceId?: string;
+  cwd?: string;
+  agentId?: string;
+}
+
 function automationRequest(
   command: BrowserAutomationCommand,
-  input: { requestId?: string; workspaceId?: string; cwd?: string } = {},
+  input: AutomationRequestFields = {},
 ): BrowserAutomationExecuteRequest {
   const workspaceFields: { workspaceId?: string } = {};
   if (input.workspaceId === undefined) {
@@ -534,6 +555,7 @@ function automationRequest(
     type: "browser.automation.execute.request",
     requestId: input.requestId ?? `req-${command.command}`,
     ...(input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.agentId ? { agentId: input.agentId } : {}),
     ...workspaceFields,
     command,
   };
@@ -1532,6 +1554,150 @@ describe("executeAutomationCommand", () => {
     expect(containsScript(browser.tab, "const nextValue")).toBe(false);
   });
 
+  // pi-local's credential tools read "read-only" and "at most N" in these texts.
+  test.each([
+    [{ ok: false, reason: "read_only", holds: "zz" }, "Field @e1 is read-only", 'holds "zz"'],
+    [{ ok: false, reason: "too_long", limit: 5 }, "takes at most 5 characters", "nothing was"],
+    [{ ok: false, reason: "rejected", holds: "100" }, "did not take the value", 'holds "100"'],
+  ])("a fill that did not take says why (delta 190): %j", async (answer, why, now) => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    requireSnapshotRefs(await browser.snapshot());
+    browser.tab.actionScriptResult = answer;
+    const filled = await browser.execute({
+      command: "fill",
+      args: { browserId: BROWSER_A, ref: "@e1", value: "top secret" },
+    });
+    expect(filled).toMatchObject({ ok: false, error: { code: "browser_denied" } });
+    const { message } = (filled as { error: { message: string } }).error;
+    expect(message).toContain(why);
+    expect(message).toContain(now);
+    expect(message).not.toContain("top secret");
+  });
+
+  test("an editor that keeps its old text fails the fill (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.refIsContentEditable = true;
+    browser.tab.editorOutcome = { took: false, holds: "old text" };
+    requireSnapshotRefs(await browser.snapshot());
+    const fill = (valueVisible: boolean) =>
+      browser.execute({
+        command: "fill",
+        args: {
+          browserId: BROWSER_A,
+          ref: "@e1",
+          value: "new",
+          ...(valueVisible ? { valueVisible } : {}),
+        },
+      });
+    await expect(fill(true)).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('It now holds "old text"') },
+    });
+    // What a credential tool must not learn from the text (delta 175).
+    const hidden = (await fill(false)) as { ok: false; error: { message: string } };
+    expect(hidden.error.message).not.toContain("old text");
+  });
+
+  test("an unknown key is refused with the names that exist, and a character without a key is typed (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    const press = (key: string) =>
+      browser.execute({ command: "keypress", args: { browserId: BROWSER_A, key } });
+    await expect(press("Foo")).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/Unknown key "Foo".*ArrowDown.*F1-F24/) },
+    });
+    expect(browser.tab.inputEvents).toEqual([]);
+    await expect(press("ㅁ")).resolves.toMatchObject({ ok: true, result: { key: "ㅁ" } });
+    expect(browser.tab.insertedTexts).toEqual(["ㅁ"]);
+    await expect(press("F5")).resolves.toMatchObject({
+      ok: true,
+      result: { effect: expect.stringContaining("browser_reload") },
+    });
+  });
+
+  test("a key that would open a select's list on the owner's screen is not pressed (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.focusedSelect = true;
+    for (const key of ["ArrowDown", "Space", "Enter"]) {
+      await expect(
+        browser.execute({ command: "keypress", args: { browserId: BROWSER_A, key } }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("browser_select") },
+      });
+    }
+    expect(browser.tab.inputEvents).toEqual([]);
+  });
+
+  test("a click that opens a file chooser names browser_upload and its ref (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    requireSnapshotRefs(await browser.snapshot());
+    let released = false;
+    Object.assign(browser.tab, {
+      holdFileChoosers: async () => ({
+        opened: () => ({ backendNodeId: 4 }),
+        whenOpened: async () => null,
+        release: () => {
+          released = true;
+        },
+      }),
+    });
+    await expect(
+      browser.execute({
+        command: "click",
+        args: {
+          browserId: BROWSER_A,
+          ref: "@e1",
+          button: "left",
+          doubleClick: false,
+          modifiers: [],
+        },
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Use browser_upload with ref @e1") },
+    });
+    expect(released).toBe(true);
+  });
+
+  test("a stuck page is loaded again after its process was ended, unless another page is in it (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    const reload = () => browser.execute({ command: "reload", args: { browserId: BROWSER_A } });
+    Object.assign(browser.tab, { restartIfStuck: async () => ({ kind: "restarted" }) });
+    await expect(reload()).resolves.toMatchObject({ ok: true, result: { restarted: true } });
+    // Shared: nothing is ended, and a page that is only busy still takes the reload.
+    let scriptEnds = true;
+    Object.assign(browser.tab, {
+      restartIfStuck: async () => ({ kind: "shared", with: "tab other" }),
+      answers: async () => scriptEnds,
+    });
+    browser.tab.navigationCommit = { url: "https://a.test/heavy" };
+    const reloaded = await reload();
+    expect(reloaded).toMatchObject({ ok: true, result: { url: "https://a.test/heavy" } });
+    expect(reloaded).not.toHaveProperty("result.restarted");
+    scriptEnds = false;
+    await expect(reload()).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/also runs tab other.*browser_close_tab/) },
+    });
+    expect(browser.tab.actions).toEqual(["reload", "reload", "reload"]);
+  });
+
+  test("a reload never answers complete for a page that does not answer (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.navigationCommit = { url: "https://a.test/loop" };
+    Object.assign(browser.tab, { answers: async () => false });
+    await expect(
+      browser.execute({ command: "reload", args: { browserId: BROWSER_A } }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("the page does not answer") },
+    });
+  });
+
   test("fill clears a rich-text editor with trusted input too", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.snapshotNodes = formElements();
@@ -2165,6 +2331,36 @@ describe("executeAutomationCommand", () => {
       "Input.dispatchMouseEvent",
       "Input.dispatchMouseEvent",
     ]);
+  });
+
+  test("text without a ref never goes into a field that lost the focus (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.focused = false;
+    browser.tab.focusWithoutText = 'button "box"';
+    const type = (text: string) =>
+      browser.execute({ command: "type", args: { browserId: BROWSER_A, text } });
+
+    expect(await type("zz")).toMatchObject({
+      ok: true,
+      result: { keysTo: 'the focused button "box"' },
+    });
+    expect(browser.tab.inputEvents).toHaveLength(6);
+    const refusal = {
+      ok: false,
+      error: { message: expect.stringMatching(/^Nothing was typed: the focused button "box"/) },
+    };
+    expect(await type("z한")).toMatchObject(refusal);
+    expect(
+      await browser.execute({ command: "keypress", args: { browserId: BROWSER_A, key: "ㅁ" } }),
+    ).toMatchObject(refusal);
+    browser.tab.focusWithoutText = { dateType: "date" };
+    expect(await type("2026-12-31")).toMatchObject({
+      error: {
+        message: expect.stringMatching(/date field.*browser_fill \(value like 2026-12-31\)/),
+      },
+    });
+    expect(browser.tab.inputEvents).toHaveLength(6);
+    expect(browser.tab.insertedTexts).toEqual([]);
   });
 
   test("background type keeps text targeted to the browser without physical mouse input", async () => {
@@ -3108,6 +3304,44 @@ describe("executeAutomationCommand", () => {
     );
   });
 
+  test("a picture that misses part of the tab fails instead of being returned cut (delta 190)", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.viewportSize = [640, 900, 1, 1];
+      const shot = browser.execute({ command: "screenshot", args: { browserId: BROWSER_A } });
+      await vi.advanceTimersByTimeAsync(2_100);
+      await expect(shot).resolves.toMatchObject({
+        ok: false,
+        error: {
+          code: "screenshot_no_frame",
+          message: expect.stringContaining("only 640x480 of the tab's 640x900 pixels were drawn"),
+          retryable: true,
+        },
+      });
+      // A phone page shown small, and a page on a high-density display, are whole.
+      for (const viewport of [
+        [1280, 960, 0.5, 1],
+        [320, 240, 1, 2],
+      ]) {
+        browser.tab.viewportSize = viewport;
+        await expect(
+          browser.execute({ command: "screenshot", args: { browserId: BROWSER_A } }),
+        ).resolves.toMatchObject({ ok: true });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a full page longer than its picture says where the picture ends (delta 190)", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.pageCut = { pageHeight: 30_000, shownHeight: 26_214, reason: "too_tall" };
+    await expect(
+      browser.execute({ command: "screenshot", args: { browserId: BROWSER_A, fullPage: true } }),
+    ).resolves.toMatchObject({ ok: true, result: { pageCut: browser.tab.pageCut } });
+  });
+
   test("screenshot returns no-frame when the viewport never paints", async () => {
     vi.useFakeTimers();
     try {
@@ -3324,7 +3558,7 @@ describe("executeAutomationCommand", () => {
       ok: false,
       error: {
         code: "browser_unsupported",
-        message: "browser_screenshot fullPage returned no data",
+        message: "browser_screenshot returned no data",
         retryable: false,
       },
     });
@@ -3438,26 +3672,56 @@ describe("executeAutomationCommand", () => {
     }
   });
 
-  test("upload resolves workspace files before setting them on the file input", async () => {
+  async function uploadHarness(): Promise<{
+    browser: BrowserAutomationHarness;
+    root: string;
+    upload: (filePath: string) => Promise<unknown>;
+    remove: () => Promise<void>;
+  }> {
+    const directory = await mkdtemp(join(tmpdir(), "daseo-upload-"));
+    const root = join(directory, "project");
+    await mkdir(join(root, "uploads"), { recursive: true });
+    await writeFile(join(root, "uploads", "a.txt"), "a");
+    await writeFile(join(directory, "secret.txt"), "secret");
+    await symlink(join(directory, "secret.txt"), join(root, "link.txt"));
     const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-    const workspaceRoot = resolvePath("/workspace/project");
-
+    browser.tab.snapshotNodes = [{ role: "textbox", tagName: "input", name: "Upload", ref: "@e1" }];
     await browser.snapshot();
-    const result = await browser.execute(
-      {
-        command: "upload",
-        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
-      },
-      { cwd: workspaceRoot },
-    );
+    return {
+      browser,
+      root,
+      upload: async (filePath) =>
+        browser.execute(
+          { command: "upload", args: { browserId: BROWSER_A, ref: "@e1", filePaths: [filePath] } },
+          { cwd: root },
+        ),
+      remove: () => rm(directory, { recursive: true, force: true }),
+    };
+  }
+
+  test("upload refuses a link that leads out of the workspace, and names a missing file (delta 190)", async () => {
+    const { browser, upload, remove } = await uploadHarness();
+    try {
+      await expect(upload("link.txt")).resolves.toMatchObject({
+        ok: false,
+        error: { message: "browser_upload only accepts files inside the agent workspace." },
+      });
+      await expect(upload("uploads/none.txt")).resolves.toMatchObject({
+        ok: false,
+        error: { message: "browser_upload found no file at uploads/none.txt." },
+      });
+      expect(browser.tab.debugCommands.map(({ command }) => command)).not.toContain(
+        "DOM.setFileInputFiles",
+      );
+    } finally {
+      await remove();
+    }
+  });
+
+  test("upload resolves workspace files before setting them on the file input", async () => {
+    const { browser, root: workspaceRoot, upload, remove } = await uploadHarness();
+    const result = await upload("uploads/a.txt");
+    await remove();
 
     expect(result).toEqual({
       requestId: "req-upload",
@@ -3622,11 +3886,15 @@ describe("refs inside same-origin iframes", () => {
 describe("network capture", () => {
   class FakeCapture {
     public capturing = false;
+    public startedBy: string | null = null;
     public readonly calls: unknown[] = [];
 
-    public async start(): Promise<void> {
+    public async start(agentId?: string): Promise<number | null> {
       this.calls.push("start");
+      const cleared = this.capturing ? 7 : null;
       this.capturing = true;
+      this.startedBy = agentId ?? null;
+      return cleared;
     }
 
     public async stop(): Promise<void> {
@@ -3655,6 +3923,21 @@ describe("network capture", () => {
       };
     }
   }
+
+  test("a start keeps another agent's capture and says what its own threw away (delta 190)", async () => {
+    const { browser, capture } = harnessWithCapture();
+    const start = (agentId: string) => browser.execute(network({ action: "start" }), { agentId });
+    await start("agent-a");
+    await expect(start("agent-b")).resolves.toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Agent agent-a is capturing the network") },
+    });
+    expect(capture.calls).toEqual(["start"]);
+    await expect(start("agent-a")).resolves.toMatchObject({
+      ok: true,
+      result: { clearedCount: 7 },
+    });
+  });
 
   function harnessWithCapture() {
     const browser = new BrowserAutomationHarness();

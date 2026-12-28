@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
-import { dispatchTrustedKey, isActivationKey, planCdpKeySteps } from "./trusted-input.js";
+import {
+  dispatchTrustedKey,
+  isActivationKey,
+  planCdpKeySteps,
+  readKeyName,
+} from "./trusted-input.js";
 
 describe("trusted browser input", () => {
   test.each([
@@ -117,5 +122,20 @@ describe("trusted browser input", () => {
 
   test("has no plan for a key name it does not know", () => {
     expect(planCdpKeySteps("Hyper+A")).toBeNull();
+  });
+
+  test.each([
+    ["esc", { kind: "key", name: "Esc" }],
+    ["cmd+a", { kind: "key", name: "Meta+a" }],
+    ["Shift+arrowdown", { kind: "key", name: "Shift+ArrowDown" }],
+    ["Control++", { kind: "key", name: "Control++" }],
+    ["+", { kind: "key", name: "+" }],
+    ["ㅁ", { kind: "text", text: "ㅁ" }],
+    ["👨‍👩‍👧", { kind: "text", text: "👨‍👩‍👧" }],
+    ["Foo", { kind: "unknown" }],
+    ["Hyper+A", { kind: "unknown" }],
+    ["Control+ㅁ", { kind: "unknown" }],
+  ])("reads the key name %s (delta 190)", (name, read) => {
+    expect(readKeyName(name)).toEqual(read);
   });
 });

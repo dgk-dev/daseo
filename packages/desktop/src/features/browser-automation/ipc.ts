@@ -9,8 +9,15 @@ import {
 } from "electron";
 import log from "electron-log/main";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { BrowserAutomationConsoleLogEntry } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { TabContents, BrowserRegistry } from "./service.js";
+import type {
+  BrowserAutomationConsoleLogEntry,
+  BrowserAutomationExecuteRequest,
+} from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import {
+  BROWSER_FULL_PAGE_CAPTURE_LIMIT_MS,
+  browserDesktopTimeLimitMs,
+} from "@getpaseo/protocol/browser-automation/time-limits";
+import type { AutomationCommandPayload, TabContents, BrowserRegistry } from "./service.js";
 import type { CdpInputStep, IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { collectElementStyles } from "./css-styles.js";
 import {
@@ -21,7 +28,7 @@ import {
   withFrameTarget,
   type WebFrameLike,
 } from "./frame-input.js";
-import { chooseFilesThroughPage } from "./file-chooser.js";
+import { chooseFilesThroughPage, FileChooserInterception } from "./file-chooser.js";
 import { getPressGuard, PRESS_GUARD_ANSWER_CHANNEL, type PressOutcome } from "./press-guard.js";
 import {
   clearPaseoBrowserClientHintOverride,
@@ -43,6 +50,9 @@ import {
   RENDERER_RECOVERY_COMMANDS,
   RendererHealthMonitor,
   describeRendererHealth,
+  endRendererProcess,
+  pagesInSameProcess,
+  type ProcessContents,
 } from "./renderer-health.js";
 import {
   attachPaseoBrowserPageDialogs,
@@ -99,6 +109,7 @@ import {
 import { BROWSER_AUTOMATION_EDITING_COMMANDS } from "../browser-webviews/discard.js";
 
 const MAX_CONSOLE_MESSAGES_PER_TAB = 200;
+const droppedConsoleCounts = new Map<number, number>();
 interface RecordedConsoleMessage {
   entry: BrowserAutomationConsoleLogEntry;
   /** How many main-frame navigations the tab had made when the message was logged. */
@@ -107,17 +118,21 @@ interface RecordedConsoleMessage {
 const consoleMessagesByContentsId = new Map<number, RecordedConsoleMessage[]>();
 const mainFrameNavigationsByContentsId = new Map<number, number>();
 const cdpQueuesByContentsId = new Map<number, CdpSessionQueue>();
+/** Delta 190: tabs whose process is being ended because their page never answers. */
+const restartingContentsIds = new Set<number>();
 // Delta 92: busy and crashed tab renderers are reported instead of waited on. The memory-pressure
 // discard ends a renderer on purpose; that is not a crash.
 const rendererHealth = new RendererHealthMonitor({
   isIntentionalCrash: (contentsId) =>
-    getPaseoBrowserTabLifecycle().getState(contentsId) === "discarded",
+    getPaseoBrowserTabLifecycle().getState(contentsId) === "discarded" ||
+    restartingContentsIds.has(contentsId),
   // Delta 93: a page waiting on its own dialog answers no script and is not busy.
   isWaitingOnDialog: (contentsId) => getPaseoBrowserPageDialogs(contentsId)?.current() != null,
 });
-// The full-page capture's own deadline (30 s in service.ts) plus room for it to abort.
-const FULL_PAGE_CAPTURE_SLOT_TIMEOUT_MS = 35_000;
+// The full-page capture's own deadline plus room for it to abort.
+const FULL_PAGE_CAPTURE_SLOT_TIMEOUT_MS = BROWSER_FULL_PAGE_CAPTURE_LIMIT_MS + 5_000;
 const networkCapturesByContentsId = new Map<number, TabNetworkCapture>();
+const fileChoosersByContentsId = new Map<number, FileChooserInterception>();
 const observedContentsIds = new Set<number>();
 // Tabs with device emulation on; a plain resize of any other tab needs no CDP.
 const emulatedContentsIds = new Set<number>();
@@ -268,6 +283,8 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   capturePage(rect?: Rectangle, options?: { stayHidden?: boolean }): Promise<FullPageCaptureImage>;
   invalidate(): void;
   getZoomFactor?(): number;
+  getOSProcessId?(): number;
+  forcefullyCrashRenderer?(): void;
   sendInputEvent(event: IsolatedKeyboardInputEvent): void;
   addListener?(event: "did-navigate", listener: DidNavigateListener): unknown;
   addListener?(
@@ -276,7 +293,7 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   ): unknown;
   addListener?(event: "did-fail-load", listener: DidFailLoadListener): unknown;
   addListener?(
-    event: "did-start-navigation",
+    event: "did-start-navigation" | "did-redirect-navigation",
     listener: (details: { url?: string; isMainFrame?: boolean; isSameDocument?: boolean }) => void,
   ): unknown;
   removeListener?(event: "did-navigate", listener: DidNavigateListener): unknown;
@@ -286,7 +303,7 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   ): unknown;
   removeListener?(event: "did-fail-load", listener: DidFailLoadListener): unknown;
   removeListener?(
-    event: "did-start-navigation",
+    event: "did-start-navigation" | "did-redirect-navigation",
     listener: (details: NavigationStartDetails) => void,
   ): unknown;
 }
@@ -513,13 +530,9 @@ export function adaptWebContents(
         files,
         press: pressControl,
         send: (command, params) => cdpQueue.run(() => send(command, params), { label: command }),
-        subscribe: (listener) => {
-          const handler = (_event: unknown, method: string, params?: Record<string, unknown>) =>
-            listener(method, params);
-          contents.debugger.on?.("message", handler);
-          return () => contents.debugger.removeListener?.("message", handler);
-        },
+        interception: getFileChooserInterception(contents, contentsId, cdpQueue),
       }),
+    holdFileChoosers: () => getFileChooserInterception(contents, contentsId, cdpQueue).hold(),
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
     canGoBack: () => contents.navigationHistory.canGoBack(),
@@ -598,6 +611,24 @@ export function adaptWebContents(
         { label: "full-page capture", timeoutMs: FULL_PAGE_CAPTURE_SLOT_TIMEOUT_MS },
       ),
     invalidate: () => contents.invalidate(),
+    getZoomFactor: () => contents.getZoomFactor?.() ?? 1,
+    answers: (timeoutMs) => rendererHealth.answers(contents, timeoutMs),
+    restartIfStuck: async () => {
+      const health = await rendererHealth.blockingHealth(contentsId);
+      if (health?.state !== "not_responding" || !isProcessContents(contents)) {
+        return { kind: "answering" };
+      }
+      const neighbours = pagesInSameProcess(contents, electronWebContents.getAllWebContents());
+      if (neighbours.length > 0) return { kind: "shared", with: describePages(neighbours) };
+      logBrowserStage("browser-nav", "stuck-page-ended", { webContentsId: contentsId });
+      restartingContentsIds.add(contentsId);
+      try {
+        await endRendererProcess(contents);
+      } finally {
+        restartingContentsIds.delete(contentsId);
+      }
+      return { kind: "restarted" };
+    },
     sendInputEvent: (event) => {
       markPaseoBrowserAutomationActivity(contentsId);
       contents.sendInputEvent(event);
@@ -610,6 +641,7 @@ export function adaptWebContents(
           : recorded.entry,
       );
     },
+    getDroppedConsoleCount: () => droppedConsoleCounts.get(contentsId) ?? 0,
     onMainFrameNavigated: (listener) => {
       // Electron's did-navigate fires only for main-frame cross-document commits,
       // exactly the navigations that destroy a pending evaluate's context.
@@ -650,6 +682,13 @@ export function adaptWebContents(
     logBrowserStage: (scope, stage, fields) =>
       logBrowserStage(scope, stage, { webContentsId: contentsId, ...fields }),
     // Daseo delta 100: what an observed click or key started outside the page's DOM.
+    onMainFrameRedirected: (listener) => {
+      const handler = (details: NavigationStartDetails) => {
+        if (details.isMainFrame && details.url) listener(details.url);
+      };
+      contents.addListener?.("did-redirect-navigation", handler);
+      return () => contents.removeListener?.("did-redirect-navigation", handler);
+    },
     onMainFrameNavigationStarted: (listener) => {
       const handler = (details: NavigationStartDetails) => {
         if (details.isMainFrame && details.url)
@@ -840,6 +879,48 @@ export function adaptWebContents(
   };
 }
 
+type StuckContents = BrowserAutomationWebContents &
+  ProcessContents &
+  Required<Pick<BrowserAutomationWebContents, "forcefullyCrashRenderer">> & {
+    once(event: "render-process-gone", listener: () => void): unknown;
+  };
+
+function isProcessContents(contents: BrowserAutomationWebContents): contents is StuckContents {
+  return Boolean(contents.getOSProcessId && contents.forcefullyCrashRenderer);
+}
+
+/** Names the pages by tab id where they are tabs, so the agent knows what it would lose. */
+function describePages(pages: Electron.WebContents[]): string {
+  const ids = pages.map((page) => getPaseoBrowserIdForWebContents(page)).filter(Boolean);
+  if (ids.length === 0) return "another open page";
+  return `${ids.length === 1 ? "tab" : "tabs"} ${ids.join(", ")}`;
+}
+
+function getFileChooserInterception(
+  contents: BrowserAutomationWebContents,
+  contentsId: number,
+  cdpQueue: CdpSessionQueue,
+): FileChooserInterception {
+  const existing = fileChoosersByContentsId.get(contentsId);
+  if (existing) return existing;
+  const interception = new FileChooserInterception({
+    send: (command, params) =>
+      cdpQueue.run(
+        async () => {
+          if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+          return contents.debugger.sendCommand(command, params ?? {});
+        },
+        { label: command },
+      ),
+    subscribe: (listener) => {
+      contents.debugger.on?.("message", (_event, method, params) => listener(method, params));
+    },
+  });
+  contents.debugger.on?.("detach", () => interception.detached());
+  fileChoosersByContentsId.set(contentsId, interception);
+  return interception;
+}
+
 function getNetworkCapture(
   contents: BrowserAutomationWebContents,
   contentsId: number,
@@ -911,6 +992,10 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
     });
     const messages = consoleMessagesByContentsId.get(contentsId) ?? [];
     messages.push({ entry, navigation: mainFrameNavigationsByContentsId.get(contentsId) ?? 0 });
+    const dropped = messages.length - MAX_CONSOLE_MESSAGES_PER_TAB;
+    if (dropped > 0) {
+      droppedConsoleCounts.set(contentsId, (droppedConsoleCounts.get(contentsId) ?? 0) + dropped);
+    }
     consoleMessagesByContentsId.set(contentsId, messages.slice(-MAX_CONSOLE_MESSAGES_PER_TAB));
   });
   // Messages outlive navigations (a reload repeats the same errors), so each one
@@ -924,11 +1009,13 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
   contents.once("destroyed", () => {
     observedContentsIds.delete(contentsId);
     consoleMessagesByContentsId.delete(contentsId);
+    droppedConsoleCounts.delete(contentsId);
     mainFrameNavigationsByContentsId.delete(contentsId);
     emulatedContentsIds.delete(contentsId);
     clearPaseoBrowserClientHintOverride(contentsId);
     cdpQueuesByContentsId.delete(contentsId);
     networkCapturesByContentsId.delete(contentsId);
+    fileChoosersByContentsId.delete(contentsId);
     streamHoldReleasesByContentsId.delete(contentsId);
     clearPaseoBrowserAutomationActivity(contentsId);
   });
@@ -1030,7 +1117,6 @@ function watchPersonKeys(host: Electron.WebContents): void {
 
 const TAB_SIZE_WAIT_MS = 1_500;
 const TAB_SIZE_POLL_MS = 15;
-const EMULATED_TAB_SIZE_WAIT_MS = 300;
 
 /** Whether a tab took the size the app gave its webview; "unknown" when the page cannot tell. */
 export type TabSizeOutcome = "applied" | "not-applied" | "unknown";
@@ -1045,22 +1131,23 @@ async function settleTabSize(
   size: { width: number; height: number },
 ): Promise<TabSizeOutcome> {
   const lifecycle = getPaseoBrowserTabLifecycle();
-  if (lifecycle.getState(contents.id) === "discarded") return "unknown";
+  // It has no page now, and gets the new size with the next one.
+  if (lifecycle.getState(contents.id) === "discarded") return "applied";
   return lifecycle.runAwake(contents.id, () =>
     hostPaintHolds.run(contents.hostWebContents, async () => {
-      // Mobile emulation lays the page out by its own viewport tag, so another width says nothing.
-      const emulated = emulatedContentsIds.has(contents.id);
-      const deadline = Date.now() + (emulated ? EMULATED_TAB_SIZE_WAIT_MS : TAB_SIZE_WAIT_MS);
+      const deadline = Date.now() + TAB_SIZE_WAIT_MS;
       let outcome: TabSizeOutcome = "unknown";
       while (Date.now() < deadline && !contents.isDestroyed()) {
         const viewport = await readViewportWithin(contents, deadline - Date.now());
         if (!viewport) return "unknown";
-        const zoom = contents.getZoomFactor?.() ?? 1;
+        // One page pixel in window pixels; a phone page without a viewport tag is laid out wide and
+        // shown small, so its scale is part of it.
+        const pixel = (contents.getZoomFactor?.() ?? 1) * viewport.scale;
         const matches =
-          Math.abs(viewport.width * zoom - size.width) <= zoom &&
-          Math.abs(viewport.height * zoom - size.height) <= zoom;
+          Math.abs(viewport.width * pixel - size.width) <= Math.max(1, pixel) &&
+          Math.abs(viewport.height * pixel - size.height) <= Math.max(1, pixel);
         if (matches) return "applied";
-        if (!emulated) outcome = "not-applied";
+        outcome = "not-applied";
         await new Promise((resolve) => setTimeout(resolve, TAB_SIZE_POLL_MS));
       }
       return outcome;
@@ -1072,19 +1159,24 @@ async function settleTabSize(
 async function readViewportWithin(
   contents: BrowserAutomationWebContents,
   ms: number,
-): Promise<{ width: number; height: number } | null> {
+): Promise<{ width: number; height: number; scale: number } | null> {
   if (getPaseoBrowserPageDialogs(contents.id)?.current()) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
-      contents.mainFrame.executeJavaScript("[window.innerWidth, window.innerHeight]", false),
+      contents.mainFrame.executeJavaScript(
+        "[window.innerWidth, window.innerHeight, window.visualViewport ? visualViewport.scale : 1]",
+        false,
+      ),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), ms);
       }),
     ]);
     if (!Array.isArray(value)) return null;
-    const [width, height] = value as unknown[];
-    return typeof width === "number" && typeof height === "number" ? { width, height } : null;
+    const [width, height, scale] = value as unknown[];
+    return typeof width === "number" && typeof height === "number"
+      ? { width, height, scale: typeof scale === "number" ? scale : 1 }
+      : null;
   } catch {
     return null;
   } finally {
@@ -1263,6 +1355,9 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
       if (target === null) return execute();
       // Delta 92: a busy or crashed page fails here, after the wake (a frozen page runs no script).
       const checkedExecute = async () => {
+        if (contents && !RENDERER_RECOVERY_COMMANDS.has(parsed.data.command.command)) {
+          await waitForFirstPage(contents);
+        }
         // A page waiting on its own dialog answers no script; the dialog owner answers for it.
         if (
           !RENDERER_RECOVERY_COMMANDS.has(parsed.data.command.command) &&
@@ -1301,15 +1396,78 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
     const contents = browserId
       ? getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId)
       : null;
-    const payload = contents
-      ? await runUntilTabCloses({ contents, requestId: parsed.data.requestId, run: respond })
-      : await respond();
+    const payload = await withinDesktopLimit(parsed.data, contents, () =>
+      contents
+        ? runUntilTabCloses({ contents, requestId: parsed.data.requestId, run: respond })
+        : respond(),
+    );
     const events = tabEvents.drain({
       ...(browserId ? { browserId } : {}),
       ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
     });
     return events.length > 0 ? { ...payload, events } : payload;
   });
+}
+
+const FIRST_PAGE_WAIT_MS = 3_000;
+const FIRST_PAGE_POLL_MS = 15;
+
+/**
+ * Delta 190: a tab a click just opened is named to the agent before its first page is in; a command
+ * sent to it at once met the empty document every tab starts with.
+ */
+async function waitForFirstPage(contents: {
+  isDestroyed(): boolean;
+  isLoading(): boolean;
+  getURL(): string;
+}): Promise<void> {
+  const deadline = Date.now() + FIRST_PAGE_WAIT_MS;
+  while (
+    !contents.isDestroyed() &&
+    contents.getURL() === "" &&
+    contents.isLoading() &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, FIRST_PAGE_POLL_MS));
+  }
+}
+
+/**
+ * Delta 190: the desktop answers every command within its own limit, which the daemon's is made
+ * from (time-limits.ts). What did not finish may still go on in the page; its answer is dropped.
+ */
+async function withinDesktopLimit(
+  request: BrowserAutomationExecuteRequest,
+  contents: { readonly id: number; isDestroyed(): boolean; isLoading(): boolean } | null,
+  run: () => Promise<AutomationCommandPayload>,
+): Promise<AutomationCommandPayload> {
+  const limitMs = browserDesktopTimeLimitMs(request.command);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<AutomationCommandPayload>((resolve) => {
+    timer = setTimeout(() => {
+      const loading =
+        contents && !contents.isDestroyed()
+          ? tabLoadingInfo(contents.id, contents.isLoading())
+          : null;
+      const why = loading
+        ? ` The tab has been loading ${Math.round(loading.loadingForMs / 1000)}s${loading.url ? ` (${loading.url})` : ""}.`
+        : "";
+      resolve({
+        requestId: request.requestId,
+        ok: false,
+        error: {
+          code: "browser_timeout",
+          message: `browser_${request.command.command} did not finish within ${Math.round(limitMs / 1000)}s and may still take effect in the page.${why} Look at the page before you retry.`,
+          retryable: true,
+        },
+      });
+    }, limitMs);
+  });
+  try {
+    return await Promise.race([run(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const watchingHosts = new Set<number>();
