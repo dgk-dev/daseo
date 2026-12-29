@@ -5449,7 +5449,9 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        comes is answered after 10 s as it is, naming the file.
      - **Dead tab.** Reload and navigate end the process of a page whose script never ends and load
        again. When another tab lives in that process it is not ended: the normal load is tried, and
-       only when no page comes does the command fail, naming that tab.
+       only when no page comes does the command fail, naming that tab. Electron throws on the frames
+       of a tab whose process ended (`detached` tells), so one discarded tab made every such reload
+       fail in 0.5.208, and kept a changed shortcut from the tabs after it.
      - **Truth.** `browser_fill` reads the field back: read-only, over `maxlength`, or not taken fails
        (pi-local reads the words "read-only" and "at most N"). `browser_type` puts the caret at the end.
        Text without a ref no longer lands in the field that had the focus before (Chromium inserts at

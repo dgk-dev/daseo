@@ -198,8 +198,12 @@ export class RendererHealthMonitor {
 }
 
 interface ProcessFrame {
-  readonly osProcessId: number;
-  readonly framesInSubtree: ReadonlyArray<{ readonly osProcessId: number }>;
+  /** True once the frame's process ended; Electron then throws on everything else it holds. */
+  readonly detached: boolean;
+  readonly framesInSubtree: ReadonlyArray<{
+    readonly detached: boolean;
+    readonly osProcessId: number;
+  }>;
 }
 
 export interface ProcessContents {
@@ -222,9 +226,10 @@ export function pagesInSameProcess<T extends ProcessContents>(
   return live.filter((other) => {
     if (other.id === contents.id) return false;
     if (other.getOSProcessId() === pid) return true;
-    return (
-      !appPages.has(other.id) &&
-      other.mainFrame.framesInSubtree.some((frame) => frame.osProcessId === pid)
+    // A tab discarded to save memory, or crashed, runs in no process.
+    if (appPages.has(other.id) || other.mainFrame.detached) return false;
+    return other.mainFrame.framesInSubtree.some(
+      (frame) => !frame.detached && frame.osProcessId === pid,
     );
   });
 }

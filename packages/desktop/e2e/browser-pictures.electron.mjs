@@ -226,7 +226,28 @@ async function findRef(call, browserId, name) {
   }
 }
 
-async function checkStuckPage({ client, call, text, url }) {
+/** Ends a page's process the way the memory saver discards a tab. */
+async function discardPage(main, path) {
+  const discarded = await main.evaluate(`(async () => {
+    const { webContents } = process.mainModule.require('electron');
+    const page = webContents.getAllWebContents().find((other) => other.getURL().endsWith(${JSON.stringify(path)}));
+    if (!page) return false;
+    const gone = new Promise((done) => page.once('render-process-gone', done));
+    page.forcefullyCrashRenderer();
+    await gone;
+    return page.mainFrame.detached;
+  })()`);
+  assert(discarded === true, `The page ${path} was not discarded`);
+}
+
+/**
+ * A discarded tab is open meanwhile, as nearly always in the app: Electron throws on its frames,
+ * which kept every stuck page dead in 0.5.208.
+ */
+async function checkStuckPage({ main, client, call, text, url }) {
+  const idle = await call("browser_new_tab", { url: url("/pictures-focus") });
+  await call("browser_wait", { browserId: idle.browserId, load: "load" });
+  await discardPage(main, "/pictures-focus");
   const kept = await call("browser_new_tab", { url: url("/pictures-form") });
   await call("browser_wait", { browserId: kept.browserId, selector: "#text" });
   await call("browser_evaluate", {
@@ -253,6 +274,7 @@ async function checkStuckPage({ client, call, text, url }) {
   assert(held.resultJson === '"unsaved"', `The other tab lost its text: ${held.resultJson}`);
   await call("browser_close_tab", { browserId });
   await call("browser_close_tab", { browserId: kept.browserId });
+  await call("browser_close_tab", { browserId: idle.browserId });
   return sameProcess ? "refused: shared process" : "restarted";
 }
 
@@ -415,7 +437,7 @@ async function checkEverything(input) {
   await call("browser_close_tab", { browserId: tall.browserId });
 
   report.pinned = await checkPinned({ main, call, url, picture });
-  report.stuck = await checkStuckPage({ client, call, text, url });
+  report.stuck = await checkStuckPage({ main, client, call, text, url });
   report.shared = await checkSharedProcess({ main, call, text, url });
   await checkChoosers({ call, text, url });
   await checkTextWithoutRef({ call, text, url });

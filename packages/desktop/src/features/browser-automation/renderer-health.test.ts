@@ -175,10 +175,14 @@ describe("pagesInSameProcess (delta 190)", () => {
     isDestroyed: () => false,
     getOSProcessId: () => pid,
     mainFrame: {
-      osProcessId: pid,
-      framesInSubtree: [pid, ...framePids].map((osProcessId) => ({ osProcessId })),
+      detached: false,
+      framesInSubtree: [pid, ...framePids].map((osProcessId) => ({ detached: false, osProcessId })),
     },
   });
+  // What Electron does once a frame's process ended (measured with 45.8.2).
+  const disposed = (): never => {
+    throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+  };
 
   test("finds another tab and an iframe of another tab in the process, and no one else", () => {
     const stuck = page(1, 100);
@@ -193,5 +197,31 @@ describe("pagesInSameProcess (delta 190)", () => {
     // Electron lists a tab's frames under the app window it is embedded in, too.
     const tab = page(5, 500, [], 9);
     expect(pagesInSameProcess(tab, [tab, page(9, 900, [500])])).toEqual([]);
+  });
+
+  test("passes over a discarded tab and a dead iframe, and still finds who shares the process", () => {
+    const stuck = page(1, 100);
+    const discarded = {
+      ...page(2, 0),
+      mainFrame: {
+        detached: true,
+        get framesInSubtree() {
+          return disposed();
+        },
+      },
+    };
+    const deadFrame = {
+      detached: true,
+      get osProcessId() {
+        return disposed();
+      },
+    };
+    const deadIframe = {
+      ...page(3, 300),
+      mainFrame: { detached: false, framesInSubtree: [deadFrame] },
+    };
+    const embedsIt = page(4, 200, [100]);
+    expect(pagesInSameProcess(stuck, [discarded, deadIframe, stuck])).toEqual([]);
+    expect(pagesInSameProcess(stuck, [discarded, deadIframe, stuck, embedsIt])).toEqual([embedsIt]);
   });
 });

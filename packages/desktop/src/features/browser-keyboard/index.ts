@@ -28,6 +28,8 @@ interface BrowserKeyboardInputEvent {
 
 interface BrowserKeyboardGuestContents extends BrowserKeyboardContentsIdentity {
   readonly mainFrame: {
+    /** True once the page's process ended (a discarded tab); `framesInSubtree` throws then. */
+    readonly detached: boolean;
     readonly framesInSubtree: ReadonlyArray<{
       readonly detached: boolean;
       send(channel: string, ...args: unknown[]): void;
@@ -236,7 +238,8 @@ export class BrowserKeyboard {
     browserId: string,
     policy: BrowserKeyboardPolicy,
   ): void {
-    if (guest.contents.isDestroyed()) {
+    // A discarded tab gets the policy with the `dom-ready` of its next load.
+    if (guest.contents.isDestroyed() || guest.contents.mainFrame.detached) {
       return;
     }
     const payload = { ...policy, browserId };

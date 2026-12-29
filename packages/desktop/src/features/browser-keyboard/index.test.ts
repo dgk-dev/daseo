@@ -8,14 +8,7 @@ interface SentMessage {
 }
 
 class FakeBrowserContents {
-  public readonly mainFrame = {
-    framesInSubtree: [
-      {
-        detached: false,
-        send: (channel: string, payload: unknown) => this.send(channel, payload),
-      },
-    ],
-  };
+  private rendererEnded = false;
   public readonly ignoredMenuShortcuts: boolean[] = [];
   public readonly reloads: string[] = [];
   public readonly sent: SentMessage[] = [];
@@ -38,6 +31,30 @@ class FakeBrowserContents {
 
   public isDestroyed(): boolean {
     return this.destroyed;
+  }
+
+  public get mainFrame() {
+    const ended = this.rendererEnded;
+    const send = (channel: string, payload: unknown) => this.send(channel, payload);
+    return {
+      detached: ended,
+      get framesInSubtree() {
+        if (ended) {
+          throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+        }
+        return [{ detached: false, send }];
+      },
+    };
+  }
+
+  /** A tab discarded to save memory, or crashed: its contents stay, its page's process is gone. */
+  public endRenderer(): void {
+    this.rendererEnded = true;
+  }
+
+  public reopen(): void {
+    this.rendererEnded = false;
+    this.domReady();
   }
 
   public isLoadingMainFrame(): boolean {
@@ -211,6 +228,23 @@ describe("BrowserKeyboard", () => {
 
     expect(wasPrevented).toBe(true);
     expect(guest.reloads).toEqual(["reload"]);
+  });
+
+  test("a discarded tab does not keep the policy from the others, and gets it when it is back", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const host = new FakeBrowserContents(58);
+    const discarded = new FakeBrowserContents(59);
+    const open = new FakeBrowserContents(60);
+    attach({ browserId: "browser-a", contents: discarded, hostContents: host });
+    attach({ browserId: "browser-b", contents: open, hostContents: host });
+    discarded.endRenderer();
+
+    keyboard.publish(58, { menuPrefixes: [], prefixes: [] });
+    expect(discarded.sent).toEqual([]);
+    expect(open.sent).toHaveLength(1);
+
+    discarded.reopen();
+    expect(discarded.sent).toHaveLength(1);
   });
 
   test("republishes the latest shortcut policy when the next guest document is ready", () => {
