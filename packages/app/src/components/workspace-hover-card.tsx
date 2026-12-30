@@ -42,6 +42,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
+import { resolveWorkspaceTitleLines } from "@/workspace/title-lines";
 
 interface Rect {
   x: number;
@@ -223,6 +224,7 @@ function WorkspaceHoverCardContent({
 }): ReactElement | null {
   const { t } = useTranslation();
   const bottomSheetInternal = useBottomSheetModalInternal(true);
+  const titleLines = resolveWorkspaceTitleLines(workspace);
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -290,12 +292,12 @@ function WorkspaceHoverCardContent({
           frameStyle={frameStyle}
         >
           <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle} testID="hover-card-workspace-name">
-              {workspace.name}
+            <Text style={styles.cardTitle} testID="hover-card-workspace-main-line">
+              {titleLines.main}
             </Text>
-            {workspace.nowLine ? (
-              <Text style={styles.cardNowLine} testID="hover-card-workspace-now-line">
-                {workspace.nowLine}
+            {titleLines.secondary ? (
+              <Text style={styles.cardSecondaryLine} testID="hover-card-workspace-secondary-line">
+                {titleLines.secondary}
               </Text>
             ) : null}
           </View>
@@ -606,7 +608,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
   },
-  cardNowLine: {
+  cardSecondaryLine: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.xs,
   },

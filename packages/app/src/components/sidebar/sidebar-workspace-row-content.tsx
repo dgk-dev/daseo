@@ -22,7 +22,7 @@ import {
   STATUS_INDICATOR_FILLED_DOT_SIZE,
 } from "@/utils/status-indicator-geometry";
 import { RunningSpinner } from "@/components/braille-spinner/running";
-import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
+import { resolveSidebarWorkspaceTitleLines } from "@/components/sidebar/sidebar-workspace-title";
 import {
   SidebarSelectionPointer,
   sidebarSelectedTitleStyles,
@@ -159,7 +159,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const {
     settings: { workspaceTitleSource },
   } = useAppSettings();
-  const workspaceLabel = resolveSidebarWorkspacePrimaryLabel({ workspace, workspaceTitleSource });
+  const titleLines = resolveSidebarWorkspaceTitleLines({ workspace, workspaceTitleSource });
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
@@ -194,14 +194,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         )}
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
-            <Text style={workspaceBranchTextStyle} numberOfLines={1}>
-              {workspaceLabel}
+            <Text
+              style={workspaceBranchTextStyle}
+              numberOfLines={1}
+              testID="sidebar-workspace-main-line"
+            >
+              {titleLines.main}
             </Text>
             <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
           </View>
-          {workspace.nowLine ? (
-            <Text style={styles.nowLine} numberOfLines={1} testID="sidebar-workspace-now-line">
-              {workspace.nowLine}
+          {titleLines.secondary ? (
+            <Text
+              style={styles.secondaryLine}
+              numberOfLines={1}
+              testID="sidebar-workspace-secondary-line"
+            >
+              {titleLines.secondary}
             </Text>
           ) : null}
           <WorkspaceMetaRow
@@ -523,9 +531,9 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
   },
-  // Daseo delta 186: where the session stands now. Muted and one step smaller, so the name keeps
-  // the row, and always one line.
-  nowLine: {
+  // Daseo delta 186: the fixed name, under the line that says where the session stands now. Muted
+  // and one step smaller, so that line keeps the row, and always one line.
+  secondaryLine: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.xs,
     lineHeight: 16,

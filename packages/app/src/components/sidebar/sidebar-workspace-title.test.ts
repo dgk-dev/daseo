@@ -1,35 +1,43 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveSidebarWorkspaceAccessibilityLabel,
-  resolveSidebarWorkspacePrimaryLabel,
+  resolveSidebarWorkspaceTitleLines,
 } from "@/components/sidebar/sidebar-workspace-title";
 
-describe("resolveSidebarWorkspacePrimaryLabel", () => {
-  it("uses the workspace name in title mode", () => {
-    const label = resolveSidebarWorkspacePrimaryLabel({
-      workspace: { name: "Investigate search", currentBranch: "fix/search" },
-      workspaceTitleSource: "title",
-    });
+describe("resolveSidebarWorkspaceTitleLines", () => {
+  const workspace = { name: "Investigate search", currentBranch: "fix/search" };
 
-    expect(label).toBe("Investigate search");
+  it("uses the workspace name in title mode", () => {
+    expect(resolveSidebarWorkspaceTitleLines({ workspace, workspaceTitleSource: "title" })).toEqual(
+      { main: "Investigate search", secondary: null },
+    );
   });
 
   it("uses the branch name in branch mode", () => {
-    const label = resolveSidebarWorkspacePrimaryLabel({
-      workspace: { name: "Investigate search", currentBranch: "fix/search" },
-      workspaceTitleSource: "branch",
-    });
-
-    expect(label).toBe("fix/search");
+    expect(
+      resolveSidebarWorkspaceTitleLines({ workspace, workspaceTitleSource: "branch" }),
+    ).toEqual({ main: "fix/search", secondary: null });
   });
 
   it("falls back to the workspace name in branch mode without a branch", () => {
-    const label = resolveSidebarWorkspacePrimaryLabel({
-      workspace: { name: "Local folder", currentBranch: null },
-      workspaceTitleSource: "branch",
-    });
+    expect(
+      resolveSidebarWorkspaceTitleLines({
+        workspace: { name: "Local folder", currentBranch: null },
+        workspaceTitleSource: "branch",
+      }),
+    ).toEqual({ main: "Local folder", secondary: null });
+  });
 
-    expect(label).toBe("Local folder");
+  it.each([
+    ["title", "Investigate search"],
+    ["branch", "fix/search"],
+  ] as const)("puts the %s label under the now line", (workspaceTitleSource, secondary) => {
+    expect(
+      resolveSidebarWorkspaceTitleLines({
+        workspace: { ...workspace, nowLine: "Index rebuild running" },
+        workspaceTitleSource,
+      }),
+    ).toEqual({ main: "Index rebuild running", secondary });
   });
 });
 
@@ -63,7 +71,7 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
     );
   });
 
-  it("says where the session stands right after its name", () => {
+  it("says where the session stands right before its name", () => {
     const label = resolveSidebarWorkspaceAccessibilityLabel({
       workspace: {
         name: "매장 안내",
@@ -75,7 +83,7 @@ describe("resolveSidebarWorkspaceAccessibilityLabel", () => {
       hostBadgeLabel: "Build host",
     });
 
-    expect(label).toBe("매장 안내, 초안 승인 대기, Build host, Working");
+    expect(label).toBe("초안 승인 대기, 매장 안내, Build host, Working");
   });
 
   it("omits the idle status from the workspace label", () => {

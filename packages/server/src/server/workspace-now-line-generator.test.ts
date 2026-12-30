@@ -7,6 +7,7 @@ import {
   decisionsLabel,
   excerptReport,
   generateWorkspaceNowLine,
+  keepNowLine,
   type NowLineSource,
 } from "./workspace-now-line-generator.js";
 
@@ -125,13 +126,14 @@ test("what waits for the owner is counted over the whole section, not over the e
   expect(decisionsLabel("끝났습니다.\n\n## 결정사항\n")).toBeNull();
 });
 
-test("the line leads with the owner's decisions, also when the generation fails", async () => {
+test("the line leads with the owner's decisions", async () => {
   const lastReport =
     "수정 4건을 배포했습니다.\n\n## 결정사항\n\n1. 쇼피 증빙을 물어볼까요?\n2. 예약할까요?";
   const ok = generate(() => ({ now: "쇼피 반품 증빙" }), { lastReport });
   expect(await ok.line).toBe("결정 2건 대기: 쇼피 반품 증빙");
   expect(ok.calls[0]?.prompt).toContain('The row already starts with "결정 2건 대기: "');
-  expect(await generate(() => ({ now: "매장 안내" }), { lastReport }).line).toBe("결정 2건 대기");
+  // Nothing new to say, or no answer: `keepNowLine` decides what stays.
+  expect(await generate(() => ({ now: "매장 안내" }), { lastReport }).line).toBeNull();
   expect(await generate(() => ({ now: "가".repeat(80) }), { lastReport }).line).toHaveLength(40);
   const failed = generate(
     () => {
@@ -139,8 +141,34 @@ test("the line leads with the owner's decisions, also when the generation fails"
     },
     { lastReport },
   );
-  expect(await failed.line).toBe("결정 2건 대기");
+  expect(await failed.line).toBeNull();
   // His next message answers them: the line is about the work again.
   const started = generate(() => ({ now: "증빙 문의 발송 중" }), { lastReport, stage: "started" });
   expect(await started.line).toBe("증빙 문의 발송 중");
 });
+
+const TWO = "끝났습니다.\n\n## 결정사항\n1. 보낼까요?\n2. 닫을까요?";
+
+test.each([
+  // The newest report leaves nothing open: the last known line stays, without the claim.
+  ["안내문 발송 중", { lastReport: "끝났습니다." }, "안내문 발송 중"],
+  ["결정 2건 대기: 쇼피 증빙", { lastReport: "끝났습니다." }, "쇼피 증빙"],
+  ["결정 2건 대기", { lastReport: "끝났습니다." }, null],
+  ["1 decision waits: refund mail", { lastReport: "Done." }, "refund mail"],
+  ["3 decisions wait: refund mail", { stage: "started", lastReport: "Done." }, "refund mail"],
+  [null, { lastReport: "끝났습니다." }, null],
+  // It leaves decisions open: their count shows.
+  ["안내문 발송 중", { lastReport: TWO }, "결정 2건 대기"],
+  ["결정 5건 대기: 쇼피 증빙", { lastReport: TWO }, "결정 2건 대기"],
+  // The owner has just written and nothing newer was reported: only a wrong count is corrected.
+  ["결정 2건 대기: 보내기", { stage: "started", lastReport: TWO }, "결정 2건 대기: 보내기"],
+  ["결정 5건 대기: 보내기", { stage: "started", lastReport: TWO }, "결정 2건 대기"],
+  ["안내문 발송 중", { stage: "started", lastReport: TWO }, "안내문 발송 중"],
+  // A second agent in the workspace that has not reported yet says nothing about the first one's.
+  ["결정 2건 대기: 보내기", { stage: "started", lastReport: null }, "결정 2건 대기: 보내기"],
+] satisfies Array<[string | null, Partial<NowLineSource>, string | null]>)(
+  "without a new line, %j after %j stays as %j",
+  (previous, overrides, kept) => {
+    expect(keepNowLine(previous, source(overrides))).toBe(kept);
+  },
+);

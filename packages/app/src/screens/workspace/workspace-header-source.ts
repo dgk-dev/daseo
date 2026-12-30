@@ -1,4 +1,5 @@
 import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceTitleLines } from "@/workspace/title-lines";
 
 export type WorkspaceHeaderCheckoutState =
   | { kind: "pending" }
@@ -9,9 +10,10 @@ type WorkspaceHeaderRenderState =
   | { kind: "skeleton" }
   | {
       kind: "ready";
+      /** Where the session stands now (delta 186), or its name when nothing says it. */
       title: string;
-      /** Where the session stands now (delta 186); null when nothing says it. */
-      nowLine: string | null;
+      /** The session's name when the title says something else. */
+      secondaryTitle: string | null;
       subtitle: string;
       /**
        * Whether the project name says anything the workspace name doesn't. It is the fact, not
@@ -68,10 +70,15 @@ export function resolveWorkspaceHeaderRenderState(input: {
       ? trimNonEmpty(checkout.currentBranch)
       : null;
 
+  const titleLines = resolveWorkspaceTitleLines({
+    name: header.title,
+    nowLine: input.workspace.nowLine,
+  });
+
   return {
     kind: "ready",
-    title: header.title,
-    nowLine: trimNonEmpty(input.workspace.nowLine),
+    title: titleLines.main,
+    secondaryTitle: titleLines.secondary,
     subtitle: header.subtitle,
     isSubtitleDistinct: !areHeaderLabelsEquivalent(header.title, header.subtitle),
     isGitCheckout: checkout?.isGit ?? false,

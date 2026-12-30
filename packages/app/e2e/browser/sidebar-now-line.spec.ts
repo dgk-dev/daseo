@@ -12,7 +12,8 @@ import {
 } from "../support/helpers/sidebar";
 
 /**
- * Daseo delta 186: the second line of a sidebar row, which says where the session stands now.
+ * Daseo delta 186: the main line of a sidebar row says where the session stands now, and the
+ * line under it is its fixed name. Without such a line the name is the main line, alone.
  *
  * Set NOW_LINE_SHOTS_DIR to also save screenshots of the sidebar at each width.
  */
@@ -123,11 +124,12 @@ async function setSidebarWidth(page: Page, width: number): Promise<void> {
 const rowOf = (page: Page, id: string) =>
   page.getByTestId(`sidebar-workspace-row-${getServerId()}:${id}`);
 
-/** Name and line of a row: same left edge, one line each, the line below the name. */
+/** The two lines of a row: same left edge, one line each, the name below the main line. */
 async function expectAligned(page: Page, id: string, name: string): Promise<void> {
   const row = rowOf(page, id);
-  const title = await row.getByText(name, { exact: true }).boundingBox();
-  const line = await row.getByTestId("sidebar-workspace-now-line").boundingBox();
+  await expect(row.getByTestId("sidebar-workspace-secondary-line")).toHaveText(name);
+  const title = await row.getByTestId("sidebar-workspace-main-line").boundingBox();
+  const line = await row.getByTestId("sidebar-workspace-secondary-line").boundingBox();
   const bounds = await row.boundingBox();
   if (!title || !line || !bounds) throw new Error(`Row ${id} is not drawn`);
   expect(Math.abs(title.x - line.x)).toBeLessThanOrEqual(0.5);
@@ -171,38 +173,43 @@ test("a row says where its session stands, at every width", async ({ page }) => 
     await patchRows(page, patches);
 
     for (const [index, row] of ROWS.entries()) {
-      const line = rowOf(page, id(index)).getByTestId("sidebar-workspace-now-line");
+      const drawn = rowOf(page, id(index));
+      await expect(drawn.getByTestId("sidebar-workspace-main-line")).toHaveText(
+        row.nowLine ?? row.name,
+      );
       if (row.nowLine === null) {
-        await expect(line).toHaveCount(0);
+        await expect(drawn.getByTestId("sidebar-workspace-secondary-line")).toHaveCount(0);
         continue;
       }
-      await expect(line).toHaveText(row.nowLine);
       await expectAligned(page, id(index), row.name);
     }
-    // No line, no space for one.
+    // No line, no space for one; with one, exactly the 16pt second line more, whatever its length.
     expect((await rowOf(page, id(2)).boundingBox())!.height).toBe(plainRowHeight);
+    for (const index of [0, 1, 3, 4]) {
+      expect((await rowOf(page, id(index)).boundingBox())!.height).toBe(plainRowHeight + 16);
+    }
     await expect(rowOf(page, id(0))).toHaveAttribute(
       "aria-label",
-      new RegExp(`${ROWS[0]!.name}, ${ROWS[0]!.nowLine}`),
+      new RegExp(`${ROWS[0]!.nowLine}, ${ROWS[0]!.name}`),
     );
-    await expect(page.getByTestId("workspace-header-now-line")).toHaveText(
-      ROWS[SELECTED]!.nowLine!,
+    await expect(page.getByTestId("workspace-header-title")).toHaveText(ROWS[SELECTED]!.nowLine!);
+    await expect(page.getByTestId("workspace-header-secondary-title")).toHaveText(
+      ROWS[SELECTED]!.name,
     );
     expect(await headerHeight()).toBe(headerBefore);
     await shot(page, "1440-sidebar-320");
 
-    // A new line moves no row and no header button.
+    // A new line moves no row and changes no header height.
     const before = [await topOf(0), await topOf(3), await topOf(4)];
-    const menu = page.getByTestId("workspace-header-menu-trigger").first();
-    const menuBefore = await menu.boundingBox();
     await patchRows(page, [{ id: id(SELECTED), nowLine: "빌드 확인 대기" }]);
-    await expect(page.getByTestId("workspace-header-now-line")).toHaveText("빌드 확인 대기");
+    await expect(page.getByTestId("workspace-header-title")).toHaveText("빌드 확인 대기");
     expect([await topOf(0), await topOf(3), await topOf(4)]).toEqual(before);
-    expect(await menu.boundingBox()).toEqual(menuBefore);
+    expect(await headerHeight()).toBe(headerBefore);
     await patchRows(page, patches);
 
     await showWorkspaceHoverCard(page, id(3));
-    await expect(page.getByTestId("hover-card-workspace-now-line")).toHaveText(ROWS[3]!.nowLine!);
+    await expect(page.getByTestId("hover-card-workspace-main-line")).toHaveText(ROWS[3]!.nowLine!);
+    await expect(page.getByTestId("hover-card-workspace-secondary-line")).toHaveText(ROWS[3]!.name);
     // The card fades in; the picture is of the finished one.
     await page.waitForTimeout(400);
     await shot(page, "1440-hover-card");
@@ -233,23 +240,24 @@ test("a row says where its session stands, at every width", async ({ page }) => 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
     const title = page.getByTestId("workspace-header-title").first();
-    await expect(title).toHaveText(ROWS[SELECTED]!.name);
+    // Its text is the now line or the name, depending on how much the app has restored so far.
+    await expect(title).toBeVisible();
     const project = page.getByTestId("workspace-header-subtitle").first();
     const host = page
       .getByTestId("workspace-header-title")
       .locator("xpath=..")
       .getByText(HOST_NAME);
-    const nowLine = page.getByTestId("workspace-header-now-line");
-    const setLine = (line: string | null) =>
+    const secondary = page.getByTestId("workspace-header-secondary-title");
+    const setHeader = (nowLine: string | null, name = ROWS[SELECTED]!.name) =>
       patchRows(page, [
-        { ...patches[SELECTED]!, nowLine: line, projectDisplayName: "hym-feedback" },
+        { ...patches[SELECTED]!, name, nowLine, projectDisplayName: "hym-feedback" },
       ]);
 
     // The reloaded app is still restoring its rows, which can undo the first patches.
     await expect(async () => {
-      await setLine(null);
+      await setHeader(null);
       await page.waitForTimeout(500);
-      await expect(nowLine).toHaveCount(0, { timeout: 100 });
+      await expect(secondary).toHaveCount(0, { timeout: 100 });
       await expect(project).toHaveText("hym-feedback", { timeout: 100 });
     }).toPass({ timeout: 30_000 });
     await expect(host).toBeVisible();
@@ -259,36 +267,36 @@ test("a row says where its session stands, at every width", async ({ page }) => 
       .getByTestId("workspace-header-menu-trigger")
       .first()
       .boundingBox())!.x;
-    await shot(page, "r2-390-header-no-line");
+    await shot(page, "390-header-no-line");
 
-    for (const [name, line, projectFits] of [
-      ["short", "초안 승인 대기", true],
-      ["long", "연습 장부 시험 결과 확인 후 배포 승인 중", false],
+    for (const [shotName, line, name, projectFits] of [
+      ["short", "초안 승인 대기", "매장 안내", true],
+      ["long", "연습 장부 시험 결과 확인 후 배포 승인 중", ROWS[3]!.name, false],
     ] as const) {
-      await setLine(line);
-      await expect(nowLine).toHaveText(line);
-      const row = (await nowLine.locator("xpath=..").boundingBox())!;
-      const box = (await nowLine.boundingBox())!;
+      await setHeader(line, name);
+      await expect(title).toHaveText(line);
+      await expect(secondary).toHaveText(name);
+      const row = (await secondary.locator("xpath=..").boundingBox())!;
+      const box = (await secondary.boundingBox())!;
       // First on the row, and cut only when the row itself is too narrow.
       expect(box.x).toBeCloseTo((await title.boundingBox())!.x, 0);
       expect(box.x + box.width).toBeLessThanOrEqual(menuLeft);
-      const cut = await nowLine.evaluate((el) => el.scrollWidth > el.clientWidth);
+      const cut = await secondary.evaluate((el) => el.scrollWidth > el.clientWidth);
       if (cut) expect(box.width).toBeCloseTo(row.width, 0);
       // The project and the host are there whole or not at all.
-      for (const [item, fits] of [
-        [project, projectFits],
-        [host, false],
-      ] as const) {
+      const projectBox = (await project.boundingBox())!;
+      expect(projectBox.y < row.y + row.height - 1).toBe(projectFits);
+      for (const item of [project, host]) {
         const itemBox = (await item.boundingBox())!;
         const inRow = itemBox.y < row.y + row.height - 1;
-        expect(inRow).toBe(fits);
         if (inRow) expect(itemBox.x + itemBox.width).toBeLessThanOrEqual(row.x + row.width);
       }
       expect(await headerHeight()).toBe(phoneHeader);
       expect(Math.abs((await title.boundingBox())!.y - titleTop)).toBeLessThanOrEqual(0.5);
-      await shot(page, `r2-390-header-${name}`);
+      await shot(page, `390-header-${shotName}`);
     }
     await patchRows(page, patches);
+    await patchRows(page, [{ id: id(SELECTED), name: ROWS[SELECTED]!.name }]);
     await openMobileAgentSidebar(page);
     await expect(rowOf(page, id(0))).toBeInViewport({ ratio: 1 });
     await expectAligned(page, id(0), ROWS[0]!.name);

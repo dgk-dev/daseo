@@ -100,7 +100,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
-  // Daseo delta 186: where the session stands now, under its name. Writing it leaves `updatedAt`
+  // Daseo delta 186: where the session stands now, shown above its name. Writing it leaves `updatedAt`
   // alone, because it is not activity.
   nowLine: z
     .string()

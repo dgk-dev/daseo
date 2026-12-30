@@ -105,20 +105,33 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
-      nowLine: null,
+      secondaryTitle: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
     });
   });
 
-  it("carries where the session stands beside its name", () => {
+  it("leads with where the session stands, then its name", () => {
     expect(
       resolveWorkspaceHeaderRenderState({
         workspace: createWorkspaceDescriptor({ nowLine: " 초안 승인 대기 " }),
         checkoutState: { kind: "pending" },
       }),
-    ).toMatchObject({ title: "feat/workspace-sot", nowLine: "초안 승인 대기" });
+    ).toMatchObject({ title: "초안 승인 대기", secondaryTitle: "feat/workspace-sot" });
+  });
+
+  it("compares the project with the session's name, not with where it stands", () => {
+    expect(
+      resolveWorkspaceHeaderRenderState({
+        workspace: createWorkspaceDescriptor({
+          name: "notes",
+          projectDisplayName: "notes",
+          nowLine: "초안 승인 대기",
+        }),
+        checkoutState: { kind: "pending" },
+      }),
+    ).toMatchObject({ secondaryTitle: "notes", isSubtitleDistinct: false });
   });
 
   it("renders known non-git workspace identity while checkout status is pending", () => {
@@ -136,7 +149,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "notes",
       subtitle: "Local folders",
-      nowLine: null,
+      secondaryTitle: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
@@ -156,7 +169,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
-      nowLine: null,
+      secondaryTitle: null,
       isSubtitleDistinct: true,
       isGitCheckout: true,
       currentBranchName: "feat/workspace-sot",
@@ -181,7 +194,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "notes",
       subtitle: "notes",
-      nowLine: null,
+      secondaryTitle: null,
       isSubtitleDistinct: false,
       isGitCheckout: false,
       currentBranchName: null,
@@ -198,7 +211,7 @@ describe("workspace source of truth consumption", () => {
       kind: "ready",
       title: "feat/workspace-sot",
       subtitle: "getpaseo/paseo",
-      nowLine: null,
+      secondaryTitle: null,
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,

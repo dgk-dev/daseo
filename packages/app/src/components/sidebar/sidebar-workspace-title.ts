@@ -1,15 +1,17 @@
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
 import { STATUS_BUCKET_LABELS } from "@/hooks/sidebar-status-view-model";
+import { resolveWorkspaceTitleLines, type WorkspaceTitleLines } from "@/workspace/title-lines";
 
-export function resolveSidebarWorkspacePrimaryLabel(input: {
-  workspace: Pick<SidebarWorkspaceEntry, "name" | "currentBranch">;
+export function resolveSidebarWorkspaceTitleLines(input: {
+  workspace: Pick<SidebarWorkspaceEntry, "name" | "currentBranch" | "nowLine">;
   workspaceTitleSource: WorkspaceTitleSource;
-}): string {
-  if (input.workspaceTitleSource === "branch") {
-    return input.workspace.currentBranch ?? input.workspace.name;
-  }
-  return input.workspace.name;
+}): WorkspaceTitleLines {
+  const { name, currentBranch, nowLine } = input.workspace;
+  return resolveWorkspaceTitleLines({
+    name: input.workspaceTitleSource === "branch" ? (currentBranch ?? name) : name,
+    nowLine,
+  });
 }
 
 export function resolveSidebarWorkspaceAccessibilityLabel(input: {
@@ -20,10 +22,11 @@ export function resolveSidebarWorkspaceAccessibilityLabel(input: {
   pullRequestLabel?: string | null;
   serviceLabel?: string | null;
 }): string {
+  const { main, secondary } = resolveSidebarWorkspaceTitleLines(input);
   return [
     input.leadingProjectName,
-    resolveSidebarWorkspacePrimaryLabel(input),
-    input.workspace.nowLine,
+    main,
+    secondary,
     input.hostBadgeLabel,
     input.pullRequestLabel,
     input.serviceLabel,

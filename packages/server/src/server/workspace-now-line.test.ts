@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { PARENT_AGENT_ID_LABEL, SCHEDULE_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { AgentManager, type AgentSubscriber } from "./agent/agent-manager.js";
 import type { AgentStreamEvent, AgentTimelineItem } from "./agent/agent-sdk-types.js";
@@ -160,25 +160,51 @@ test("an older answer that comes late is dropped, and only the newest trigger wa
   expect(harness.generations).toHaveLength(2);
 });
 
-test.each(["fail", "empty", "hang"] as const)(
-  "a generation that %ss clears the line",
-  async (how) => {
-    await registry.update(WORKSPACE_ID, (workspace) => ({
-      ...workspace,
-      nowLine: "초안 승인 대기",
-    }));
-    const harness = createHarness();
-    harness.prompt("이제 배포해줘");
-    const generation = await harness.generation(0);
+describe.each(["fail", "empty", "hang"] as const)("a generation that %ss", (how) => {
+  const settleGeneration = async (generation: Generation) => {
     if (how === "fail") generation.fail();
     if (how === "empty") generation.answer(null);
-    await expectLine(null);
-    // A hung one that answers after all changes nothing.
+    // Past the harness's generation timeout.
+    if (how === "hang") await new Promise((resolve) => setTimeout(resolve, 250));
+    await settle();
+  };
+  const startFrom = async (nowLine: string) => {
+    await registry.update(WORKSPACE_ID, (workspace) => ({ ...workspace, nowLine }));
+    return createHarness();
+  };
+
+  test("keeps the line that is there", async () => {
+    const harness = await startFrom("초안 승인 대기");
+    harness.prompt("이제 배포해줘");
+    const generation = await harness.generation(0);
+    await settleGeneration(generation);
+    expect((await record()).nowLine).toBe("초안 승인 대기");
+    // A hung one that answers after all changes nothing, and the next trigger is served.
     generation.answer("배포 중");
     await settle();
-    expect((await record()).nowLine).toBeNull();
-  },
-);
+    expect((await record()).nowLine).toBe("초안 승인 대기");
+    harness.say("배포했습니다.");
+    harness.finish();
+    (await harness.generation(1)).answer("배포 완료");
+    await expectLine("배포 완료");
+  });
+
+  test("drops decisions the newest report no longer has", async () => {
+    const harness = await startFrom("결정 2건 대기: 안내문 발송");
+    harness.say("보냈습니다.");
+    harness.finish();
+    await settleGeneration(await harness.generation(0));
+    expect((await record()).nowLine).toBe("안내문 발송");
+  });
+
+  test("shows how many decisions the newest report has", async () => {
+    const harness = await startFrom("초안 작성 중");
+    harness.say("썼습니다.\n\n## 결정사항\n1. 보낼까요?\n2. 닫을까요?");
+    harness.finish();
+    await settleGeneration(await harness.generation(0));
+    expect((await record()).nowLine).toBe("결정 2건 대기");
+  });
+});
 
 test("wakes, commands, wait-noted replies and silent turns write nothing", async () => {
   const harness = createHarness();

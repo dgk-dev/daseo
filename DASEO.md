@@ -5260,12 +5260,16 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **Display redactors:** 비밀번호, 비번, 암호, 패스워드 before `:` or `=` count as secret names
        (also in pi-local `wait-for/redact.ts`).
 
-183. **A fixed session name plus a line that says where it stands now** (delta 186) — on 2026-11-19
+183. **A line that says where the session stands now, over its fixed name** (delta 186) — on 2026-11-19
      David-Daniel had automatic retitling stopped ("걍 처음 프롬프트를 바탕으로만 제목 짓고 그다음에는
      쭉 가는게 맞을 것 같아", delta 37). On 2026-12-26 the fixed name turned out to be only half of
      it: "세션이 완전 다른 곳으로 흘러가서 ... 그 첨 한번만 제목 정하는 걸로 했는데 이것도 헷갈리고... 제목
-     문제가 아닌것 같기도 하고". So the name still never changes by itself, and a muted second line
-     under it (`nowLine` on the workspace) keeps up with the work.
+     문제가 아닌것 같기도 하고". So the name still never changes by itself, and a generated line
+     (`nowLine` on the workspace) keeps up with the work. That line is the main one and the name is
+     the muted line under it since 2026-12-30: going round about 40 sessions a day he no longer
+     knew one by its first title ("뭐가 뭔지 솔직히 완전히 파악을 못하면서 하게 되는데"), so "그 지금 줄이
+     메인 줄이 되게하고 그 처음에 생기는 타이틀이 하단 줄이 되게". Without a line the name is the main
+     line, alone. `packages/app/src/workspace/title-lines.ts` holds that order for every place.
      - **When.** When a user prompt reaches a top-level agent, and when a turn ends with a report.
        `WorkspaceNowLine` listens to the agent manager's stream, not to the senders, so a prompt from
        the app, a schedule or another agent counts alike. Subagents, internal agents, system
@@ -5285,10 +5289,13 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
      - **The report decides the subject.** Once a turn has finished, the prompt says that earlier
        messages only explain the report. In a session that had moved on to other work, 11 of 26
        lines left the new work out; with the sentence 0 of 22 did (PO 2026-12-27).
-     - **Never outdated.** One generation per workspace at a time; the newest trigger wins and an
-       older answer that comes late is dropped. A failed, empty or hung (60 s) generation clears
-       the line, except that a failed or empty one keeps the count of decisions. Archiving drops
-       it; stopping the daemon leaves the stored line.
+     - **It stays until a newer one replaces it.** One generation per workspace at a time; the
+       newest trigger wins and an older answer that comes late is dropped. A failed, empty or hung
+       (60 s) generation used to clear the line; since 2026-12-30 it keeps the previous one ("왜
+       없애는거지 걍 계속 있게 하던가"). The one thing a kept line may not do is claim decisions the
+       newest report does not have: without a decisions section the leading "결정 N건 대기: " goes
+       (and the whole line when nothing follows it), and a finished turn with one shows its count
+       alone (`keepNowLine`). Archiving drops the line; stopping the daemon leaves the stored one.
      - **Not activity.** The record's `updatedAt` stays, so the line moves no row, marks nothing
        unread and sends no push.
      - **Names of scheduled runs are Korean** and say the job: 259 of 347 since 2026-12-12 were
@@ -5298,13 +5305,17 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        session that clearly belongs to one starts its name with that word. The model picks, the
        code checks the word against the file and adds it. Luna does not match a name written in
        another script, so `covers` lists both spellings, such as `위하고(WEHAGO)`. No file, no words.
-     - **Where.** Every sidebar row, the hover card, the row's accessibility label, and the chat's
-       header, where it takes only the width the rest leaves (after the menu word on wide, so a new
-       line never moves the button). The compact header's second line starts with it, and it takes
-       the width it needs; the project and the host follow only while each fits whole.
+     - **Where.** Both lines, in that order: every sidebar row (in branch mode the branch takes the
+       name's place), the hover card, the row's accessibility label, and the chat's header. On wide
+       the name comes after the menu word and takes only the width the rest leaves; the menu word
+       follows the title, so it moves when the line changes. The compact header's second line starts
+       with the name, which takes the width it needs; the project (unless it repeats the name) and
+       the host follow only while each fits whole. The command center, dialogs, the rename field and
+       the History list show the name only.
      - **Old versions.** The protocol field and the replica cache field are optional; caches of
        0.5.199 and 0.5.201 load, and one with a line loads again.
      - **Key files:** `packages/server/src/server/{workspace-now-line,workspace-now-line-generator,project-words}.ts`,
+       `packages/app/src/workspace/title-lines.ts`,
        `packages/app/src/components/sidebar/sidebar-workspace-row-content.tsx`,
        `packages/app/src/screens/workspace/workspace-screen.tsx`. Checks: the tests beside them and
        `packages/app/e2e/browser/sidebar-now-line.spec.ts` (`NOW_LINE_SHOTS_DIR` saves pictures).

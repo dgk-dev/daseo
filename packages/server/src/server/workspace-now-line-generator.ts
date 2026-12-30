@@ -87,6 +87,24 @@ export function decisionsLabel(report: string): string | null {
   return total === 1 ? "1 decision waits" : `${total} decisions wait`;
 }
 
+/** A line that leads with such a label, and what it says after it. */
+const LEADING_DECISIONS = /^(결정 \d+건 대기|\d+ decisions? waits?)(?::\s*(.*))?$/;
+
+/**
+ * The line to show when the generation gave none (failed, empty or hung). The previous line stays:
+ * the owner would rather see the last known one than none (PO 2026-12-30). It may only not claim
+ * decisions the newest report does not leave open. Null when that leaves nothing to say.
+ */
+export function keepNowLine(previous: string | null, source: NowLineSource): string | null {
+  if (!source.lastReport) return previous;
+  const waiting = decisionsLabel(source.lastReport);
+  // A finished turn's decisions are new, so what the previous line called them is not known to hold.
+  if (waiting && source.stage === "finished") return waiting;
+  const leading = previous === null ? null : LEADING_DECISIONS.exec(previous);
+  if (!leading || leading[1] === waiting) return previous;
+  return waiting ?? (leading[2]?.trim() || null);
+}
+
 /** The label of what waits for the owner; only a finished turn has one, his next message answers it. */
 function waitingLabel(source: NowLineSource): string | null {
   return source.stage === "finished" && source.lastReport
@@ -160,7 +178,7 @@ function comparable(text: string): string {
   return text.toLowerCase().replace(/[\s\p{P}]+/gu, "");
 }
 
-/** Null when nothing worth showing is left: an empty line, or the name again. */
+/** Null when the model said nothing worth showing: an empty line, or the name again. */
 export function cleanNowLine(
   line: string,
   name: string,
@@ -168,10 +186,11 @@ export function cleanNowLine(
 ): string | null {
   const cleaned = cleanGeneratedWorkspaceTitle(hideSecrets(line));
   const said = cleaned && comparable(cleaned) !== comparable(name) ? cleaned : null;
-  if (!waiting || !said) return waiting ?? said;
+  if (!waiting || !said) return said;
   return cleanGeneratedWorkspaceTitle(`${waiting}: ${said}`);
 }
 
+/** Null when there is no new line; the caller then decides what stays with `keepNowLine`. */
 export async function generateWorkspaceNowLine(
   options: GenerateWorkspaceNowLineOptions,
 ): Promise<string | null> {
@@ -202,6 +221,6 @@ export async function generateWorkspaceNowLine(
   } catch (error) {
     const attempts = error instanceof StructuredAgentFallbackError ? error.attempts : undefined;
     options.logger.warn({ err: error, attempts }, "Workspace now line generation failed");
-    return waiting;
+    return null;
   }
 }

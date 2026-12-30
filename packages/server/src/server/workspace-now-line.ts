@@ -12,13 +12,14 @@ import {
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
   generateWorkspaceNowLine,
+  keepNowLine,
   type GenerateWorkspaceNowLineOptions,
   type NowLineSource,
 } from "./workspace-now-line-generator.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
 
 const RECENT_PROMPTS = 4;
-/** A generation that hangs counts as failed, so an outdated line does not stay up. */
+/** A generation that hangs counts as failed, so the next trigger is not held up. */
 const GENERATION_TIMEOUT_MS = 60_000;
 /** Prompts a machine wrote that carry no `origin: "system"`. */
 const MACHINE_PROMPT =
@@ -41,9 +42,9 @@ interface PendingNowLine {
 }
 
 /**
- * Daseo delta 186: the second line of a sidebar row, which says where the session stands now while
- * its name never changes. Written when the owner sends a prompt and when a turn ends with a report,
- * for top-level agents only.
+ * Daseo delta 186: the main line of a sidebar row, which says where the session stands now, over its
+ * name that never changes. Written when the owner sends a prompt and when a turn ends with a report,
+ * for top-level agents only, and kept until a newer line replaces it.
  *
  * It listens to the agent stream instead of the senders, so a prompt counts the same whether it
  * came from the app, a schedule, or another agent. The registry announces the change to clients;
@@ -140,7 +141,7 @@ export class WorkspaceNowLine {
     const isFirstPrompt =
       source.stage === "started" && source.recentPrompts.length === 1 && !source.lastReport;
     if (isFirstPrompt && workspace.nowLine === null) return null;
-    return await this.withTimeout(
+    const generated = await this.withTimeout(
       this.generateNowLine({
         agentManager: this.options.agentManager,
         cwd: workspace.cwd,
@@ -152,6 +153,8 @@ export class WorkspaceNowLine {
       }),
       workspaceId,
     );
+    // Nobody else writes the line, and this workspace has one generation at a time.
+    return generated ?? keepNowLine(workspace.nowLine, source);
   }
 
   private async withTimeout(
