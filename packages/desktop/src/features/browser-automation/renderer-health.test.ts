@@ -6,6 +6,7 @@ import {
   type RendererHealthContents,
   pagesInSameProcess,
 } from "./renderer-health.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -35,6 +36,10 @@ class FakeGuest implements RendererHealthContents {
     const list = this.listeners.get(event) ?? [];
     list.push(listener);
     this.listeners.set(event, list);
+  }
+
+  public addListener(event: string, listener: (...args: never[]) => void): void {
+    this.on(event, listener as Listener);
   }
 
   public once(event: string, listener: Listener): void {
@@ -115,6 +120,24 @@ describe("RendererHealthMonitor", () => {
     expect(guest.scripts).toEqual(["0", "0"]);
     // A tab the monitor never saw is not blocked.
     expect(await health.blockingHealth(99)).toBeNull();
+  });
+
+  test("a page that is replaced while it is checked is not a busy one (delta 191)", async () => {
+    const health = new RendererHealthMonitor({ checkAfterMs: 20, precheckTimeoutMs: 3_000 });
+    const guest = new FakeGuest(6);
+    health.observe(guest);
+    guest.busy = true;
+    const check = health.blockingHealth(6);
+    const script = health.runPageScript(guest, "snapshot()", undefined, "tab A");
+    guest.busy = false;
+    guest.emit("did-navigate", {}, "https://a.test/next");
+    await expect(script).rejects.toThrow(DocumentReplacedError);
+    await expect(check).resolves.toBeNull();
+    // Nothing watches the lost script any longer.
+    const asked = guest.scripts.length;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(guest.scripts).toHaveLength(asked);
+    expect(health.get(6)).toBeNull();
   });
 
   test("a slow script whose page still answers keeps running", async () => {

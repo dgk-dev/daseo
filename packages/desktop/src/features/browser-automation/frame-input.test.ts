@@ -57,6 +57,22 @@ describe("tab frames (delta 110)", () => {
     await expect(frames[1]?.executeJavaScript("1 + 1")).rejects.toThrow("The iframe is gone.");
   });
 
+  test("a frame's script starts through the hook that knows when its document goes (delta 191)", async () => {
+    const main = webFrame({ id: 1, processId: 10 });
+    const card = webFrame({ id: 3, processId: 11, parent: main, run: () => "answered" });
+    main.children.push(card);
+    const started: number[] = [];
+    const [frame] = listTabFrames(() => main, {
+      beforeScript: () => {},
+      run: (frameId, start) => {
+        started.push(frameId);
+        return start();
+      },
+    });
+    await expect(frame?.executeJavaScript("1 + 1")).resolves.toBe("answered");
+    expect(started).toEqual([3]);
+  });
+
   test("sends input through the target whose window holds the key its frame just set", async () => {
     let key: string | null = null;
     const frame = webFrame({

@@ -9,6 +9,7 @@ import { planCdpKeySteps, type CdpInputStep } from "./trusted-input.js";
 export interface WebFrameLike {
   readonly frameTreeNodeId: number;
   readonly processId: number;
+  readonly routingId?: number;
   readonly url: string;
   readonly parent: WebFrameLike | null;
   readonly detached?: boolean;
@@ -19,6 +20,8 @@ export interface WebFrameLike {
 export interface FrameScriptHooks {
   /** Called before each frame script; `userGesture` marks an agent's input. */
   beforeScript(userGesture: boolean): void;
+  /** Starts the script of frame `frameId`; ends it when the frame takes another document. */
+  run?(frameId: number, start: () => Promise<unknown>): Promise<unknown>;
 }
 
 /**
@@ -48,7 +51,8 @@ export function listTabFrames(
           }
           hooks.beforeScript(userGesture === true);
           // WebFrameMain rejects an undefined userGesture.
-          return current.executeJavaScript(code, userGesture === true);
+          const start = () => current.executeJavaScript(code, userGesture === true);
+          return hooks.run ? hooks.run(id, start) : start();
         },
       };
     });

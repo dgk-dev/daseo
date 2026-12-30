@@ -1,4 +1,5 @@
 import { INSERTION_LOG_SOURCE } from "./aria-snapshot-script.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 
 // Daseo delta 100. browser_click used to answer "Clicked" the moment its events were dispatched,
 // so an agent that looked at once read a dialog still fading in, or a form post still waiting for
@@ -86,7 +87,9 @@ export async function observeInputEffect(input: {
       (await input.page.executeJavaScript(
         buildInputProbeArmScript(input.elementExpression, probeId),
       )) === true;
-  } catch {
+  } catch (error) {
+    // The element went with its document: an input now would land on a page nobody was shown.
+    if (error instanceof DocumentReplacedError) throw error;
     armed = false;
   }
 

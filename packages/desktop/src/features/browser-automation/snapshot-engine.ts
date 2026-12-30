@@ -12,6 +12,7 @@ import {
   type AriaSnapshotScriptOptions,
 } from "./aria-snapshot-script.js";
 import { FrameLocator, frameRef, runFrameScript, type TabFrame } from "./frames.js";
+import { askAgainWhenReplaced } from "./replaced-document.js";
 
 /** Runs page scripts in one document: the tab's main frame or one of its frames. */
 export interface ScriptPage {
@@ -228,11 +229,13 @@ export class BrowserSnapshotEngine {
     }
     const rawSnapshot = await whenDocumentHasBody(async () =>
       parseAriaSnapshot(
-        await scope.run(
-          buildAriaSnapshotScript(ARIA_SNAPSHOT_LIMITS, {
-            firstRef: scope.numbers.nextRef,
-            ...(scope.element ? { scope: scope.element } : {}),
-          }),
+        await askAgainWhenReplaced(() =>
+          scope.run(
+            buildAriaSnapshotScript(ARIA_SNAPSHOT_LIMITS, {
+              firstRef: scope.numbers.nextRef,
+              ...(scope.element ? { scope: scope.element } : {}),
+            }),
+          ),
         ),
       ),
     );
@@ -392,7 +395,9 @@ export class BrowserSnapshotEngine {
     const numbering = this.numberingOf(input.browserId);
     const raw = await whenDocumentHasBody(async () =>
       parseFindResult(
-        await input.page.executeJavaScript(buildAriaFindScript(input.query, numbering.nextRef)),
+        await askAgainWhenReplaced(() =>
+          input.page.executeJavaScript(buildAriaFindScript(input.query, numbering.nextRef)),
+        ),
       ),
     );
     advance(numbering, raw.nextRef);

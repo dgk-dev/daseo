@@ -82,6 +82,7 @@ import {
 import { CdpQueueTimeoutError } from "./cdp-session-queue.js";
 import { serializeEvaluateValue } from "./evaluate-serialize.js";
 import { PageNotRespondingError } from "./renderer-health.js";
+import { askAgainWhenReplaced, DocumentReplacedError } from "./replaced-document.js";
 import type { HeldPageDialog, PageDialogController, PageDialogPreArm } from "./page-dialogs.js";
 import {
   getPaseoBrowserPasskeys,
@@ -129,6 +130,7 @@ import {
 } from "./typed-value.js";
 import {
   FOCUSED_FRAME_SCRIPT,
+  FRAME_SCRIPT_TIMEOUT_MS,
   FrameLocator,
   runFrameScript,
   type FrameInput,
@@ -159,7 +161,10 @@ export interface TabContents {
   /** How long the current load has run, and its URL; null when not loading. */
   getLoadingInfo?(): TabLoadingInfo | null;
   isDestroyed(): boolean;
+  /** Rejects with DocumentReplacedError when the page's document is replaced before the answer. */
   executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+  /** Delta 191: changes whenever the main frame commits another document. */
+  documentNumber?(): number;
   insertText(text: string): Promise<void>;
   loadURL(url: string): Promise<void>;
   goBack(): void;
@@ -885,6 +890,15 @@ export function executeAutomationCommand(
   return payload.catch((error: unknown) => {
     if (error instanceof CdpQueueTimeoutError || error instanceof PageNotRespondingError) {
       return fail(requestId, "browser_timeout", error.message, true);
+    }
+    // Delta 191: never run again here. What acts may have done its part before the page went.
+    if (error instanceof DocumentReplacedError) {
+      return fail(
+        requestId,
+        "browser_timeout",
+        `${toolNameFor(command)} has no answer: the ${error.owner} went to another document while it ran. It may still have taken effect. Look at the page before you retry.`,
+        true,
+      );
     }
     throw error;
   });
@@ -1759,7 +1773,7 @@ async function executeRead(
     return fail(
       requestId,
       "browser_unknown_error",
-      `The page navigated to ${settled.url} while it was being read. Read it again.`,
+      `The ${settled.owner} navigated to ${settled.url} while it was being read. Read it again.`,
     );
   }
   if (settled.kind === "timeout") {
@@ -2466,8 +2480,14 @@ async function observeInputEffectToCommit(
   input: Parameters<typeof observeInputEffect>[0],
 ): ReturnType<typeof observeInputEffect> {
   const commits = watchMainFrameCommits(contents);
+  const dispatch = async () => {
+    // Delta 191: another page came while the watch was armed; the input was not meant for it.
+    const replacedBy = commits.latest();
+    if (replacedBy) throw new DocumentReplacedError(replacedBy.url);
+    return input.dispatch();
+  };
   try {
-    const observed = await observeInputEffect(input);
+    const observed = await observeInputEffect({ ...input, dispatch });
     const { effect } = observed;
     if (effect?.kind !== "navigation" || effect.sameDocument) return observed;
     const end = await followNavigation(contents, commits, INPUT_NAVIGATION_COMMIT_WAIT_MS);
@@ -2864,7 +2884,7 @@ async function executeLogs(
   const droppedConsoleCount = target.contents.getDroppedConsoleCount?.() ?? 0;
   const consoleMessages = filterConsoleByLevel(target.contents.getConsoleMessages?.() ?? [], level);
   const networkEntries = parseNetworkEntries(
-    await target.contents.executeJavaScript(NETWORK_PERFORMANCE_SCRIPT),
+    await askAgainWhenReplaced(() => target.contents.executeJavaScript(NETWORK_PERFORMANCE_SCRIPT)),
   );
   return {
     requestId,
@@ -2958,7 +2978,7 @@ async function executeEvaluate(
     return fail(
       requestId,
       "browser_unknown_error",
-      `The page navigated to ${settled.url} before the function returned, so its return value is lost. The navigation itself happened; take a new snapshot.`,
+      `The ${settled.owner} navigated to ${settled.url} before the function returned, so its return value is lost. The navigation itself happened; take a new snapshot.`,
     );
   }
   if (settled.kind === "timeout") {
@@ -3166,64 +3186,76 @@ async function executeWait(
   if (condition.download) {
     return waitForDownload(requestId, target, deadline);
   }
-  if (!condition.text && !condition.url) {
-    return fail(
-      requestId,
-      "browser_unsupported",
-      "browser_wait requires text, url, selector, script, load, or download",
-    );
+  if (condition.text) {
+    return waitForText(requestId, target, { text: condition.text, url: condition.url }, deadline);
   }
+  if (condition.url) {
+    return waitForUrl(requestId, target, condition.url, deadline);
+  }
+  return fail(
+    requestId,
+    "browser_unsupported",
+    "browser_wait requires text, url, selector, script, load, or download",
+  );
+}
 
-  let polls = 0;
+async function waitForUrl(
+  requestId: string,
+  target: ResolvedTabTarget,
+  url: string,
+  deadline: number,
+): Promise<AutomationCommandPayload> {
   do {
-    if (condition.url && target.contents.getURL().includes(condition.url)) {
-      return {
-        requestId,
-        ok: true,
-        result: { command: "wait", browserId: target.browserId, matched: "url" },
-      };
-    }
-    if (condition.text) {
-      const found =
-        (await target.contents.executeJavaScript(pageTextIncludesScript(condition.text))) ===
-          true ||
-        (polls % FRAME_TEXT_POLL_EVERY === 0 &&
-          (await framesIncludeText(target.contents, condition.text)));
-      polls += 1;
-      if (found) {
-        return {
-          requestId,
-          ok: true,
-          result: { command: "wait", browserId: target.browserId, matched: "text" },
-        };
-      }
+    if (target.contents.getURL().includes(url)) {
+      return waitMatched(requestId, target.browserId, "url");
     }
     await delay(WAIT_POLL_INTERVAL_MS);
   } while (Date.now() < deadline);
+  return fail(requestId, "browser_timeout", `Timed out waiting for browser URL: ${url}`, true);
+}
 
-  if (condition.text) {
-    return fail(
-      requestId,
-      "browser_timeout",
-      `Timed out waiting for browser text: ${condition.text}`,
-      true,
-    );
+/** Text in the page or in any of its frames, or the URL when one was asked for too. */
+async function waitForText(
+  requestId: string,
+  target: ResolvedTabTarget,
+  wanted: { text: string; url: string | undefined },
+  deadline: number,
+): Promise<AutomationCommandPayload> {
+  const { contents, browserId } = target;
+  const frames = new FrameTextLook(contents, pageTextIncludesScript(wanted.text), deadline);
+  // Even the shortest wait looks at the page once.
+  let answerDue = Math.max(deadline, Date.now() + FIRST_TEXT_LOOK_MS);
+  try {
+    do {
+      if (wanted.url && contents.getURL().includes(wanted.url)) {
+        return waitMatched(requestId, browserId, "url");
+      }
+      const inPage = askPage(
+        contents.executeJavaScript(pageTextIncludesScript(wanted.text)),
+        answerDue,
+      ).then((asked) => asked.kind === "value" && asked.value === true);
+      if (await Promise.race([inPage, frames.found])) {
+        return waitMatched(requestId, browserId, "text");
+      }
+      answerDue = deadline;
+      await Promise.race([delay(WAIT_POLL_INTERVAL_MS), frames.found]);
+    } while (Date.now() < deadline);
+    if (frames.hit) return waitMatched(requestId, browserId, "text");
+  } finally {
+    frames.stop();
   }
-  if (condition.url) {
-    return fail(
-      requestId,
-      "browser_timeout",
-      `Timed out waiting for browser URL: ${condition.url}`,
-      true,
-    );
-  }
-  return fail(requestId, "browser_unsupported", "browser_wait requires text or url");
+  return fail(
+    requestId,
+    "browser_timeout",
+    `Timed out waiting for browser text: ${wanted.text}`,
+    true,
+  );
 }
 
 function waitMatched(
   requestId: string,
   browserId: string,
-  matched: "selector" | "script" | "load" | "networkidle",
+  matched: "text" | "url" | "selector" | "script" | "load" | "networkidle",
 ): AutomationCommandPayload {
   return { requestId, ok: true, result: { command: "wait", browserId, matched } };
 }
@@ -3249,6 +3281,18 @@ async function pollBeforeDeadline<T>(
   }
 }
 
+type AskedPage<T> = PolledValue<T> | { kind: "replaced" };
+
+/** One look of a wait. "replaced": the page went to another document, which the next look asks. */
+async function askPage<T>(question: Promise<T>, deadline: number): Promise<AskedPage<T>> {
+  try {
+    return await pollBeforeDeadline(question, deadline);
+  } catch (error) {
+    if (error instanceof DocumentReplacedError) return { kind: "replaced" };
+    throw error;
+  }
+}
+
 // Existence only, as Playwright's state "attached": visibility is a separate
 // question the snapshot answers. Same reach as the text wait: the document,
 // same-origin frames, and open shadow roots.
@@ -3259,7 +3303,7 @@ async function waitForSelector(
   deadline: number,
 ): Promise<AutomationCommandPayload> {
   do {
-    const polled = await pollBeforeDeadline(
+    const polled = await askPage(
       target.contents.executeJavaScript(selectorExistsScript(selector)),
       deadline,
     );
@@ -3318,7 +3362,9 @@ function selectorExistsScript(selector: string): string {
 
 // Playwright waitForFunction semantics: the expression (or a function it
 // evaluates to) is polled until truthy, a returned promise is awaited, and a
-// throw fails the wait at once instead of turning a typo into a timeout.
+// throw fails the wait at once instead of turning a typo into a timeout. Delta
+// 191: except while the document is still being parsed, when a throw only says
+// that what the condition looks at has not come yet.
 async function waitForScript(
   requestId: string,
   target: ResolvedTabTarget,
@@ -3330,10 +3376,11 @@ async function waitForScript(
     return fail(requestId, "browser_unknown_error", `browser_wait script ${syntaxError}`);
   }
   const pageScript = waitScriptPageScript(script);
+  let threwWhileLoading = "";
   do {
-    let polled: PolledValue<unknown>;
+    let polled: AskedPage<unknown>;
     try {
-      polled = await pollBeforeDeadline(target.contents.executeJavaScript(pageScript), deadline);
+      polled = await askPage(target.contents.executeJavaScript(pageScript), deadline);
     } catch (error) {
       return fail(
         requestId,
@@ -3342,8 +3389,15 @@ async function waitForScript(
       );
     }
     if (polled.kind === "value") {
-      const value = polled.value as { truthy?: unknown; error?: unknown } | null;
-      if (typeof value?.error === "string") {
+      const value = polled.value as {
+        truthy?: unknown;
+        error?: unknown;
+        documentPending?: unknown;
+      } | null;
+      threwWhileLoading = "";
+      if (typeof value?.error === "string" && value.documentPending === true) {
+        threwWhileLoading = ` (while the document was still loading, it last threw: ${capEvaluateErrorMessage(value.error)})`;
+      } else if (typeof value?.error === "string") {
         return fail(
           requestId,
           "browser_unknown_error",
@@ -3359,7 +3413,7 @@ async function waitForScript(
   return fail(
     requestId,
     "browser_timeout",
-    `Timed out waiting for browser script to return a truthy value: ${script}`,
+    `Timed out waiting for browser script to return a truthy value: ${script}${threwWhileLoading}`,
     true,
   );
 }
@@ -3381,6 +3435,9 @@ function waitScriptSyntaxError(script: string): string | null {
 function waitScriptPageScript(script: string): string {
   return String.raw`(async () => {
     const __PASEO_BROWSER_WAIT_SCRIPT__ = true;
+    const documentPending = () => !document.body || document.readyState === 'loading';
+    // Asked before too: a condition that waits may throw over what it read at its start.
+    const pendingAtStart = documentPending();
     try {
       let value = (${script}
       );
@@ -3388,7 +3445,10 @@ function waitScriptPageScript(script: string): string {
       value = await value;
       return { truthy: Boolean(value) };
     } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error) };
+      return {
+        error: error instanceof Error ? error.message : String(error),
+        documentPending: pendingAtStart || documentPending(),
+      };
     }
   })()`;
 }
@@ -3513,15 +3573,66 @@ async function waitForNetworkIdle(
 // Cross-origin frames stay out of reach (contentDocument is null), as they do
 // for the snapshot.
 // Daseo delta 110: text inside cross-origin iframes counts too. Each frame runs its own copy of the
-// script, so frames are asked every eighth poll (about 200 ms), not every 25 ms.
-const FRAME_TEXT_POLL_EVERY = 8;
+// script, so frames are asked about every 200 ms, not every 25 ms.
+const FRAME_TEXT_LOOK_INTERVAL_MS = 200;
+const FIRST_TEXT_LOOK_MS = 250;
 
-async function framesIncludeText(contents: TabContents, text: string): Promise<boolean> {
-  const frames = contents.listFrames?.() ?? [];
-  if (frames.length === 0) return false;
-  const script = pageTextIncludesScript(text);
-  const answers = await Promise.all(frames.map((frame) => runFrameScript(frame, script)));
-  return answers.some((answer) => answer === true);
+/**
+ * Delta 191: looks for a text in the tab's frames beside the page, each frame at its own pace: a
+ * frame that is slow to answer holds neither the page nor a hit in another frame. A frame has one
+ * question at a time.
+ */
+class FrameTextLook {
+  /** Resolves true at the first hit, and never otherwise. */
+  public readonly found: Promise<true>;
+  public hit = false;
+  private stopped = false;
+  private markFound: () => void = () => {};
+  private readonly asked = new Set<number>();
+
+  public constructor(
+    private readonly contents: TabContents,
+    private readonly script: string,
+    private readonly deadline: number,
+  ) {
+    this.found = new Promise((resolve) => {
+      this.markFound = () => {
+        this.hit = true;
+        resolve(true);
+      };
+    });
+    if (contents.listFrames) void this.look();
+  }
+
+  public stop(): void {
+    this.stopped = true;
+  }
+
+  private async look(): Promise<void> {
+    do {
+      for (const frame of this.listFrames()) {
+        if (!this.asked.has(frame.id)) void this.ask(frame);
+      }
+      await delay(FRAME_TEXT_LOOK_INTERVAL_MS);
+    } while (!this.stopped && !this.hit && Date.now() < this.deadline);
+  }
+
+  private listFrames(): TabFrame[] {
+    try {
+      return this.contents.listFrames?.() ?? [];
+    } catch {
+      // The tab went away; the look at its page reports that.
+      return [];
+    }
+  }
+
+  private async ask(frame: TabFrame): Promise<void> {
+    this.asked.add(frame.id);
+    const limitMs = Math.min(FRAME_SCRIPT_TIMEOUT_MS, Math.max(0, this.deadline - Date.now()));
+    const answer = await runFrameScript(frame, this.script, false, limitMs);
+    this.asked.delete(frame.id);
+    if (answer === true && !this.stopped) this.markFound();
+  }
 }
 
 function pageTextIncludesScript(text: string): string {
@@ -4959,7 +5070,7 @@ const EVALUATE_NAVIGATION_GRACE_MS = 250;
 
 type EvaluateSettlement =
   | { kind: "value"; value: unknown }
-  | { kind: "navigated"; url: string }
+  | { kind: "navigated"; url: string; owner: "page" | "frame" }
   | { kind: "timeout" };
 
 // executeJavaScript never settles when the page navigates away from an async
@@ -4977,7 +5088,7 @@ async function settleEvaluate(
   const navigated = new Promise<EvaluateSettlement>((resolve) => {
     const unsubscribe = contents.onMainFrameNavigated?.((url) => {
       const grace = setTimeout(
-        () => resolve({ kind: "navigated", url }),
+        () => resolve({ kind: "navigated", url, owner: "page" }),
         EVALUATE_NAVIGATION_GRACE_MS,
       );
       cleanups.push(() => clearTimeout(grace));
@@ -4986,7 +5097,13 @@ async function settleEvaluate(
   });
   try {
     return await Promise.race([
-      execution.then((value): EvaluateSettlement => ({ kind: "value", value })),
+      execution.then(
+        (value): EvaluateSettlement => ({ kind: "value", value }),
+        (error: unknown): EvaluateSettlement => {
+          if (!(error instanceof DocumentReplacedError)) throw error;
+          return { kind: "navigated", url: error.url, owner: error.owner };
+        },
+      ),
       timedOut,
       navigated,
     ]);

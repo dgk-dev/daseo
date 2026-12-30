@@ -24,6 +24,9 @@ class JsdomSettlePage implements SettlePage {
   public withNetwork = true;
   public trackerNeverAnswers = false;
   private navigationListener: ((url: string, sameDocument: boolean) => void) | null = null;
+  private commitListener: ((url: string) => void) | null = null;
+  /** The next script's document goes before it answers, and the script never does. */
+  public losesNextScript = false;
 
   public isLoading(): boolean {
     return this.loading;
@@ -32,6 +35,10 @@ class JsdomSettlePage implements SettlePage {
     return false;
   }
   public async executeJavaScript(code: string): Promise<unknown> {
+    if (this.losesNextScript) {
+      this.losesNextScript = false;
+      return new Promise(() => undefined);
+    }
     // Indirect eval runs the script in the global scope, where jsdom's window lives.
     return (0, eval)(code);
   }
@@ -42,6 +49,15 @@ class JsdomSettlePage implements SettlePage {
     return () => {
       this.navigationListener = null;
     };
+  }
+  public onMainFrameNavigated(listener: (url: string) => void): () => void {
+    this.commitListener = listener;
+    return () => {
+      this.commitListener = null;
+    };
+  }
+  public committed(): void {
+    this.commitListener?.("https://a.test/next");
   }
   public navigationStarted(): void {
     this.navigationListener?.("https://a.test/next", false);
@@ -190,6 +206,24 @@ describe("page settle (delta 104)", () => {
 
     expect(outcome.settled).toBe(true);
     expect(outcome.elapsedMs).toBeGreaterThanOrEqual(600 + SETTLE_NETWORK_QUIET_MS - 50);
+  });
+
+  test("a probe lost with the old document does not keep the new one from settling (delta 191)", async () => {
+    const page = new JsdomSettlePage();
+    later(100, () => {
+      page.navigationStarted();
+      page.losesNextScript = true;
+      page.loading = true;
+    });
+    later(300, () => page.committed());
+    later(400, () => {
+      page.loading = false;
+    });
+
+    const outcome = await settle(page, 3_000);
+
+    expect(outcome.settled).toBe(true);
+    expect(outcome.elapsedMs).toBeLessThan(1_500);
   });
 
   test("changes inside a same-origin iframe keep the page from settling", async () => {

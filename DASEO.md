@@ -5476,6 +5476,34 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/protocol/src/browser-automation/time-limits.ts`,
        `packages/desktop/e2e/browser-pictures.electron.mjs`.
 
+188. **A browser command survives the page going to another document, and a wait answers when it is
+     true** (delta 191) — PO 2026-12-30: "엔진은 안뜯어고쳐도 나머지는 싹다 … 궁극적 개선해줘". All 488
+     failed or stopped browser calls of two days were read. Repro pages:
+     `~/.pi/agent/plans/-Users-ddgk/data/browser-rebuild-20261230/`.
+     - **Lost scripts.** Electron never settles `executeJavaScript` when the script's document is
+       replaced first. A wait sat out its time on a page where its condition was true, a snapshot or
+       find its 20 s, a settle its 4 s, and the check before a command called the page busy. Every
+       page script now ends with `DocumentReplacedError` 250 ms after the commit
+       (`replaced-document.ts`); a frame's script the same way after `did-frame-navigate`. Waits ask
+       the new document within their own deadline; snapshot, find, and logs ask it once.
+     - **Nothing that acts runs twice, or on the new page.** Its answer says it may have taken effect.
+       Failing fast opened a trap that hanging had hidden: the picker guard and the effect probe swallow
+       a failed script, and the click after them would have landed on the page that had just come. Both
+       now stop the input when the document changed.
+     - **Text in frames.** Frames are asked beside the page and each at its own pace; one frame whose
+       thread was busy held every hit for up to 3 s and the wait past its deadline.
+     - **A wait script that throws** while the document has no body or is being parsed is "not yet"; on a
+       loaded page it fails at once, as before.
+     - **Resize right after a new tab.** The empty document a tab starts with often never takes a new
+       size, and the resize failed while the first page came in the right one. A tab still without a page
+       after the 1.5 s has its size.
+     - **Settling.** Two kinds of request no longer hold it. An answer whose `content-length` has come
+       in full: Chromium reports the end only once the page reads the body, and chatgpt.com leaves two
+       unread on every load. And what the tab's previous document left open. Not a rule: "the head has
+       come" (a slow search sends that first). claude.ai signed in still runs to the 4 s: its open
+       answers are compressed and carry no length, so nothing shows that they are whole.
+     - **Key files:** `packages/desktop/src/features/browser-automation/{replaced-document,service,ipc,page-settle,network-capture,renderer-health,file-chooser,input-effect,frame-input}.ts`.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

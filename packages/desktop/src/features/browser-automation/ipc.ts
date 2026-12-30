@@ -74,6 +74,7 @@ import {
 } from "./passkey-choice-surface.js";
 import { getPaseoBrowserPasskeys, markPaseoBrowserUserGesture } from "./passkeys.js";
 import { runUntilTabCloses } from "./closed-tab.js";
+import { DocumentReplacedError, documentNumber, runInDocument } from "./replaced-document.js";
 import { executeAutomationCommand } from "./service.js";
 import { logBrowserStage } from "./stage-log.js";
 import { startScreencast, stopScreencast } from "./screencast.js";
@@ -287,6 +288,7 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   forcefullyCrashRenderer?(): void;
   sendInputEvent(event: IsolatedKeyboardInputEvent): void;
   addListener?(event: "did-navigate", listener: DidNavigateListener): unknown;
+  addListener?(event: "did-frame-navigate", listener: DidFrameNavigateListener): unknown;
   addListener?(
     event: "did-start-loading" | "did-stop-loading" | "dom-ready",
     listener: () => void,
@@ -329,6 +331,17 @@ type DidNavigateListener = (
   url: string,
   httpResponseCode?: number,
   httpStatusText?: string,
+) => void;
+
+// Electron: every frame's cross-document commits, the main frame's included.
+type DidFrameNavigateListener = (
+  event: unknown,
+  url: string,
+  httpResponseCode: number,
+  httpStatusText: string,
+  isMainFrame: boolean,
+  frameProcessId: number,
+  frameRoutingId: number,
 ) => void;
 
 /**
@@ -551,6 +564,7 @@ export function adaptWebContents(
       if (userGesture === true) markPaseoBrowserUserGesture(contentsId);
       return rendererHealth.runPageScript(contents, code, userGesture, "this tab");
     },
+    documentNumber: () => documentNumber(contents),
     insertText: (text: string) => {
       markPaseoBrowserAutomationActivity(contentsId);
       return contents.insertText(text);
@@ -822,6 +836,7 @@ export function adaptWebContents(
           markPaseoBrowserAutomationActivity(contentsId);
           if (userGesture) markPaseoBrowserUserGesture(contentsId);
         },
+        run: (frameId, start) => runInDocument(contents, start, frameId),
       }),
     sendFrameSteps: (frameId, steps) =>
       cdpQueue.run(
@@ -946,6 +961,7 @@ function getNetworkCapture(
     capture.handleDebuggerMessage(method, params),
   );
   contents.debugger.on?.("detach", () => capture.handleDebuggerDetached());
+  contents.addListener?.("did-navigate", (_event, url) => capture.handleMainFrameCommitted(url));
   networkCapturesByContentsId.set(contentsId, capture);
   return capture;
 }
@@ -1125,8 +1141,12 @@ export type TabSizeOutcome = "applied" | "not-applied" | "unknown";
  * Daseo delta 182: waits until a tab's page has the size browser_resize gave its webview, with the
  * app page drawing: in a hidden window the new size otherwise never reaches the tab, and the resize
  * answered success for a page still at its old width.
+ *
+ * Delta 191: the empty document a tab starts with often never takes a new size, but the first page
+ * does, from its first script on (measured with 45.8.2). So a tab still without a page at the end
+ * of the wait has its size.
  */
-async function settleTabSize(
+export async function settleTabSize(
   contents: BrowserAutomationWebContents,
   size: { width: number; height: number },
 ): Promise<TabSizeOutcome> {
@@ -1139,7 +1159,10 @@ async function settleTabSize(
       let outcome: TabSizeOutcome = "unknown";
       while (Date.now() < deadline && !contents.isDestroyed()) {
         const viewport = await readViewportWithin(contents, deadline - Date.now());
-        if (!viewport) return "unknown";
+        if (viewport === "unanswered") return "unknown";
+        // The wait ran out over this question; the ones before it may have been answered.
+        if (viewport === "late") break;
+        if (viewport === "replaced") continue;
         // One page pixel in window pixels; a phone page without a viewport tag is laid out wide and
         // shown small, so its scale is part of it.
         const pixel = (contents.getZoomFactor?.() ?? 1) * viewport.scale;
@@ -1150,35 +1173,43 @@ async function settleTabSize(
         outcome = "not-applied";
         await new Promise((resolve) => setTimeout(resolve, TAB_SIZE_POLL_MS));
       }
-      return outcome;
+      return outcome === "not-applied" && !contents.isDestroyed() && contents.getURL() === ""
+        ? "applied"
+        : outcome;
     }),
   );
 }
 
-/** Null when the page does not answer: it waits on its dialog, is busy, or has gone. */
+/**
+ * "unanswered" when the page waits on its dialog or has gone; "late" when no answer came in `ms`;
+ * "replaced" when another document took its place meanwhile, which can be asked.
+ */
 async function readViewportWithin(
   contents: BrowserAutomationWebContents,
   ms: number,
-): Promise<{ width: number; height: number; scale: number } | null> {
-  if (getPaseoBrowserPageDialogs(contents.id)?.current()) return null;
+): Promise<{ width: number; height: number; scale: number } | "unanswered" | "late" | "replaced"> {
+  if (getPaseoBrowserPageDialogs(contents.id)?.current()) return "unanswered";
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
-      contents.mainFrame.executeJavaScript(
-        "[window.innerWidth, window.innerHeight, window.visualViewport ? visualViewport.scale : 1]",
-        false,
+      runInDocument(contents, () =>
+        contents.mainFrame.executeJavaScript(
+          "[window.innerWidth, window.innerHeight, window.visualViewport ? visualViewport.scale : 1]",
+          false,
+        ),
       ),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ms);
+      new Promise<"late">((resolve) => {
+        timer = setTimeout(() => resolve("late"), ms);
       }),
     ]);
-    if (!Array.isArray(value)) return null;
+    if (value === "late") return "late";
+    if (!Array.isArray(value)) return "unanswered";
     const [width, height, scale] = value as unknown[];
     return typeof width === "number" && typeof height === "number"
       ? { width, height, scale: typeof scale === "number" ? scale : 1 }
-      : null;
-  } catch {
-    return null;
+      : "unanswered";
+  } catch (error) {
+    return error instanceof DocumentReplacedError ? "replaced" : "unanswered";
   } finally {
     if (timer) clearTimeout(timer);
   }

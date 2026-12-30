@@ -12,6 +12,7 @@ import type {
 import { CdpQueueTimeoutError } from "./cdp-session-queue.js";
 import { FullPageCaptureUnsupportedError } from "./full-page-capture.js";
 import { PageNotRespondingError } from "./renderer-health.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 import { PageDialogController } from "./page-dialogs.js";
 import { setPaseoBrowserPasskeys, type PaseoBrowserPasskeys } from "./passkeys.js";
 import { TabNetworkCapture } from "./network-capture.js";
@@ -4465,5 +4466,277 @@ describe("refs inside an out-of-process iframe", () => {
     });
 
     expect(upload).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+  });
+});
+
+describe("a page that goes to another document under a command (delta 191)", () => {
+  const TEXT_LOOK = "const needle =";
+  const SELECTOR_LOOK = "Invalid CSS selector";
+  const SCRIPT_LOOK = "__PASEO_BROWSER_WAIT_SCRIPT__";
+
+  /**
+   * The first script with `needle` is lost with its document, as page scripts report it; the later
+   * ones get `then`, or the tab's own answer. Returns every such script sent.
+   */
+  function loseFirst(
+    browser: BrowserAutomationHarness,
+    needle: string,
+    then?: (code: string) => unknown,
+  ): string[] {
+    const sent: string[] = [];
+    const answer = browser.tab.executeJavaScript.bind(browser.tab);
+    browser.tab.executeJavaScript = async (code: string) => {
+      if (!code.includes(needle)) return answer(code);
+      sent.push(code);
+      if (sent.length === 1) throw new DocumentReplacedError("https://a.test/next");
+      return then ? then(code) : answer(code);
+    };
+    return sent;
+  }
+
+  test.each([
+    ["text", { text: "Ready" }, TEXT_LOOK, undefined],
+    ["selector", { selector: "#ready" }, SELECTOR_LOOK, () => ({ found: true })],
+    ["script", { script: "window.ready" }, SCRIPT_LOOK, () => ({ truthy: true })],
+  ])("a wait for %s asks the new document", async (matched, condition, needle, then) => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.bodyText = "Ready";
+    const looks = loseFirst(browser, needle, then);
+    const result = await browser.execute({
+      command: "wait",
+      args: { browserId: BROWSER_A, timeoutMs: 2_000, ...condition },
+    });
+    expect(result).toMatchObject({ ok: true, result: { command: "wait", matched } });
+    expect(looks).toHaveLength(2);
+  });
+
+  test("a text wait on a page that never answers ends at its own deadline", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.executeJavaScript = () => new Promise(() => undefined);
+    const started = Date.now();
+    const result = await browser.execute({
+      command: "wait",
+      args: { browserId: BROWSER_A, text: "Ready", timeoutMs: 400 },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "browser_timeout" } });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  test("a snapshot and a find ask the new document once", async () => {
+    for (const command of [
+      { command: "snapshot" as const, args: { browserId: BROWSER_A } },
+      {
+        command: "find" as const,
+        args: { browserId: BROWSER_A, role: "button", exact: false, limit: 5 },
+      },
+    ]) {
+      const browser = new BrowserAutomationHarness();
+      const needle =
+        command.command === "snapshot" ? "__PASEO_ARIA_SNAPSHOT__" : "__PASEO_ARIA_FIND__";
+      const asked = loseFirst(
+        browser,
+        needle,
+        command.command === "find"
+          ? () => JSON.stringify({ marker: needle, matches: [], total: 0, frames: [] })
+          : undefined,
+      );
+      expect(await browser.execute(command), command.command).toMatchObject({ ok: true });
+      expect(asked, command.command).toHaveLength(2);
+    }
+  });
+
+  test("a fill is never repeated: it may have taken effect", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    await browser.snapshot();
+    const fills = loseFirst(browser, "Ada Lovelace");
+    const result = await browser.execute({
+      command: "fill",
+      args: { browserId: BROWSER_A, ref: "@e1", value: "Ada Lovelace" },
+    });
+    expect(fills).toHaveLength(1);
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "browser_timeout",
+        message:
+          "browser_fill has no answer: the page went to another document while it ran. It may still have taken effect. Look at the page before you retry.",
+      },
+    });
+  });
+
+  test.each([
+    ["the probe was armed", "ensureInsertionLog();", 1],
+    ["the element was looked for", "const requiresEditable =", 1],
+    ["the click was made", "__PASEO_FOCUS_ISOLATED_CLICK__", 1],
+  ])(
+    "a click whose page went while %s presses nothing in the new page",
+    async (_when, needle, sent) => {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = formElements();
+      await browser.snapshot();
+      browser.tab.focused = false;
+      const scripts = loseFirst(browser, needle);
+      const result = await browser.execute({
+        command: "click",
+        args: { browserId: BROWSER_A, ref: "@e4" },
+      });
+      expect(result).toMatchObject({ ok: false, error: { code: "browser_timeout" } });
+      expect(scripts).toHaveLength(sent);
+      expect(browser.tab.actions).toEqual([]);
+      expect(browser.tab.debugCommands).toEqual([]);
+    },
+  );
+
+  test("a click is not sent to a page that came while its watch went up", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    await browser.snapshot();
+    const answer = browser.tab.executeJavaScript.bind(browser.tab);
+    browser.tab.executeJavaScript = async (code: string) => {
+      if (!code.includes("ensureInsertionLog();")) return answer(code);
+      // Runs in the new document, where the element does not exist.
+      browser.tab.navigationListener?.("https://a.test/next");
+      return false;
+    };
+    const result = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "browser_timeout" } });
+    expect(browser.tab.actions).toEqual([]);
+    expect(browser.tab.debugCommands).toEqual([]);
+  });
+
+  test("evaluate keeps its answer and runs once", async () => {
+    const browser = new BrowserAutomationHarness();
+    const runs = loseFirst(browser, "__PASEO_BROWSER_EVALUATE__");
+    const result = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, function: "() => pay()" },
+    });
+    expect(runs).toHaveLength(1);
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        message:
+          "The page navigated to https://a.test/next before the function returned, so its return value is lost. The navigation itself happened; take a new snapshot.",
+      },
+    });
+  });
+});
+
+describe("a text wait looks in the frames beside the page (delta 191)", () => {
+  const frame = (id: number, answer: () => Promise<unknown>) => ({
+    id,
+    parentId: null,
+    outOfProcess: true,
+    url: `https://frame-${id}.test/`,
+    executeJavaScript: vi.fn(answer),
+  });
+  const never = () => new Promise<never>(() => undefined);
+  const waitForText = async (
+    frames: Array<ReturnType<typeof frame>>,
+    timeoutMs: number,
+    page?: () => Promise<unknown>,
+  ) => {
+    const browser = new BrowserAutomationHarness();
+    Object.assign(browser.tab, { listFrames: () => frames });
+    if (page) browser.tab.executeJavaScript = page;
+    const started = Date.now();
+    const result = await browser.execute({
+      command: "wait",
+      args: { browserId: BROWSER_A, text: "Card number", timeoutMs },
+    });
+    return { result, ms: Date.now() - started };
+  };
+
+  test("a frame that never answers holds neither another frame's hit nor the deadline", async () => {
+    const hit = await waitForText([frame(5, never), frame(6, async () => true)], 5_000);
+    expect(hit.result).toMatchObject({ ok: true, result: { matched: "text" } });
+    expect(hit.ms).toBeLessThan(500);
+
+    const miss = await waitForText([frame(5, never), frame(6, async () => false)], 400);
+    expect(miss.result).toMatchObject({ ok: false, error: { code: "browser_timeout" } });
+    expect(miss.ms).toBeLessThan(900);
+  });
+
+  test("a page that is slow to answer does not hold a frame's hit", async () => {
+    const hit = await waitForText([frame(6, async () => true)], 5_000, never);
+    expect(hit.result).toMatchObject({ ok: true, result: { matched: "text" } });
+    expect(hit.ms).toBeLessThan(500);
+  });
+
+  test("a slow frame has one question at a time", async () => {
+    const slow = frame(5, never);
+    await waitForText([slow], 900);
+    expect(slow.executeJavaScript).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a wait's condition that throws (delta 191)", () => {
+  /** The page as it is at each look. */
+  async function waitOn(
+    script: string,
+    looks: Array<{ readyState: string; body: { innerText: string } | null }>,
+    timeoutMs = 2_000,
+  ) {
+    const browser = new BrowserAutomationHarness();
+    const answer = browser.tab.executeJavaScript.bind(browser.tab);
+    let asked = 0;
+    browser.tab.executeJavaScript = async (code: string) => {
+      if (!code.includes("__PASEO_BROWSER_WAIT_SCRIPT__")) return answer(code);
+      const document = looks[Math.min(asked, looks.length - 1)];
+      asked += 1;
+      return runInNewContext(code, { document });
+    };
+    const result = await browser.execute({
+      command: "wait",
+      args: { browserId: BROWSER_A, script, timeoutMs },
+    });
+    return { result, asked };
+  }
+  const SCRIPT = "document.body.innerText.includes('Ready')";
+
+  test("on a loaded page fails at once, as before", async () => {
+    const page = { readyState: "complete", body: { innerText: "Ready" } };
+    const { result, asked } = await waitOn("document.body.innerTxt.includes('Ready')", [page]);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "browser_unknown_error", message: expect.stringContaining("script threw") },
+    });
+    expect(asked).toBe(1);
+    // Parsed and only waiting for its pictures is loaded enough.
+    const parsed = await waitOn("document.body.innerTxt.includes('Ready')", [
+      { ...page, readyState: "interactive" },
+    ]);
+    expect(parsed.asked).toBe(1);
+  });
+
+  test("is 'not yet' while the document has no body or is still being parsed", async () => {
+    const { result, asked } = await waitOn(SCRIPT, [
+      { readyState: "loading", body: null },
+      { readyState: "interactive", body: null },
+      { readyState: "complete", body: { innerText: "Ready" } },
+    ]);
+    expect(result).toMatchObject({ ok: true, result: { matched: "script" } });
+    expect(asked).toBe(3);
+  });
+
+  test("a mistake in it is named once the page has loaded, or when the time is over", async () => {
+    const page = { innerText: "Ready" };
+    const loaded = await waitOn("nope.innerText", [
+      { readyState: "loading", body: page },
+      { readyState: "complete", body: page },
+    ]);
+    expect(loaded.result).toMatchObject({
+      ok: false,
+      error: { message: "browser_wait script threw: nope is not defined" },
+    });
+    const stuck = await waitOn("nope.innerText", [{ readyState: "loading", body: page }], 60);
+    expect(stuck.result).toMatchObject({
+      ok: false,
+      error: { code: "browser_timeout", message: expect.stringContaining("nope is not defined") },
+    });
   });
 });

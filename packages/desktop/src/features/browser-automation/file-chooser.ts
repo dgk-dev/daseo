@@ -1,3 +1,4 @@
+import { DocumentReplacedError } from "./replaced-document.js";
 import type { ScriptPage } from "./snapshot-engine.js";
 
 // Daseo delta 187. An upload button without a file input behind it that the page would name (WEHAGO
@@ -310,12 +311,17 @@ async function runGuardScript(page: ScriptPage, code: string): Promise<unknown> 
 
 /** Runs an agent's input or page code with every chooser and picker kept off the owner's screen. */
 export async function withPickersClosed<T>(
-  tab: { holdFileChoosers?(): Promise<FileChooserHold> },
+  tab: {
+    holdFileChoosers?(): Promise<FileChooserHold>;
+    getURL(): string;
+    documentNumber?(): number;
+  },
   page: ScriptPage,
   run: () => Promise<T>,
   options: { personMayOpen?: boolean } = {},
 ): Promise<{ value: T; kept: KeptPicker | null }> {
   if (!tab.holdFileChoosers) return { value: await run(), kept: null };
+  const document = tab.documentNumber?.();
   const [hold] = await Promise.all([
     // DevTools' hand-over cannot tell whose chooser it is. With DevTools open elsewhere, or while
     // the person may open one, the page guard stands alone.
@@ -323,6 +329,11 @@ export async function withPickersClosed<T>(
     runGuardScript(page, armPickerGuardScript(options)),
   ]);
   try {
+    // Delta 191: the page was replaced while the guard went up, and what the input was aimed at
+    // with it. Page code names no element it was shown, and runs in the page that is there.
+    if (!options.personMayOpen && tab.documentNumber?.() !== document) {
+      throw new DocumentReplacedError(tab.getURL());
+    }
     const value = await run();
     const kept = readKeptPicker(await runGuardScript(page, finishPickerGuardScript()));
     return { value, kept: hold?.opened() ? { kind: "file", type: "file" } : kept };

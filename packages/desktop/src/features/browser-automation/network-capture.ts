@@ -1185,6 +1185,18 @@ interface TrackedRequest {
   sentAt: number;
   /** `silent`: brings the page no text (a picture, media, a font, an answer it cannot read). */
   kind: "page" | "background" | "stream" | "silent";
+  frameId: string | null;
+  /** The document that sent it; Chromium leaves it empty for some requests. */
+  loaderId: string | null;
+  /** Body bytes the server announced and has not sent yet; null when that cannot be known. */
+  bodyLeft: number | null;
+}
+
+/** A document as Chromium's loader knows it: its request's id is its loader's. */
+interface FrameDocument {
+  frameId: string;
+  loaderId: string;
+  url: string;
 }
 
 /**
@@ -1199,6 +1211,12 @@ interface TrackedRequest {
 export class TabNetworkCapture {
   private readonly buffer: NetworkCaptureBuffer;
   private readonly inflightRequests = new Map<string, TrackedRequest>();
+  /** The last document each frame asked for since the domain was enabled. */
+  private readonly requestedDocuments = new Map<string, FrameDocument>();
+  /** The tab's own document, once its commit was seen while the domain was enabled. */
+  private pageDocument: FrameDocument | null = null;
+  /** Loaders of the documents the main frame has left. */
+  private readonly leftLoaders = new Set<string>();
   /** Page requests sent since the domain was enabled. */
   private pageRequestsSent = 0;
   private drainTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1253,6 +1271,30 @@ export class TabNetworkCapture {
     this.domainEnabled = false;
     this.clearTracked();
     this.detachGeneration += 1;
+  }
+
+  /**
+   * Delta 191: the main frame committed the document at `url`. What the document before it still
+   * had open can show nothing on the new page, and Chromium often never reports its end.
+   */
+  public handleMainFrameCommitted(url: string): void {
+    if (!this.domainEnabled) return;
+    const asked = [...this.requestedDocuments.values()].filter(
+      (candidate) => withoutFragment(candidate.url) === withoutFragment(url),
+    );
+    const left = this.pageDocument;
+    // Two frames asked for this address, or it came from no request: which one is not known.
+    const current = asked.length === 1 ? (asked[0] ?? null) : null;
+    this.pageDocument = current;
+    if (!current) return;
+    if (left && left.loaderId !== current.loaderId) this.leftLoaders.add(left.loaderId);
+    for (const [requestId, { frameId, loaderId }] of this.inflightRequests) {
+      if (frameId !== current.frameId || loaderId === null) continue;
+      // A document's own request is the navigation that follows this one.
+      if (loaderId === current.loaderId || loaderId === requestId) continue;
+      this.leftLoaders.add(loaderId);
+      this.endTracked(requestId);
+    }
   }
 
   /** Starts afresh; resolves with how many requests of a running capture were thrown away. */
@@ -1344,6 +1386,33 @@ export class TabNetworkCapture {
     const mimeType = readString(readRecord(params.response)?.mimeType)?.toLowerCase() ?? "";
     if (mimeType === "text/event-stream") request.kind = "stream";
     else if (/^(image|audio|video|font)\//.test(mimeType)) request.kind = "silent";
+    request.bodyLeft = announcedBodyLength(readRecord(readRecord(params.response)?.headers));
+  }
+
+  /**
+   * Delta 191. Chromium reports the end of a request once the page has read its body, and pages
+   * leave the bodies of some answers unread (chatgpt.com, two on every load). Such an answer is
+   * whole when as many bytes have come as the server announced. That its head has come proves
+   * nothing: a slow search can send its head and a first part, and its results a second later.
+   */
+  private noteData(requestId: string, params: Record<string, unknown>): void {
+    const request = this.inflightRequests.get(requestId);
+    if (!request || request.bodyLeft === null) return;
+    request.bodyLeft -= readNumber(params.dataLength) ?? 0;
+    if (request.bodyLeft <= 0) this.endTracked(requestId);
+  }
+
+  private endTracked(requestId: string): void {
+    this.inflightRequests.delete(requestId);
+    if (this.drainTimer) void this.disableDomainWhenUnused().catch(() => undefined);
+  }
+
+  /** A document's request carries its loader's id; a redirect repeats it with the next address. */
+  private noteDocument(requestId: string, params: Record<string, unknown>): void {
+    const frameId = readString(params.frameId);
+    const url = readString(readRecord(params.request)?.url);
+    if (readString(params.type) !== "Document" || params.loaderId !== requestId) return;
+    if (frameId && url) this.requestedDocuments.set(frameId, { frameId, loaderId: requestId, url });
   }
 
   private hasOpenBackground(): boolean {
@@ -1357,6 +1426,9 @@ export class TabNetworkCapture {
     if (this.drainTimer) clearTimeout(this.drainTimer);
     this.drainTimer = null;
     this.inflightRequests.clear();
+    this.requestedDocuments.clear();
+    this.pageDocument = null;
+    this.leftLoaders.clear();
     this.pageRequestsSent = 0;
   }
 
@@ -1387,9 +1459,18 @@ export class TabNetworkCapture {
       return;
     }
     if (method === "Network.requestWillBeSent") {
+      this.noteDocument(requestId, params);
       // A redirect reuses the request id, so it keeps being counted once.
       if (this.inflightRequests.has(requestId)) return;
-      const request = { sentAt: Date.now(), kind: trackedRequestKind(params) };
+      const request: TrackedRequest = {
+        sentAt: Date.now(),
+        kind: trackedRequestKind(params),
+        frameId: readString(params.frameId),
+        loaderId: readString(params.loaderId) || null,
+        bodyLeft: null,
+      };
+      // Sent as its document was leaving, and told after the next one's commit.
+      if (request.loaderId !== null && this.leftLoaders.has(request.loaderId)) return;
       this.inflightRequests.set(requestId, request);
       if (request.kind === "page") this.pageRequestsSent += 1;
       if (this.inflightRequests.size > MAX_PENDING_REQUESTS) {
@@ -1401,9 +1482,10 @@ export class TabNetworkCapture {
       if (request && isNoCorsFetch(params)) request.kind = "silent";
     } else if (method === "Network.responseReceived") {
       this.noteResponse(requestId, params);
+    } else if (method === "Network.dataReceived") {
+      this.noteData(requestId, params);
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
-      this.inflightRequests.delete(requestId);
-      if (this.drainTimer) void this.disableDomainWhenUnused().catch(() => undefined);
+      this.endTracked(requestId);
     }
   }
 
@@ -1542,6 +1624,25 @@ function isNoCorsFetch(params: Record<string, unknown>): boolean {
     ]),
   );
   return headers.get("sec-fetch-mode") === "no-cors" && headers.get("sec-fetch-dest") === "empty";
+}
+
+function withoutFragment(url: string): string {
+  const hash = url.indexOf("#");
+  return hash < 0 ? url : url.slice(0, hash);
+}
+
+/**
+ * Null when the server did not say, or compressed the body: Chromium counts what the page gets,
+ * and the header what goes over the wire.
+ */
+function announcedBodyLength(headers: Record<string, unknown> | null): number | null {
+  const fields = new Map(
+    Object.entries(stringRecord(headers)).map(([name, value]) => [name.toLowerCase(), value]),
+  );
+  const encoding = fields.get("content-encoding")?.trim().toLowerCase() ?? "";
+  const length = fields.get("content-length")?.trim() ?? "";
+  if ((encoding !== "" && encoding !== "identity") || !/^[1-9]\d*$/.test(length)) return null;
+  return Number(length);
 }
 
 /**

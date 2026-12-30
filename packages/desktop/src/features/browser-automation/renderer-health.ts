@@ -8,6 +8,8 @@
 // renderer on purpose. A page whose script loops forever takes neither a reload nor a new address
 // (delta 190), so its process is ended first, but only when no other page lives in it.
 
+import { runInDocument, type DocumentSource } from "./replaced-document.js";
+
 export const PAGE_BUSY_CHECK_AFTER_MS = 3_000;
 export const PAGE_PING_TIMEOUT_MS = 1_500;
 /**
@@ -21,9 +23,11 @@ export type RendererHealth =
   | { state: "not_responding"; since: number }
   | { state: "crashed"; reason: string; exitCode?: number };
 
-export interface RendererHealthContents {
+export interface RendererHealthContents extends DocumentSource {
   readonly id: number;
-  readonly mainFrame: { executeJavaScript(code: string, userGesture?: boolean): Promise<unknown> };
+  readonly mainFrame: DocumentSource["mainFrame"] & {
+    executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+  };
   isDestroyed(): boolean;
   on?(event: "unresponsive" | "responsive" | "did-start-loading", listener: () => void): unknown;
   on?(
@@ -142,7 +146,8 @@ export class RendererHealthMonitor {
    * Runs a page script, unless the page stops answering first: after `checkAfterMs` a trivial
    * script is sent, and when it gets no answer in `pingTimeoutMs` the call rejects with
    * PageNotRespondingError and the tab is marked. A slow script whose page still answers keeps
-   * running; the caller's own deadline applies.
+   * running; the caller's own deadline applies. Rejects with DocumentReplacedError when the page
+   * went to another document meanwhile (delta 191).
    */
   public runPageScript(
     contents: RendererHealthContents,
@@ -152,7 +157,9 @@ export class RendererHealthMonitor {
   ): Promise<unknown> {
     const contentsId = contents.id;
     // WebFrameMain rejects an undefined userGesture ("userGesture must be a boolean").
-    const script = contents.mainFrame.executeJavaScript(code, userGesture === true);
+    const script = runInDocument(contents, () =>
+      contents.mainFrame.executeJavaScript(code, userGesture === true),
+    );
     let answered = false;
     const work = script.finally(() => {
       answered = true;
@@ -185,7 +192,10 @@ export class RendererHealthMonitor {
     const expired = new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
     });
-    const answered = contents.mainFrame.executeJavaScript("0", false).then(
+    // A page that has just been replaced is not a busy one.
+    const answered = runInDocument(contents, () =>
+      contents.mainFrame.executeJavaScript("0", false),
+    ).then(
       () => true as const,
       () => true as const,
     );

@@ -5,7 +5,9 @@ import {
   adaptWebContents,
   HostSnapshotEngineRegistry,
   registerBrowserAutomationIpc,
+  settleTabSize,
 } from "./ipc.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { getPaseoBrowserTabLifecycle } from "../browser-webviews/index.js";
 
@@ -149,8 +151,9 @@ class FakeWebContents {
     return this.webContentsId;
   }
 
+  public url = "https://example.com";
   public getURL(): string {
-    return "https://example.com";
+    return this.url;
   }
 
   public getTitle(): string {
@@ -305,6 +308,97 @@ describe("browser automation IPC adapter", () => {
     const tab = adaptWebContents(contents);
     await tab.executeJavaScript("document.title", true);
     expect(contents.mainFrameScripts).toEqual([{ code: "document.title", userGesture: true }]);
+  });
+
+  test("a page script lost with its document ends, instead of never (delta 191)", async () => {
+    const contents = new FakeWebContents(7191);
+    const tab = adaptWebContents(contents);
+    contents.mainFrame.executeJavaScript = () => new Promise(() => undefined);
+
+    const asked = tab.executeJavaScript("document.title");
+    contents.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+
+    await expect(asked).rejects.toThrow(DocumentReplacedError);
+    expect(tab.documentNumber?.()).toBe(1);
+  });
+
+  describe("the size a tab was given (delta 191)", () => {
+    const wanted = { width: 1440, height: 900 };
+    const sized = (width: number, height: number) => async () => [width, height, 1];
+
+    test("counts as taken while the tab has no page: its first page comes in that size", async () => {
+      const contents = new FakeWebContents(7192);
+      contents.url = "";
+      contents.mainFrame.executeJavaScript = sized(1280, 800);
+      await expect(settleTabSize(contents, wanted)).resolves.toBe("applied");
+    });
+
+    test("a last question that runs out of time does not undo the answers before it", async () => {
+      const contents = new FakeWebContents(7196);
+      contents.url = "";
+      const old = sized(1280, 800);
+      let first = true;
+      contents.mainFrame.executeJavaScript = () => {
+        if (!first) return new Promise(() => undefined);
+        first = false;
+        return old();
+      };
+      await expect(settleTabSize(contents, wanted)).resolves.toBe("applied");
+      contents.url = "https://example.com";
+      first = true;
+      await expect(settleTabSize(contents, wanted)).resolves.toBe("not-applied");
+    });
+
+    test("nor when its timer fires a moment before the clock says the wait is over", async () => {
+      vi.useFakeTimers();
+      try {
+        const started = Date.now();
+        vi.spyOn(Date, "now").mockReturnValue(started);
+        const contents = new FakeWebContents(7198);
+        contents.url = "";
+        let asked = 0;
+        contents.mainFrame.executeJavaScript = async () =>
+          (asked += 1) === 1 ? [1280, 800, 1] : new Promise(() => undefined);
+        const settling = settleTabSize(contents, wanted);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(settling).resolves.toBe("applied");
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    });
+
+    test("a page that never answers is not called sized or unsized", async () => {
+      const contents = new FakeWebContents(7197);
+      contents.mainFrame.executeJavaScript = () => new Promise(() => undefined);
+      await expect(settleTabSize(contents, wanted)).resolves.toBe("unknown");
+    });
+
+    test("a page that stays at its old size is still told", async () => {
+      const contents = new FakeWebContents(7193);
+      contents.mainFrame.executeJavaScript = sized(1280, 800);
+      await expect(settleTabSize(contents, wanted)).resolves.toBe("not-applied");
+    });
+
+    test("a first page that comes during the wait is asked itself", async () => {
+      const contents = new FakeWebContents(7194);
+      contents.url = "";
+      contents.mainFrame.executeJavaScript = sized(1280, 800);
+      const settling = settleTabSize(contents, wanted);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      contents.url = "https://example.com";
+      await expect(settling).resolves.toBe("not-applied");
+    });
+
+    test("a page replaced while it was asked leaves the question to the new one", async () => {
+      const contents = new FakeWebContents(7195);
+      contents.mainFrame.executeJavaScript = () => new Promise(() => undefined);
+      const settling = settleTabSize(contents, wanted);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      contents.mainFrame.executeJavaScript = sized(1440, 900);
+      contents.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      await expect(settling).resolves.toBe("applied");
+    });
   });
 
   test("reads and walks history through navigationHistory", () => {

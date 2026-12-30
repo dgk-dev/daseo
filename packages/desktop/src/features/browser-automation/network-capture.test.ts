@@ -28,6 +28,8 @@ function sent(
     timestamp?: number;
     initialPriority?: string;
     redirectResponse?: Record<string, unknown>;
+    frameId?: string;
+    loaderId?: string;
   } = {},
 ): [string, Record<string, unknown>] {
   return [
@@ -43,6 +45,8 @@ function sent(
         ...(input.initialPriority ? { initialPriority: input.initialPriority } : {}),
       },
       type: input.type ?? "Fetch",
+      ...(input.frameId ? { frameId: input.frameId } : {}),
+      ...(input.loaderId ? { loaderId: input.loaderId } : {}),
       timestamp: input.timestamp ?? 100,
       wallTime: 1_700_000_000,
       ...(input.redirectResponse ? { redirectResponse: input.redirectResponse } : {}),
@@ -988,5 +992,117 @@ describe("utf8Head", () => {
       totalBytes: 3,
       truncated: false,
     });
+  });
+});
+
+describe("requests the page settle no longer waits for (delta 191)", () => {
+  type NetworkEvent = [string, Record<string, unknown>];
+  async function track() {
+    const capture = new TabNetworkCapture({ sendCommand: async () => ({}) });
+    const tracker = await capture.trackInflightRequests();
+    return {
+      capture,
+      tell: (...events: NetworkEvent[]) => {
+        for (const [method, params] of events) capture.handleDebuggerMessage(method, params);
+      },
+      waiting: () => tracker.requests({ from: 0, to: 0 }).waiting,
+    };
+  }
+  const head = (requestId: string, headers: Record<string, string>): NetworkEvent => [
+    "Network.responseReceived",
+    { requestId, type: "Fetch", response: { status: 200, mimeType: "application/json", headers } },
+  ];
+  const data = (requestId: string, dataLength: number): NetworkEvent => [
+    "Network.dataReceived",
+    { requestId, dataLength, encodedDataLength: 0 },
+  ];
+
+  it("an answer that has come whole and is never read is not waited for", async () => {
+    const { tell, waiting } = await track();
+    tell(sent("unread"), head("unread", { "content-length": "25" }));
+    expect(waiting()).toBe(1);
+    tell(data("unread", 25));
+    expect(waiting()).toBe(0);
+    // The end Chromium may still report changes nothing.
+    tell(finished("unread"));
+    expect(waiting()).toBe(0);
+  });
+
+  it("a search that sent its head and a part of its answer is waited for", async () => {
+    const { tell, waiting } = await track();
+    const heads: Array<[string, Record<string, string>]> = [
+      ["length announced", { "Content-Length": "5000" }],
+      ["no length", {}],
+      [
+        "compressed, with a length over the wire",
+        { "content-length": "900", "content-encoding": "br" },
+      ],
+      ["a length of nothing", { "content-length": "0" }],
+      ["a length that is none", { "content-length": "1, 900" }],
+    ];
+    for (const [name, headers] of heads) {
+      tell(sent(name), head(name, headers), data(name, 1_000));
+      expect(waiting(), name).toBe(1);
+      // Its results, a second later.
+      tell(data(name, 4_000), finished(name));
+      expect(waiting(), name).toBe(0);
+    }
+  });
+
+  const page = (loaderId: string, url: string) =>
+    sent(loaderId, { type: "Document", url, frameId: "main", loaderId });
+
+  it("what the page before left open is not waited for; what the new page asks is", async () => {
+    const { capture, tell, waiting } = await track();
+    tell(
+      page("doc-1", "https://a.test/one"),
+      received("doc-1", 200, "text/html"),
+      finished("doc-1"),
+    );
+    capture.handleMainFrameCommitted("https://a.test/one");
+    tell(sent("old", { frameId: "main", loaderId: "doc-1" }));
+    // Still the old page's: nothing has committed yet.
+    tell(page("doc-2", "https://a.test/two#part"));
+    expect(waiting()).toBe(2);
+    tell(finished("doc-2"), sent("new", { frameId: "main", loaderId: "doc-2" }));
+    capture.handleMainFrameCommitted("https://a.test/two");
+    expect(waiting()).toBe(1);
+    // Sent as the old page left, reported after the commit.
+    tell(sent("late", { frameId: "main", loaderId: "doc-1" }));
+    expect(waiting()).toBe(1);
+    tell(finished("new"));
+    expect(waiting()).toBe(0);
+    // The next page is on its way.
+    tell(page("doc-3", "https://a.test/three"));
+    expect(waiting()).toBe(1);
+  });
+
+  it("nothing is dropped when the document or a request's owner is not known", async () => {
+    const { capture, tell, waiting } = await track();
+    tell(
+      sent("same-frame", { frameId: "main", loaderId: "doc-0" }),
+      sent("no-owner", { frameId: "main" }),
+      sent("in-frame", { frameId: "child", loaderId: "doc-c" }),
+    );
+    capture.handleMainFrameCommitted("https://a.test/unseen");
+    expect(waiting()).toBe(3);
+    // Two frames asked for the same address.
+    tell(
+      page("doc-1", "https://a.test/one"),
+      sent("doc-1b", {
+        type: "Document",
+        url: "https://a.test/one",
+        frameId: "child",
+        loaderId: "doc-1b",
+      }),
+      finished("doc-1"),
+      finished("doc-1b"),
+    );
+    capture.handleMainFrameCommitted("https://a.test/one");
+    expect(waiting()).toBe(3);
+    // One known document: only its own frame's earlier requests go.
+    tell(page("doc-2", "https://a.test/two"), finished("doc-2"));
+    capture.handleMainFrameCommitted("https://a.test/two");
+    expect(waiting()).toBe(2);
   });
 });

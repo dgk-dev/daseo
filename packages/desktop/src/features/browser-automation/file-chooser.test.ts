@@ -5,7 +5,9 @@ import {
   chooseFilesThroughPage,
   FileChooserInterception,
   finishPickerGuardScript,
+  withPickersClosed,
 } from "./file-chooser.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 
 function fakePage(chooser: Record<string, unknown> | null) {
   const sent: Array<[string, Record<string, unknown> | undefined]> = [];
@@ -34,6 +36,41 @@ function fakePage(chooser: Record<string, unknown> | null) {
     },
   };
 }
+
+describe("withPickersClosed", () => {
+  // The guard's own script is lost with the old page, and swallowed; what comes next must notice.
+  function tabThatMoves() {
+    let documents = 0;
+    return {
+      tab: {
+        holdFileChoosers: async () => ({ opened: () => false, release: () => {} }),
+        getURL: () => "https://a.test/next",
+        documentNumber: () => documents,
+      },
+      page: {
+        executeJavaScript: async () => {
+          documents = 1;
+          throw new DocumentReplacedError("https://a.test/next");
+        },
+      },
+    };
+  }
+
+  test("an input is not sent to a page that came while the guard went up (delta 191)", async () => {
+    const { tab, page } = tabThatMoves();
+    const press = vi.fn(async () => true);
+    await expect(withPickersClosed(tab, page, press)).rejects.toThrow(DocumentReplacedError);
+    expect(press).not.toHaveBeenCalled();
+  });
+
+  test("page code still runs in the page that is there", async () => {
+    const { tab, page } = tabThatMoves();
+    const code = vi.fn(async () => 1);
+    await expect(
+      withPickersClosed(tab, page, code, { personMayOpen: true }),
+    ).resolves.toMatchObject({ value: 1 });
+  });
+});
 
 describe("chooseFilesThroughPage", () => {
   test("answers the chooser the press opened, and shows choosers again afterwards", async () => {

@@ -51,6 +51,7 @@ export interface SettlePage {
   isDestroyed(): boolean;
   executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
   onMainFrameNavigationStarted?(listener: (url: string, sameDocument: boolean) => void): () => void;
+  onMainFrameNavigated?(listener: (url: string) => void): () => void;
   getNetworkCapture?(): Pick<NetworkCaptureControl, "trackInflightRequests">;
 }
 
@@ -184,6 +185,8 @@ async function settlePage(
     network.reset();
     dom.reset();
   });
+  // Delta 191: a question the old document still had is lost with it.
+  const stopCommitWatch = page.onMainFrameNavigated?.(() => dom.reset());
   try {
     for (;;) {
       const now = Date.now();
@@ -206,6 +209,7 @@ async function settlePage(
     }
   } finally {
     stopNavigationWatch?.();
+    stopCommitWatch?.();
   }
 }
 
@@ -352,11 +356,15 @@ function unsettledOutcome(input: {
   };
 }
 
-/** The page's latest DOM report; one probe in flight at a time, so a busy page is not flooded. */
+/**
+ * The page's latest DOM report; one probe in flight at a time, so a busy page is not flooded. A
+ * reset leaves the running one behind, whether or not it ever answers.
+ */
 class PageDomProbe {
   private state: PageDomState | null = null;
-  private probing = false;
   private generation = 0;
+  /** The generation of the probe in flight. */
+  private probing: number | null = null;
 
   public constructor(private readonly page: SettlePage) {}
 
@@ -370,8 +378,8 @@ class PageDomProbe {
   }
 
   public poll(): void {
-    if (this.probing) return;
-    this.probing = true;
+    if (this.probing === this.generation) return;
+    this.probing = this.generation;
     void this.probe(this.generation);
   }
 
@@ -382,11 +390,11 @@ class PageDomProbe {
       state = readDomState(await this.page.executeJavaScript(SETTLE_PAGE_SCRIPT), askedAt);
     } catch {
       // A page that went away mid-probe reports nothing; the next probe asks the new one.
-    } finally {
-      this.probing = false;
     }
     // A report started before a navigation or load describes the old document.
-    if (generation === this.generation) this.state = state;
+    if (generation !== this.generation) return;
+    this.probing = null;
+    this.state = state;
   }
 }
 

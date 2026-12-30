@@ -6,6 +6,7 @@ import {
   type InputEffectPage,
   type NavigationEnd,
 } from "./input-effect.js";
+import { DocumentReplacedError } from "./replaced-document.js";
 
 // The page side of the probe runs in jsdom in aria-snapshot-script.test.ts and in Chromium in the
 // capture harness click-effect group; these cover how main combines it with host signals.
@@ -42,6 +43,28 @@ describe("observeInputEffect", () => {
       dispatched: true,
       effect: { kind: "state", attribute: "aria-expanded", value: "true" },
     });
+  });
+
+  it("sends no input when the page was replaced while the probe was armed (delta 191)", async () => {
+    let inputs = 0;
+    const page: InputEffectPage = {
+      executeJavaScript: async () => {
+        throw new DocumentReplacedError("https://example.com/next");
+      },
+    };
+
+    const observed = observeInputEffect({
+      page,
+      elementExpression: "document.body",
+      signals: {},
+      dispatch: async () => {
+        inputs += 1;
+        return true;
+      },
+    });
+
+    await expect(observed).rejects.toThrow(DocumentReplacedError);
+    expect(inputs).toBe(0);
   });
 
   it("lets a navigation the input started win over a page that never answers", async () => {
