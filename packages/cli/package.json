@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/cli",
-  "version": "0.5.208",
+  "version": "0.5.209",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "bin": {
     "daseo": "bin/daseo",
@@ -29,9 +29,9 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",
-    "@getpaseo/client": "0.5.208",
-    "@getpaseo/protocol": "0.5.208",
-    "@getpaseo/server": "0.5.208",
+    "@getpaseo/client": "0.5.209",
+    "@getpaseo/protocol": "0.5.209",
+    "@getpaseo/server": "0.5.209",
     "chalk": "^6.0.1",
     "commander": "^15.1.0",
     "mime-types": "^3.0.2",
