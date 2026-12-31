@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { ipcMain, shell } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,9 +9,13 @@ import {
   expandLocalPath,
   getSystemOpenKind,
   isAllowedExternalUrl,
+  isCoupangUrl,
   openLocalPath,
+  openWebUrl,
   registerOpenerHandlers,
 } from "./opener";
+
+vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
 vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn() },
@@ -127,6 +132,55 @@ describe("desktop opener", () => {
     expect(await openLocalPath(path.join(root, "missing.pdf"))).toBe("not-handled");
     expect(await openLocalPath(42)).toBe("not-handled");
     expect(shell.openPath).toHaveBeenCalledTimes(1);
+  });
+
+  it("knows Coupang's own hosts and nothing that only looks like them (delta 158)", () => {
+    for (const url of [
+      "https://www.coupang.com/vp/products/1",
+      "https://link.coupang.com/a/x",
+      "https://coupa.ng/x",
+    ]) {
+      expect(isCoupangUrl(url)).toBe(true);
+    }
+    for (const url of [
+      "https://www.coupang.com.evil.test/",
+      "https://mycoupang.com/",
+      "slack://channel?x=coupang.com",
+      "coupang",
+    ]) {
+      expect(isCoupangUrl(url)).toBe(false);
+    }
+  });
+
+  it("opens a Coupang link in the signed-in Chrome profile on the Mac, and like any other link when that fails", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const url = "https://www.coupang.com/vp/products/1?itemId=2&q=%EC%95%84";
+    const answer = (error: Error | null) =>
+      vi
+        .mocked(execFile)
+        .mockImplementationOnce(((
+          _file: string,
+          _args: string[],
+          done: (error: Error | null) => void,
+        ) => done(error)) as unknown as typeof execFile);
+
+    answer(null);
+    await openWebUrl(url);
+    expect(execFile).toHaveBeenCalledWith(
+      "/usr/bin/open",
+      ["-na", "Google Chrome", "--args", "--profile-directory=Default", url],
+      expect.any(Function),
+    );
+    expect(shell.openExternal).not.toHaveBeenCalled();
+
+    answer(new Error("no Chrome"));
+    await openWebUrl(url);
+    expect(shell.openExternal).toHaveBeenCalledWith(url);
+
+    vi.mocked(execFile).mockClear();
+    await openWebUrl("https://example.com/");
+    expect(execFile).not.toHaveBeenCalled();
+    platform.mockRestore();
   });
 
   it("reveals a document with a line reference instead of opening it", async () => {

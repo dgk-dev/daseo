@@ -3899,8 +3899,13 @@ history-query-worker,history-query-protocol,history-search-service,history-index
        clicked tab and, when it showed the block page (title `쿠팡!`), sent it to the Coupang home
        page and back with one AppleScript. That passed the block in cold Chrome profiles in early
        December. By 2026-12-24 every product page on the office line stayed 403 after the round
-       trip, so it only made the tab jump back and forth, and the owner asked for that to stop. The
-       link now opens in the default browser like any other.
+       trip, so it only made the tab jump back and forth, and the owner asked for that to stop.
+     - **Links clicked on the Mac go to the signed-in Chrome profile (2026-12-31).** Chrome history:
+       signed out, every product page was 403; seconds after sign-in the same page was 200 (12-24
+       09:29, 12-31 14:49), and 403 again once the sign-in had lapsed (12-28). A link otherwise lands
+       in the profile whose window was used last, and only `Default` is signed in, so `openWebUrl`
+       opens Coupang links with `--profile-directory=Default`. When that fails the link opens in the
+       default browser like any other. Key file: `packages/desktop/src/features/opener.ts`.
      - **Phone search and product links.** The Coupang app (9.5.3) takes only `link.coupang.com`
        among https links. The share link opens a list headed "고객님을 위한 상품", not the product.
        `toAndroidAppUrl` now gives the app its own links. A search page (`/np/search` on

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -171,6 +172,38 @@ export async function openLocalPath(
   return "revealed";
 }
 
+// Daseo delta 158: Coupang answers 403 on every product page of a signed-out browser and opens it
+// right after sign-in (2026-12-24 and 2026-12-31). Chrome puts a link into the profile whose window
+// was used last, and only this one is signed in, so a Coupang link names it.
+const COUPANG_CHROME_PROFILE = "Default";
+
+export function isCoupangUrl(value: string): boolean {
+  if (!/^https?:/i.test(value) || !URL.canParse(value)) {
+    return false;
+  }
+  const host = new URL(value).hostname;
+  return ["coupang.com", "coupa.ng"].some((site) => host === site || host.endsWith(`.${site}`));
+}
+
+/** Opens a web link; on the Mac a Coupang link goes to the Chrome profile that is signed in there. */
+export async function openWebUrl(url: string): Promise<void> {
+  if (process.platform === "darwin" && isCoupangUrl(url)) {
+    const args = [
+      "-na",
+      "Google Chrome",
+      "--args",
+      `--profile-directory=${COUPANG_CHROME_PROFILE}`,
+    ];
+    const failed = await new Promise<boolean>((resolve) => {
+      execFile("/usr/bin/open", [...args, new URL(url).href], (error) => resolve(error !== null));
+    });
+    if (!failed) {
+      return;
+    }
+  }
+  await shell.openExternal(url);
+}
+
 export function registerOpenerHandlers(): void {
   ipcMain.handle("paseo:opener:openLocalPath", (_event, value: unknown, options: unknown) =>
     openLocalPath(value, options),
@@ -179,6 +212,6 @@ export function registerOpenerHandlers(): void {
     if (!isAllowedExternalUrl(url)) {
       throw new Error("Unsupported external URL");
     }
-    await shell.openExternal(url);
+    await openWebUrl(url);
   });
 }
