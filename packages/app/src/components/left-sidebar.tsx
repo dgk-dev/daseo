@@ -794,7 +794,7 @@ function WorkspacesSectionHeader() {
   );
 
   return (
-    <View style={styles.workspacesSectionHeader}>
+    <View style={styles.workspacesSectionHeader} testID="sidebar-workspaces-section-header">
       <SidebarSectionRule title="workspaces" />
       <View style={styles.workspacesSectionActions}>
         <Tooltip delayDuration={300}>

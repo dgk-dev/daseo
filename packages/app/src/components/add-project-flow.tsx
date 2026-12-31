@@ -839,7 +839,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       : null;
 
   const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={isWeb ? undefined : handleBack}>
+    <Modal
+      visible
+      transparent
+      animationType={isWeb ? "none" : "fade"}
+      onRequestClose={isWeb ? undefined : handleBack}
+    >
       <View style={styles.overlay} testID="add-project-flow">
         <Pressable style={styles.backdrop} onPress={onClose} testID="add-project-flow-backdrop" />
         <View

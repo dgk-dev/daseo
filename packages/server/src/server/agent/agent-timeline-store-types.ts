@@ -25,6 +25,11 @@ export interface AgentTimelineFetchOptions {
    * - 0: all rows in the selected window
    */
   limit?: number;
+  /**
+   * The caller needs the rows once. A durable store that has to read them from disk for this does
+   * not keep them in memory; rows it already holds, or that another reader wants kept, stay.
+   */
+  transient?: boolean;
 }
 
 export interface AgentTimelineWindow {

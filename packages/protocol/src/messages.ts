@@ -1778,6 +1778,11 @@ export const FetchAgentTimelineRequestMessageSchema = z.object({
   projection: z.enum(["projected", "canonical"]).optional(),
   // Allow the client to merge this bounded page outside its contiguous loaded range.
   mergeWindow: z.boolean().optional(),
+  // When more than one `after` page is newer than the cursor, answer the latest tail with
+  // `reset: true` instead of the oldest missing page. Older daemons ignore it.
+  overflow: z.enum(["tail"]).optional(),
+  // The chat is not on screen: never start its agent for this page.
+  background: z.boolean().optional(),
 });
 
 export const AgentTimelineListPromptsRequestMessageSchema = z.object({
@@ -3731,6 +3736,9 @@ export const ServerInfoStatusPayloadSchema = z
         forgeProviders: z.boolean().optional(),
         // COMPAT(selectiveAgentTimeline): added in v0.1.106, remove after 2027-01-12.
         selectiveAgentTimeline: z.boolean().optional(),
+        // COMPAT(backgroundTimelineFetch): added in v0.5.211, remove gate after 2027-07-01.
+        // An older daemon ignores `background` and would start the agent of an uncached chat.
+        backgroundTimelineFetch: z.boolean().optional(),
         // COMPAT(canonicalSubmittedPrompts): added in v0.2.6, remove gate after 2027-01-30.
         canonicalSubmittedPrompts: z.boolean().optional(),
         // COMPAT(durableCommandReceipts): added in v0.5.0, remove after 2027-02-18.

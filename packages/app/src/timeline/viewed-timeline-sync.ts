@@ -1,6 +1,8 @@
+import { createBackgroundTimelineFill, type BackgroundFillChat } from "./background-timeline-fill";
 import {
+  planTimelineBackgroundFill,
   planTimelineCatchUpAfter,
-  planTimelineResumeFetch,
+  planTimelineLatestFetch,
   planTimelineTailFetch,
   type ProjectedTimelineForwardFetchPlan,
 } from "./timeline-sync-plan";
@@ -15,13 +17,20 @@ interface ViewedTimelineSyncPorts {
   initialConnected: boolean;
   /** The host runtime's connection epoch when the sync is created; see `setConnected`. */
   initialConnectionEpoch?: number;
+  /**
+   * Sends before it returns: the page requests issued right after it must follow it on the same
+   * socket, because the daemon installs the subscription before it reads the next message.
+   */
   setSubscription(agentIds: string[]): Promise<void>;
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
+    options?: { mayApply?: () => boolean },
   ): Promise<TimelinePageResult>;
   fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
+  /** Open chats most recently active first; empty when the daemon cannot fill in background. */
+  listFillableChats?(): BackgroundFillChat[];
   reportError(error: unknown): void;
   schedule(task: () => void, delayMs: number): () => void;
   /** Daseo delta 140: each subscription and catch-up step, for the return breadcrumbs. */
@@ -38,6 +47,12 @@ export type ViewedTimelineSyncTraceEvent =
   | { type: "subscription-acked"; agentIds: string[] }
   | { type: "subscription-failed"; agentIds: string[] }
   | { type: "catch-up-start"; agentId: string; request: ProjectedTimelineForwardFetchPlan }
+  | { type: "background-fill-start"; agentId: string; request: ProjectedTimelineForwardFetchPlan }
+  | {
+      type: "background-fill-finish";
+      agentId: string;
+      endCursor: { epoch: string; seq: number } | null;
+    }
   | {
       type: "catch-up-finish";
       agentId: string;
@@ -65,6 +80,8 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
    */
   setConnected(connected: boolean, connectionEpoch?: number): void;
   setDeliveryMode(mode: TimelineDeliveryMode): void;
+  /** The host's agents changed: a hidden chat may have finished. */
+  notifyAgentsChanged(): void;
   recoverGap(agentId: string, cursor: { epoch: string; endSeq: number }): void;
   dispose(): void;
 }
@@ -136,8 +153,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const sources = new Map<string, string[]>();
   const catchUps = new Map<string, CatchUpState>();
   const catchUpGenerations = new Map<string, number>();
-  // Authoritative fetch owed but not runnable yet: disconnected, unacknowledged, or parked.
-  // Acknowledgement and tail completion are the only drain points.
+  // Authoritative fetch owed but not runnable yet: disconnected, not subscribed, or parked.
+  // Sending the subscription and tail completion are the only drain points.
   const pendingCatchUps = new Map<string, ProjectedTimelineForwardFetchPlan>();
   const visibilityCatchUpPending = new Set<string>();
   const visibilityCatchUpErrors = new Set<string>();
@@ -152,6 +169,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   let disposed = false;
   let desired: string[] = [];
   let acknowledged: string[] = [];
+  // What the daemon was last told on this transport. It installs a subscription before it reads
+  // the next message, so a page requested behind the subscription misses nothing: any later row
+  // arrives live. Waiting for the answer would cost a round trip before the first row.
+  let subscribed: string[] = [];
   let membershipGeneration = 0;
   // Bumped when a transport ends. The daemon keeps subscriptions per socket, so an answer to a
   // request from before says nothing about the current one.
@@ -183,14 +204,32 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return desiredAgentIds;
   };
 
-  const isAcknowledged = (agentId: string) => acknowledged.includes(agentId);
+  const isSubscribed = (agentId: string) => subscribed.includes(agentId);
   const isDesired = (agentId: string) => desired.includes(agentId);
   const ownsCatchUp = (agentId: string, generation: number) =>
     !disposed &&
     connected &&
     isDesired(agentId) &&
-    isAcknowledged(agentId) &&
+    isSubscribed(agentId) &&
     catchUps.get(agentId)?.generation === generation;
+
+  // The page goes through the same store path as a catch-up, so both only ever move a chat forward.
+  const backgroundFill = createBackgroundTimelineFill({
+    listChats: () => ports.listFillableChats?.() ?? [],
+    canFill: () =>
+      active &&
+      connected &&
+      deliveryMode === "selective" &&
+      visibleAgentIds().every((agentId) => catchUps.get(agentId)?.status === "complete"),
+    isSubscribed: isDesired,
+    fill: async (agentId, mayApply) => {
+      const request = planTimelineBackgroundFill(ports.readCursor(agentId));
+      ports.trace?.({ type: "background-fill-start", agentId, request });
+      const page = await ports.fetchPage(agentId, request, { mayApply });
+      ports.trace?.({ type: "background-fill-finish", agentId, endCursor: page.endCursor });
+    },
+    schedule: (task, delayMs) => ports.schedule(task, delayMs),
+  });
 
   const notifyListeners = () => {
     for (const listener of listeners) listener();
@@ -227,6 +266,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     endCursor: { epoch: string; seq: number } | null,
   ) => {
     catchUps.set(agentId, { generation, status: "complete" });
+    backgroundFill.noteCurrent(agentId);
     ports.trace?.({ type: "catch-up-finish", agentId, outcome: "complete", endCursor });
     const pendingCatchUp = pendingCatchUps.get(agentId);
     if (pendingCatchUp) {
@@ -234,6 +274,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       return;
     }
     setVisibilityCatchUpReady(agentId);
+    backgroundFill.request();
   };
 
   const fetchUntilCurrent = async (
@@ -308,11 +349,11 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     } = {},
   ) => {
     const { request, supersede = false } = options;
-    if (!connected || !isDesired(agentId) || !isAcknowledged(agentId)) {
+    if (!connected || !isDesired(agentId) || !isSubscribed(agentId)) {
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
-    const nextRequest = request ?? planTimelineResumeFetch(ports.readCursor(agentId));
+    const nextRequest = request ?? planTimelineLatestFetch(ports.readCursor(agentId));
     const current = catchUps.get(agentId);
     const decision = decideCatchUp({ current, request: nextRequest, supersede });
     if (decision === "keep-and-park") {
@@ -343,14 +384,43 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     );
   };
 
-  const startAcknowledgedCatchUps = () => {
-    for (const agentId of acknowledged) {
+  const startSubscribedCatchUps = () => {
+    for (const agentId of subscribed) {
       const pendingCatchUp = pendingCatchUps.get(agentId);
       startCatchUp(agentId, {
         request: pendingCatchUp,
         supersede: Boolean(pendingCatchUp),
       });
     }
+  };
+
+  const handleMembershipFailure = (requested: string[], generation: number, error: unknown) => {
+    ports.trace?.({ type: "subscription-failed", agentIds: requested });
+    membershipNeedsRetry = true;
+    // Pages sent behind the failed subscription prove nothing about rows that came after them.
+    subscribed = acknowledged;
+    for (const agentId of requested) {
+      if (acknowledged.includes(agentId)) continue;
+      cancelCatchUp(agentId);
+      if (isDesired(agentId)) visibilityCatchUpPending.add(agentId);
+    }
+    setVisibilityCatchUpError(requested);
+    cancelMembershipRetry?.();
+    const nextRetryDelayMs = getNextRetryDelayMs(membershipRetryDelayMs);
+    cancelMembershipRetry = ports.schedule(() => {
+      cancelMembershipRetry = null;
+      if (
+        disposed ||
+        !connected ||
+        membershipGeneration !== generation ||
+        !sameAgentIds(desired, requested)
+      ) {
+        return;
+      }
+      void reconcileMembership();
+    }, nextRetryDelayMs);
+    membershipRetryDelayMs = nextRetryDelayMs;
+    ports.reportError(error);
   };
 
   const reconcileLatestMembership = async (): Promise<void> => {
@@ -362,28 +432,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     membershipNeedsRetry = false;
     ports.trace?.({ type: "subscription-sent", agentIds: requested });
     try {
-      await ports.setSubscription(requested);
+      const answer = ports.setSubscription(requested);
+      subscribed = requested;
+      startSubscribedCatchUps();
+      await answer;
     } catch (error) {
       if (transport !== transportGeneration) return;
-      ports.trace?.({ type: "subscription-failed", agentIds: requested });
-      membershipNeedsRetry = true;
-      setVisibilityCatchUpError(requested);
-      cancelMembershipRetry?.();
-      const nextRetryDelayMs = getNextRetryDelayMs(membershipRetryDelayMs);
-      cancelMembershipRetry = ports.schedule(() => {
-        cancelMembershipRetry = null;
-        if (
-          disposed ||
-          !connected ||
-          membershipGeneration !== generation ||
-          !sameAgentIds(desired, requested)
-        ) {
-          return;
-        }
-        void reconcileMembership();
-      }, nextRetryDelayMs);
-      membershipRetryDelayMs = nextRetryDelayMs;
-      ports.reportError(error);
+      handleMembershipFailure(requested, generation, error);
       return;
     }
     if (transport !== transportGeneration) return;
@@ -397,7 +452,6 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       await reconcileLatestMembership();
       return;
     }
-    startAcknowledgedCatchUps();
     if (!sameAgentIds(desired, acknowledged)) await reconcileLatestMembership();
   };
 
@@ -468,6 +522,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
     for (const agentId of desired) {
       if (!nextDesired.includes(agentId)) {
+        if (catchUps.get(agentId)?.status === "complete") backgroundFill.noteCurrent(agentId);
         cancelCatchUp(agentId);
         visibilityCatchUpPending.delete(agentId);
         visibilityCatchUpErrors.delete(agentId);
@@ -488,7 +543,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     notifyListeners();
     if (deliveryMode === "legacy") {
       acknowledged = connected ? desired : [];
-      if (connected) startAcknowledgedCatchUps();
+      subscribed = acknowledged;
+      if (connected) startSubscribedCatchUps();
       return;
     }
     void reconcileMembership();
@@ -504,8 +560,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     cancelMembershipRetry = null;
     membershipRetryDelayMs = undefined;
     acknowledged = [];
+    subscribed = [];
     membershipGeneration += 1;
     for (const agentId of desired) cancelCatchUp(agentId);
+    backgroundFill.reset();
   };
 
   const markConnected = () => {
@@ -513,10 +571,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     membershipGeneration += 1;
     if (deliveryMode === "legacy") {
       acknowledged = desired;
-      startAcknowledgedCatchUps();
+      subscribed = desired;
+      startSubscribedCatchUps();
     } else {
       void reconcileMembership();
     }
+    backgroundFill.request();
   };
 
   const publishVisibleMembership = () => {
@@ -547,11 +607,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (normalized.length === 0) sources.delete(sourceId);
       else sources.set(sourceId, normalized);
       publishVisibleMembership();
+      backgroundFill.request();
     },
     setActive(nextActive) {
       if (active === nextActive) return;
       active = nextActive;
       publishVisibleMembership();
+      backgroundFill.request();
     },
     setConnected(nextConnected, nextConnectionEpoch) {
       const transportReplaced =
@@ -593,9 +655,14 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       manualRetries.clear();
       for (const agentId of desired) visibilityCatchUpPending.add(agentId);
       acknowledged = deliveryMode === "legacy" && connected ? desired : [];
+      subscribed = acknowledged;
       notifyListeners();
       if (deliveryMode === "selective" && connected) void reconcileMembership();
-      else if (connected) startAcknowledgedCatchUps();
+      else if (connected) startSubscribedCatchUps();
+      backgroundFill.request();
+    },
+    notifyAgentsChanged() {
+      backgroundFill.request();
     },
     recoverGap(agentId, cursor) {
       if (!isDesired(agentId)) return;
@@ -606,6 +673,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     },
     dispose() {
       disposed = true;
+      backgroundFill.dispose();
       cancelMembershipRetry?.();
       cancelMembershipRetry = null;
       membershipNeedsRetry = false;
@@ -615,6 +683,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       for (const agentId of desired) cancelCatchUp(agentId);
       desired = [];
       acknowledged = [];
+      subscribed = [];
       recentlyViewedAgentIds = [];
       visibilityCatchUpPending.clear();
       visibilityCatchUpErrors.clear();

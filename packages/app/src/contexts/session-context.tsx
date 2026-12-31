@@ -23,6 +23,8 @@ import {
   isTimelineResumeSnapshotAuthoritative,
   planTimelineTailFetch,
 } from "@/timeline/timeline-sync-plan";
+import type { BackgroundFillChat } from "@/timeline/background-timeline-fill";
+import { mayApplyTimelinePage } from "@/timeline/fetch-agent-timeline-once";
 import {
   createViewedTimelineSync,
   type TimelineDeliveryMode,
@@ -134,6 +136,30 @@ interface BufferedAudioChunk {
   audio: string;
   format: string;
   id: string;
+}
+
+/**
+ * Chats a person may press next, most recently active first: agents they started, and any other
+ * agent they opened before. Subagents nobody opened are left out; a busy host has hundreds.
+ */
+function listOpenChats(serverId: string): BackgroundFillChat[] {
+  const { sessions, agentLastActivity } = useSessionStore.getState();
+  const session = sessions[serverId];
+  if (!session) return [];
+  const activityAt = (agent: { id: string; lastActivityAt: Date }) =>
+    (agentLastActivity.get(agent.id) ?? agent.lastActivityAt).getTime();
+  return [...session.agents.values()]
+    .filter(
+      (agent) =>
+        !agent.archivedAt &&
+        (!agent.parentAgentId || selectAgentTimelineState(session, agent.id).status !== "cold"),
+    )
+    .sort((left, right) => activityAt(right) - activityAt(left))
+    .map((agent) => ({
+      agentId: agent.id,
+      freshness: `${agent.status}:${agent.updatedAt.getTime()}`,
+      running: agent.status === "running" || agent.status === "initializing",
+    }));
 }
 
 // COMPAT(selectiveAgentTimeline): added in v0.1.106, remove after 2027-01-12.
@@ -745,7 +771,11 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
           : undefined;
       },
-      fetchPage: async (agentId, request) => {
+      listFillableChats: () => {
+        if (!client.getLastServerInfoMessage()?.features?.backgroundTimelineFetch) return [];
+        return listOpenChats(serverId);
+      },
+      fetchPage: async (agentId, request, options) => {
         const session = useSessionStore.getState().sessions[serverId];
         const initKey = getInitKey(serverId, agentId);
         const shouldInitialize = selectAgentTimelineState(session, agentId).status !== "synced";
@@ -762,7 +792,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           setAgentInitializing(agentId, true);
         }
         try {
-          const page = await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, request);
+          const page = await getHostRuntimeStore().fetchAgentTimeline(
+            serverId,
+            agentId,
+            request,
+            options,
+          );
           if (shouldInitialize && getInitDeferred(initKey)) {
             refreshAgentInitializationTimeout({ key: initKey, agentId, setAgentInitializing });
           }
@@ -808,8 +843,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       if (snapshot?.client !== client) return;
       sync.setConnected(isHostRuntimeConnected(snapshot), snapshot.connectionEpoch);
     });
+    const unsubscribeAgents = useSessionStore.subscribe(
+      (state) => state.sessions[serverId]?.agents,
+      () => sync.notifyAgentsChanged(),
+    );
 
     return () => {
+      unsubscribeAgents();
       unsubscribeConnection();
       if (viewedTimelineSyncRef.current === sync) {
         viewedTimelineSyncRef.current = null;
@@ -867,6 +907,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
     const unsubAgentTimeline = client.on("fetch_agent_timeline_response", (message) => {
       if (message.type !== "fetch_agent_timeline_response") return;
+      if (!mayApplyTimelinePage(client, message.payload)) return;
       agentStreamReducerQueue.flushAgent(message.payload.agentId);
       applyTimelineResponse(message.payload);
     });

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -14,11 +14,15 @@ import {
   readBundleLines,
   listTimelineDirectory,
   readLooseRowText,
-  readRawTimelineRows,
+  readTimelineRows,
   type RawTimelineRow,
+  streamTimelineRows,
   sumAllocatedBytes,
+  type TimelineDirectoryListing,
+  type TimelineRead,
   TIMELINE_BUNDLE_FILE,
   TIMELINE_BUNDLE_TEMP_FILE,
+  TIMELINE_STATE_FILE,
 } from "./timeline-row-files.js";
 import type {
   AgentTimelineFetchOptions,
@@ -35,6 +39,8 @@ const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const COMPACTION_WRITE_CHUNK_CHARS = 1 << 20;
 /** Loose files unlinked concurrently per batch; the event loop gets a turn between batches. */
 const COMPACTION_UNLINK_BATCH = 32;
+/** Rows read back between two event-loop turns while compacting. */
+const COMPACTION_VERIFY_BATCH = 256;
 
 const PersistedTimelineStateSchema = z.object({
   version: z.literal(STORE_VERSION),
@@ -56,6 +62,12 @@ interface CachedTimelineState {
   rows: AgentTimelineRow[];
   /** Daseo delta 161: characters of the rows' JSON, the cache's size estimate. */
   textLength: number;
+}
+
+interface PendingTimelineRead {
+  promise: Promise<CachedTimelineState>;
+  /** False while every reader that joined is transient. */
+  keep: boolean;
 }
 
 interface CachedTimelineEntry {
@@ -98,7 +110,7 @@ export type TimelineCompactionResult =
       allocatedBytesBefore: number;
       allocatedBytesAfter: number;
     }
-  | { status: "skipped"; reason: "no-timeline" | "no-loose-rows" };
+  | { status: "skipped"; reason: "no-timeline" | "no-loose-rows" | "in-use" };
 
 export type TimelineExpansionResult =
   | { status: "expanded"; rows: number; looseFilesWritten: number }
@@ -115,6 +127,20 @@ export class TimelineCompactionVerifyError extends Error {
   constructor(agentId: string, detail: string) {
     super(`Timeline bundle for '${agentId}' did not read back as written: ${detail}`);
     this.name = "TimelineCompactionVerifyError";
+  }
+}
+
+interface WrittenBundle {
+  seqs: number[];
+  /** SHA-256 of the file's bytes as they were handed to the disk. */
+  digest: string;
+}
+
+/** The agent was loaded while its bundle was being written; nothing was moved yet. */
+class TimelineInUseError extends Error {
+  constructor(agentId: string) {
+    super(`Timeline of '${agentId}' came into use during compaction`);
+    this.name = "TimelineInUseError";
   }
 }
 
@@ -170,6 +196,10 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
   private readonly cache = new Map<string, CachedTimelineEntry>();
   private readonly retained = new Set<string>();
   private readonly mutationTails = new Map<string, Promise<void>>();
+  /** One disk read per agent: a page, the prompt outline, and a resume ask at the same moment. */
+  private readonly reads = new Map<string, PendingTimelineRead>();
+  /** Timelines being removed; a read that starts meanwhile waits instead of seeing half of one. */
+  private readonly removals = new Map<string, Promise<void>>();
   private readonly committedChangeListeners = new Set<(agentId: string) => void>();
   private readonly maxCachedChars: number;
   private readonly oversizedIdleMs: number;
@@ -214,7 +244,7 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     agentId: string,
     options?: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
-    const state = await this.load(agentId);
+    const state = await this.load(agentId, { transient: options?.transient === true });
     const memory = new InMemoryAgentTimelineStore();
     memory.initialize(agentId, {
       rows: state.rows,
@@ -254,11 +284,19 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     // On the agent's queue, so a compaction never reads a half-removed directory
     // and writes a bundle back into it. Removes rows.jsonl and any leftover temp.
     await this.runExclusive(agentId, async () => {
-      this.retained.delete(agentId);
-      this.cache.delete(agentId);
-      await fs.rm(this.agentDirectory(agentId), { recursive: true, force: true });
+      const removal = this.removeTimeline(agentId).finally(() => this.removals.delete(agentId));
+      this.removals.set(agentId, removal);
+      await removal;
     });
     this.notifyCommittedChange(agentId);
+  }
+
+  private async removeTimeline(agentId: string): Promise<void> {
+    // A read already in flight would cache the rows, and could write state.json back, afterwards.
+    await this.reads.get(agentId)?.promise.catch(() => undefined);
+    this.retained.delete(agentId);
+    this.cache.delete(agentId);
+    await fs.rm(this.agentDirectory(agentId), { recursive: true, force: true });
   }
 
   /**
@@ -303,6 +341,10 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
    * only then renamed over the old bundle; loose files are unlinked last. A crash
    * at any point leaves a directory every loader reads the same rows from.
    * Throws when the timeline does not load cleanly; nothing is deleted then.
+   * An agent that is loaded meanwhile (`retainAgent`) has writes waiting on this queue, so the
+   * compaction gives way: before the rename it leaves everything as it was, after it the
+   * remaining loose files stay as identical overlays for the next compaction.
+   * It also pauses while any timeline is being read from disk: somebody is opening a chat.
    */
   async compactTimeline(agentId: string): Promise<TimelineCompactionResult> {
     return this.runExclusive(agentId, () => this.compactTimelineNow(agentId));
@@ -410,9 +452,10 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     const directory = this.agentDirectory(agentId);
     const bundlePath = path.join(directory, TIMELINE_BUNDLE_FILE);
     const tempPath = path.join(directory, TIMELINE_BUNDLE_TEMP_FILE);
-    let read: Awaited<ReturnType<typeof readRawTimelineRows>>;
+    if (this.retained.has(agentId)) return { status: "skipped", reason: "in-use" };
+    let listing: TimelineDirectoryListing;
     try {
-      read = await readRawTimelineRows(directory);
+      listing = await listTimelineDirectory(directory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return { status: "skipped", reason: "no-timeline" };
@@ -420,28 +463,34 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       throw error;
     }
     await fs.rm(tempPath, { force: true });
-    if (read.looseFileNames.length === 0) return { status: "skipped", reason: "no-loose-rows" };
-    // Every row must load exactly as the store would load it before anything moves.
-    for (const entry of read.rows) this.parseStoredRow(agentId, entry);
+    if (listing.looseSeqs.length === 0) return { status: "skipped", reason: "no-loose-rows" };
 
-    const loosePaths = read.looseFileNames.map((name) => path.join(directory, name));
+    const loosePaths = listing.looseSeqs.map((seq) => path.join(directory, looseRowFileName(seq)));
     const allocatedBytesBefore = await sumAllocatedBytes(
-      read.hadBundle ? [...loosePaths, bundlePath] : loosePaths,
+      listing.hasBundle ? [...loosePaths, bundlePath] : loosePaths,
     );
+    let written: WrittenBundle;
     try {
-      await this.writeBundleTemp(tempPath, read.rows);
-      await this.verifyBundleTemp(agentId, directory, read.rows);
+      written = await this.writeBundleTemp(agentId, directory, listing);
+      await this.verifyBundleTemp(agentId, directory, written);
+      this.assertNotInUse(agentId);
       await fs.rename(tempPath, bundlePath);
     } catch (error) {
       await fs.rm(tempPath, { force: true }).catch(() => undefined);
+      if (error instanceof TimelineInUseError) return { status: "skipped", reason: "in-use" };
       throw error;
     }
     await syncDirectory(directory);
     ensurePrivateFile(bundlePath);
 
-    for (let start = 0; start < loosePaths.length; start += COMPACTION_UNLINK_BATCH) {
+    let looseFilesRemoved = 0;
+    while (looseFilesRemoved < loosePaths.length && !this.retained.has(agentId)) {
+      const batch = loosePaths.slice(
+        looseFilesRemoved,
+        looseFilesRemoved + COMPACTION_UNLINK_BATCH,
+      );
       await Promise.all(
-        loosePaths.slice(start, start + COMPACTION_UNLINK_BATCH).map(async (filePath) => {
+        batch.map(async (filePath) => {
           try {
             await fs.unlink(filePath);
           } catch (error) {
@@ -449,12 +498,13 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
           }
         }),
       );
-      await yieldToEventLoop();
+      looseFilesRemoved += batch.length;
+      await this.giveWay();
     }
     return {
       status: "compacted",
-      rows: read.rows.length,
-      looseFilesRemoved: loosePaths.length,
+      rows: written.seqs.length,
+      looseFilesRemoved,
       allocatedBytesBefore,
       allocatedBytesAfter: allocatedBytes(await fs.stat(bundlePath)),
     };
@@ -463,9 +513,9 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
   private async expandTimelineNow(agentId: string): Promise<TimelineExpansionResult> {
     const directory = this.agentDirectory(agentId);
     const bundlePath = path.join(directory, TIMELINE_BUNDLE_FILE);
-    let read: Awaited<ReturnType<typeof readRawTimelineRows>>;
+    let read: TimelineRead<RawTimelineRow>;
     try {
-      read = await readRawTimelineRows(directory);
+      read = await readTimelineRows(directory, (row) => row);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return { status: "skipped", reason: "no-timeline" };
@@ -520,48 +570,88 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     }
   }
 
-  private async writeBundleTemp(tempPath: string, rows: readonly RawTimelineRow[]): Promise<void> {
-    const handle = await fs.open(tempPath, "w", 0o600);
+  /** An event-loop turn, and as long as some timeline is being read from disk, that read's time. */
+  private async giveWay(): Promise<void> {
+    await yieldToEventLoop();
+    await this.waitForReads();
+  }
+
+  /** Reads never wait for a compaction, so this cannot deadlock. */
+  private async waitForReads(): Promise<void> {
+    while (this.reads.size > 0) {
+      await Promise.allSettled([...this.reads.values()].map((read) => read.promise));
+    }
+  }
+
+  private assertNotInUse(agentId: string): void {
+    if (this.retained.has(agentId)) throw new TimelineInUseError(agentId);
+  }
+
+  /**
+   * Streams bundle and loose rows into the temp bundle. Every row must load exactly as the store
+   * would load it before anything moves; one that does not fails the whole compaction.
+   */
+  private async writeBundleTemp(
+    agentId: string,
+    directory: string,
+    listing: TimelineDirectoryListing,
+  ): Promise<WrittenBundle> {
+    const digest = createHash("sha256");
+    const seqs: number[] = [];
+    const handle = await fs.open(path.join(directory, TIMELINE_BUNDLE_TEMP_FILE), "w", 0o600);
     try {
       let chunk: string[] = [];
       let chunkChars = 0;
-      for (const row of rows) {
+      const flush = async () => {
+        const text = chunk.join("");
+        chunk = [];
+        chunkChars = 0;
+        digest.update(text, "utf8");
+        await handle.appendFile(text, "utf8");
+      };
+      for await (const row of streamTimelineRows(directory, listing, () => this.giveWay())) {
+        this.assertNotInUse(agentId);
+        this.parseStoredRow(agentId, row);
         const line = `${JSON.stringify(row.raw)}\n`;
         chunk.push(line);
         chunkChars += line.length;
-        if (chunkChars >= COMPACTION_WRITE_CHUNK_CHARS) {
-          await handle.appendFile(chunk.join(""), "utf8");
-          chunk = [];
-          chunkChars = 0;
-        }
+        seqs.push(row.seq);
+        if (chunkChars >= COMPACTION_WRITE_CHUNK_CHARS) await flush();
       }
-      if (chunk.length > 0) await handle.appendFile(chunk.join(""), "utf8");
+      await flush();
       await handle.sync();
     } finally {
       await handle.close();
     }
+    return { seqs, digest: digest.digest("hex") };
   }
 
   /** Reads the temp bundle back from disk: same seqs, same order, byte-identical rows. */
   private async verifyBundleTemp(
     agentId: string,
     directory: string,
-    rows: readonly RawTimelineRow[],
+    written: WrittenBundle,
   ): Promise<void> {
+    const digest = createHash("sha256");
     let index = 0;
     for await (const line of readBundleLines(directory, TIMELINE_BUNDLE_TEMP_FILE)) {
-      const expected = rows[index];
-      if (!expected || expected.seq !== line.seq) {
+      if (index % COMPACTION_VERIFY_BATCH === 0) await this.giveWay();
+      this.assertNotInUse(agentId);
+      if (written.seqs[index] !== line.seq) {
         throw new TimelineCompactionVerifyError(agentId, `unexpected seq ${line.seq}`);
       }
-      if (line.text !== JSON.stringify(expected.raw)) {
-        throw new TimelineCompactionVerifyError(agentId, `row ${line.seq} differs`);
-      }
       JSON.parse(line.text);
+      digest.update(line.text, "utf8").update("\n");
       index += 1;
     }
-    if (index !== rows.length) {
-      throw new TimelineCompactionVerifyError(agentId, `${index} of ${rows.length} rows read back`);
+    if (index !== written.seqs.length) {
+      throw new TimelineCompactionVerifyError(
+        agentId,
+        `${index} of ${written.seqs.length} rows read back`,
+      );
+    }
+    if (digest.digest("hex") !== written.digest) {
+      throw new TimelineCompactionVerifyError(agentId, "its bytes differ from what was written");
     }
   }
 
@@ -577,7 +667,10 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
     return row;
   }
 
-  private async load(agentId: string): Promise<CachedTimelineState> {
+  private async load(
+    agentId: string,
+    options: { transient: boolean } = { transient: false },
+  ): Promise<CachedTimelineState> {
     assertSafeAgentId(agentId);
     const cached = this.cache.get(agentId);
     if (cached) {
@@ -585,13 +678,44 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       return cached.state;
     }
 
+    const pending = this.reads.get(agentId);
+    if (pending) {
+      pending.keep ||= !options.transient;
+      return pending.promise;
+    }
+    const promise = this.readFromDisk(agentId).then(
+      (state) => {
+        // In one step with the end of the read: a write that joined it asked to keep the state and
+        // finds it cached; one that comes later must not get a state nobody else can see.
+        const keep = this.reads.get(agentId)?.keep === true || this.retained.has(agentId);
+        this.reads.delete(agentId);
+        if (keep) {
+          this.cache.set(agentId, { state, lastUsedAt: this.now() });
+          this.evictOverBudget();
+        }
+        return state;
+      },
+      (error: unknown) => {
+        this.reads.delete(agentId);
+        throw error;
+      },
+    );
+    this.reads.set(agentId, { promise, keep: !options.transient });
+    return promise;
+  }
+
+  /**
+   * Every write of this agent loads first, so it joins this read and starts after it: the rows
+   * cannot change underneath, except by a compaction, which `readTimelineRows` allows for.
+   */
+  private async readFromDisk(agentId: string): Promise<CachedTimelineState> {
+    await this.removals.get(agentId);
     const directory = this.agentDirectory(agentId);
     ensurePrivateDirectory(directory);
     // Bundle plus loose overlay, one row per seq by construction.
-    const read = await readRawTimelineRows(directory);
-    const rows = read.rows.map((entry) => this.parseStoredRow(agentId, entry));
-    let textLength = 0;
-    for (const entry of read.rows) textLength += entry.textLength;
+    const { rows, textLength } = await readTimelineRows(directory, (row) =>
+      this.parseStoredRow(agentId, row),
+    );
 
     const persisted = await this.readState(agentId);
     const minimumNextSeq = (rows.at(-1)?.seq ?? 0) + 1;
@@ -601,8 +725,7 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
       rows,
       textLength,
     };
-    this.cache.set(agentId, { state, lastUsedAt: this.now() });
-    this.evictOverBudget();
+    // Before the read ends: a mutation that found the state cached could write state.json first.
     if (!persisted || persisted.nextSeq !== state.nextSeq) {
       await this.writeState(agentId, state);
     }
@@ -687,6 +810,6 @@ export class FileBackedAgentTimelineStore implements AgentTimelineStore {
   }
 
   private statePath(agentId: string): string {
-    return path.join(this.agentDirectory(agentId), "state.json");
+    return path.join(this.agentDirectory(agentId), TIMELINE_STATE_FILE);
   }
 }

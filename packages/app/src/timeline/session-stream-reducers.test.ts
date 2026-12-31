@@ -576,6 +576,74 @@ describe("processTimelineResponse", () => {
     expect(result.head).toEqual([{ ...liveAssistant, text: "Live" }, submitted]);
   });
 
+  it("an overflow tail overtaken by a later page moves neither rows nor cursor back", () => {
+    const rows = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) =>
+        makeTimelineEntry(from + index, `row ${from + index}`, "user_message"),
+      );
+    const overflowTail = (from: number, to: number) => ({
+      ...baseTimelineInput.payload,
+      reset: true,
+      staleCursor: false,
+      gap: false,
+      hasOlder: true,
+      window: { minSeq: 1, maxSeq: to, nextSeq: to + 1 },
+      startCursor: { seq: from },
+      endCursor: { seq: to },
+      entries: rows(from, to),
+    });
+    const current = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 10 },
+      payload: overflowTail(81, 120),
+    });
+    expect(current.cursor).toEqual({ epoch: "epoch-1", startSeq: 81, endSeq: 120 });
+
+    for (const [from, to] of [
+      [61, 100],
+      [81, 120],
+    ]) {
+      const late = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: current.tail,
+        currentHead: current.head,
+        currentCursor: current.cursor ?? undefined,
+        payload: overflowTail(from, to),
+      });
+      expect(late.commit).toBe("discard");
+      expect(late.cursor).toEqual(current.cursor);
+      expect(late.tail).toBe(current.tail);
+    }
+
+    // A reset the daemon asks for still replaces the chat, however short it is.
+    const rewound = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: current.tail,
+      currentHead: current.head,
+      currentCursor: current.cursor ?? undefined,
+      payload: { ...overflowTail(1, 5), gap: true },
+    });
+    expect(rewound.cursor).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 5 });
+  });
+
+  it("a late plain page that ends before the chat does changes nothing", () => {
+    const currentCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 50 };
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [makeAssistantItem("latest", "latest")],
+      currentCursor,
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 41 },
+        endCursor: { seq: 45 },
+        entries: [makeTimelineEntry(41, "older", "user_message")],
+      },
+    });
+    expect(result.cursor).toEqual(currentCursor);
+    expect(result.cursorChanged).toBe(false);
+    expect(result.tail).toHaveLength(1);
+  });
+
   it("preserves newer live head items when canonical replacement ends in a tool call", () => {
     const liveThought: StreamItem = {
       kind: "thought",

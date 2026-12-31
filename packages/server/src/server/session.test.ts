@@ -6183,6 +6183,8 @@ describe("opening an unloaded agent answers from its committed timeline", () => 
   async function createUnloadedAgent(input: {
     withHistory: boolean;
     extraItems?: AgentTimelineItem[];
+    /** Runs before the session is created, so spies on the manager are what it talks to. */
+    prepareManager?: (manager: AgentManager) => void;
   }) {
     const root = mkdtempSync(join(tmpdir(), "session-durable-first-open-"));
     tempDirs.push(root);
@@ -6250,6 +6252,7 @@ describe("opening an unloaded agent answers from its committed timeline", () => 
     );
     const providers = createProviderSnapshotManagerStub();
     providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+    input.prepareManager?.(manager);
     const session = createSessionForTest({
       messages,
       agentManager: bindMethods(manager),
@@ -6426,6 +6429,151 @@ describe("opening an unloaded agent answers from its committed timeline", () => 
     await settle();
     expect(resumeCalls).toEqual([]);
     expect(manager.getAgent(AGENT_ID)).toBeNull();
+  });
+
+  function longHistory(count: number): AgentTimelineItem[] {
+    return Array.from({ length: count }, (_, index) =>
+      index % 2 === 0
+        ? { type: "user_message" as const, text: `question ${index}` }
+        : { type: "assistant_message" as const, text: `answer ${index}` },
+    );
+  }
+
+  test("an overflowing catch-up answers the latest tail once, for a stored and a live agent", async () => {
+    const { session, manager, messages, before, resumeCalls } = await createUnloadedAgent({
+      withHistory: false,
+      extraItems: longHistory(100),
+    });
+    const request = {
+      type: "fetch_agent_timeline_request" as const,
+      agentId: AGENT_ID,
+      direction: "after" as const,
+      cursor: { epoch: before.epoch, seq: 20 },
+      limit: 40,
+    };
+    const ask = async (extra: { requestId: string; overflow?: "tail"; seq?: number }) => {
+      messages.length = 0;
+      const { seq, ...rest } = extra;
+      await session.handleMessage({
+        ...request,
+        ...rest,
+        cursor: { epoch: before.epoch, seq: seq ?? 20 },
+      });
+      const payload = findResponse(messages, "fetch_agent_timeline_response")!.payload;
+      return {
+        start: payload.startCursor?.seq,
+        end: payload.endCursor?.seq,
+        reset: payload.reset,
+        hasNewer: payload.hasNewer,
+        hasOlder: payload.hasOlder,
+        entries: payload.entries.length,
+      };
+    };
+    const oldestMissing = {
+      start: 21,
+      end: 60,
+      reset: false,
+      hasNewer: true,
+      hasOlder: true,
+      entries: 40,
+    };
+    const latest = {
+      start: 61,
+      end: 100,
+      reset: true,
+      hasNewer: false,
+      hasOlder: true,
+      entries: 40,
+    };
+    const within = { start: 71, end: 100, reset: false, hasNewer: false, hasOlder: true };
+
+    for (const state of ["stored", "live"]) {
+      if (state === "live") {
+        await session.handleMessage(heartbeat(AGENT_ID, true));
+        await vi.waitFor(() => expect(manager.getAgent(AGENT_ID)?.lifecycle).toBe("idle"));
+      }
+      expect(await ask({ requestId: `${state}-old-client` })).toEqual(oldestMissing);
+      expect(await ask({ requestId: `${state}-overflow`, overflow: "tail" })).toEqual(latest);
+      expect(
+        await ask({ requestId: `${state}-one-page`, overflow: "tail", seq: 70 }),
+      ).toMatchObject(within);
+      if (state === "stored") expect(resumeCalls).toEqual([]);
+    }
+  });
+
+  test("a background page never loads the agent, with a stored timeline or without one", async () => {
+    const stored = await createUnloadedAgent({ withHistory: true });
+    await stored.session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "background-tail",
+      agentId: AGENT_ID,
+      direction: "tail",
+      limit: 40,
+      background: true,
+    });
+    const page = findResponse(stored.messages, "fetch_agent_timeline_response");
+    expect(page?.payload.entries.map((entry) => entry.item)).toEqual(
+      stored.before.rows.map((row) => row.item),
+    );
+    await settle();
+    expect(stored.manager.getMetricsSnapshot().timelineStats.durableCache).toMatchObject({
+      cachedAgents: 0,
+    });
+    expect(stored.resumeCalls).toEqual([]);
+    expect(stored.manager.getAgent(AGENT_ID)).toBeNull();
+
+    const empty = await createUnloadedAgent({ withHistory: false });
+    await empty.session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "background-empty",
+      agentId: AGENT_ID,
+      direction: "tail",
+      limit: 40,
+      background: true,
+    });
+    await settle();
+    expect(findResponse(empty.messages, "fetch_agent_timeline_response")?.payload.error).toContain(
+      "is not loaded",
+    );
+    expect(empty.resumeCalls).toEqual([]);
+    expect(empty.manager.getAgent(AGENT_ID)).toBeNull();
+  });
+
+  test("an agent that loads and writes while its stored timeline is read answers from memory", async () => {
+    const { session, messages, before } = await createUnloadedAgent({
+      withHistory: true,
+      prepareManager: (manager) => {
+        const readStored = manager.loadCommittedTimeline.bind(manager);
+        vi.spyOn(manager, "loadCommittedTimeline").mockImplementation(async (agentId) => {
+          const timeline = await readStored(agentId);
+          await manager.resumeAgentFromPersistence(
+            { provider: "codex", sessionId: "resumed" },
+            { cwd: tmpdir() },
+            agentId,
+          );
+          await manager.appendTimelineItem(agentId, {
+            type: "user_message",
+            text: "sent meanwhile",
+          });
+          return timeline;
+        });
+      },
+    });
+
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "during-load",
+      agentId: AGENT_ID,
+      direction: "after",
+      cursor: { epoch: before.epoch, seq: 4 },
+      limit: 40,
+    });
+
+    expect(
+      findResponse(messages, "fetch_agent_timeline_response")?.payload.entries.map(
+        (entry) => entry.item,
+      ),
+    ).toMatchObject([{ type: "user_message", text: "sent meanwhile" }]);
   });
 
   test("the focused agent of a visible client loads once per focus", async () => {

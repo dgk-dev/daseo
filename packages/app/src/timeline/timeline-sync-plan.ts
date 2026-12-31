@@ -9,6 +9,7 @@ export interface ProjectedTimelineTailFetchPlan {
   direction: "tail";
   limit: number;
   projection: "projected";
+  background?: true;
 }
 
 export interface ProjectedTimelineAfterFetchPlan {
@@ -16,6 +17,8 @@ export interface ProjectedTimelineAfterFetchPlan {
   cursor: TimelineSyncCursor;
   limit: number;
   projection: "projected";
+  overflow?: "tail";
+  background?: true;
 }
 
 export interface ProjectedTimelineBeforeFetchPlan {
@@ -57,6 +60,20 @@ export function planTimelineResumeFetch(
   return range
     ? planTimelineCatchUpAfter({ epoch: range.epoch, seq: range.endSeq })
     : planTimelineTailFetch();
+}
+
+/** Reaches the latest rows in one answer however far behind the chat is. */
+export function planTimelineLatestFetch(
+  range: { epoch: string; endSeq: number } | null | undefined,
+): ProjectedTimelineForwardFetchPlan {
+  const plan = planTimelineResumeFetch(range);
+  return plan.direction === "after" ? { ...plan, overflow: "tail" } : plan;
+}
+
+export function planTimelineBackgroundFill(
+  range: { epoch: string; endSeq: number } | null | undefined,
+): ProjectedTimelineForwardFetchPlan {
+  return { ...planTimelineLatestFetch(range), background: true };
 }
 
 export function planTimelineOlderFetch(cursor: TimelineSyncCursor) {

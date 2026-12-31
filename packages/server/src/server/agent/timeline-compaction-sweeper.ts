@@ -4,21 +4,33 @@ import type { TimelineCompactionResult } from "./file-backed-agent-timeline-stor
 import {
   listTimelineDirectory,
   looseRowFileName,
+  readTimelineNextSeq,
   sumAllocatedBytes,
 } from "./timeline-row-files.js";
 
 /**
- * Daseo delta 146: compacts archived agents' timelines in the background, one
- * agent at a time with a pause between agents, so millions of unlinks never
- * hold the daemon. Off unless PASEO_TIMELINE_COMPACTION turns it on; each run
- * stops after `maxAgentsPerRun` agents, oldest archive first.
+ * Daseo delta 146: compacts the timelines of agents that are not loaded in the
+ * background, one agent at a time with a pause between agents, so millions of
+ * unlinks never hold the daemon. Off unless PASEO_TIMELINE_COMPACTION turns it on.
+ *
+ * Two ways in, one queue: `requestCompaction` right after an agent leaves memory,
+ * so its next open reads one file instead of thousands, and a periodic run that
+ * picks up what a daemon restart left loose. A run stops after `maxAgentsPerRun`
+ * agents: unarchived agents first, latest activity first, because they are the
+ * ones somebody opens; then archived ones, oldest archive first.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** An agent archived more recently than this is left as it is. */
 export const TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS = 7 * DAY_MS;
-/** Fewer loose rows than this is not worth a bundle rewrite. */
+/** Fewer loose rows than this is not worth a bundle rewrite (an archived agent writes no more). */
 export const TIMELINE_COMPACTION_MIN_LOOSE_FILES = 2;
+/**
+ * An unarchived agent keeps writing, and each compaction rewrites its whole bundle, so it waits
+ * until the loose rows are worth it: this many, and this share of the timeline.
+ */
+export const TIMELINE_COMPACTION_MIN_LIVE_LOOSE_ROWS = 64;
+export const TIMELINE_COMPACTION_MIN_LIVE_LOOSE_SHARE = 0.05;
 /** Startup (providers, relay, History search's first pass) settles before the first run. */
 export const TIMELINE_COMPACTION_START_DELAY_MS = 5 * 60 * 1000;
 const DEFAULT_PAUSE_BETWEEN_AGENTS_MS = 250;
@@ -35,6 +47,7 @@ export interface TimelineCompactionSettings {
 export interface CompactionAgentRecord {
   id: string;
   archivedAt?: string | null;
+  updatedAt?: string;
 }
 
 export interface TimelineCompactionRunSummary {
@@ -77,6 +90,11 @@ export class TimelineCompactionSweeper {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<TimelineCompactionRunSummary> | null = null;
   private stopped = false;
+  /** Agents that left memory and wait for their turn, in that order. */
+  private readonly requested = new Set<string>();
+  private draining: Promise<void> | null = null;
+  /** One agent at a time across the periodic run and the requests, pause included. */
+  private turnTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: TimelineCompactionSweeperOptions) {
     this.logger = options.logger.child({ module: "timeline-compaction" });
@@ -89,12 +107,57 @@ export class TimelineCompactionSweeper {
     this.schedule(options.delayMs ?? TIMELINE_COMPACTION_START_DELAY_MS);
   }
 
-  /** Waits for the agent in progress to finish; no further agent starts. */
+  /** No further agent starts from the call on; resolves when the one in progress is done. */
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    await this.running?.catch(() => undefined);
+    this.requested.clear();
+    await Promise.all([this.running?.catch(() => undefined), this.draining]);
+  }
+
+  /** The agent left memory. Compacts it when its turn comes, if it still qualifies then. */
+  requestCompaction(agentId: string): void {
+    if (this.stopped || this.options.settings.mode !== "compact") return;
+    this.requested.add(agentId);
+    this.draining ??= this.drainRequests().finally(() => {
+      this.draining = null;
+    });
+  }
+
+  private async drainRequests(): Promise<void> {
+    for (;;) {
+      const [agentId] = this.requested;
+      if (agentId === undefined) return;
+      this.requested.delete(agentId);
+      await this.takeTurn(async () => {
+        try {
+          if (!(await this.isEligible(agentId))) return false;
+          const result = await this.options.store.compactTimeline(agentId);
+          if (result.status === "compacted") {
+            this.logger.info({ agentId, ...result }, "Timeline compacted after unload");
+          }
+        } catch (error) {
+          // The store deletes nothing when a timeline does not load cleanly.
+          this.logger.warn({ err: error, agentId }, "Timeline compaction left an agent unchanged");
+        }
+        return true;
+      });
+    }
+  }
+
+  /** `task` returns whether it did disk work worth pausing after. */
+  private takeTurn(task: () => Promise<boolean>): Promise<void> {
+    const previous = this.turnTail;
+    const turn = (async () => {
+      await previous;
+      if (this.stopped || !(await task()) || this.stopped) return;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, this.pauseMs);
+      });
+    })();
+    this.turnTail = turn.catch(() => undefined);
+    return turn;
   }
 
   /** One pass. Exposed for tests and the real-data check. */
@@ -120,35 +183,57 @@ export class TimelineCompactionSweeper {
     this.timer.unref?.();
   }
 
-  /** Oldest archive first; only agents archived long enough ago. */
+  /** Unarchived agents by latest activity, then archives old enough, oldest first. */
   private async candidates(): Promise<string[]> {
     const cutoff = this.now() - TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS;
     const records = await this.options.listAgentRecords();
-    return records
+    const live = records
+      .filter((record) => !record.archivedAt)
+      .sort(
+        (left, right) =>
+          (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "") ||
+          left.id.localeCompare(right.id),
+      )
+      .map((record) => record.id);
+    const archived = records
       .flatMap((record) => {
-        const archived = archivedAtMs(record);
-        return archived !== null && archived <= cutoff ? [{ id: record.id, archived }] : [];
+        const at = archivedAtMs(record);
+        return at !== null && at <= cutoff ? [{ id: record.id, at }] : [];
       })
-      .sort((left, right) => left.archived - right.archived || left.id.localeCompare(right.id))
+      .sort((left, right) => left.at - right.at || left.id.localeCompare(right.id))
       .map((candidate) => candidate.id);
+    return [...live, ...archived];
   }
 
   /** Re-checked right before each agent: the record and the manager may have changed. */
   private async isEligible(agentId: string): Promise<{ looseFiles: string[] } | null> {
     if (this.options.isAgentLoaded(agentId)) return null;
     const record = await this.options.getAgentRecord(agentId);
-    const archived = record ? archivedAtMs(record) : null;
-    if (archived === null || archived > this.now() - TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS) {
-      return null;
+    if (!record) return null;
+    if (record.archivedAt) {
+      const archived = archivedAtMs(record);
+      if (archived === null || archived > this.now() - TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS) {
+        return null;
+      }
     }
+    const directory = path.join(this.options.timelinesDir, agentId);
     let looseSeqs: number[];
+    let minimum = TIMELINE_COMPACTION_MIN_LOOSE_FILES;
     try {
-      ({ looseSeqs } = await listTimelineDirectory(path.join(this.options.timelinesDir, agentId)));
+      ({ looseSeqs } = await listTimelineDirectory(directory));
+      if (!record.archivedAt) {
+        // Rows are numbered from 1 without gaps, so the next seq counts them.
+        const rowCount = (await readTimelineNextSeq(directory)) - 1;
+        minimum = Math.max(
+          TIMELINE_COMPACTION_MIN_LIVE_LOOSE_ROWS,
+          rowCount * TIMELINE_COMPACTION_MIN_LIVE_LOOSE_SHARE,
+        );
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
-    if (looseSeqs.length < TIMELINE_COMPACTION_MIN_LOOSE_FILES) return null;
+    if (looseSeqs.length < minimum) return null;
     return { looseFiles: looseSeqs.map(looseRowFileName) };
   }
 
@@ -195,22 +280,22 @@ export class TimelineCompactionSweeper {
         continue;
       }
 
-      try {
-        const result = await this.options.store.compactTimeline(agentId);
-        if (result.status === "compacted") {
-          summary.agents += 1;
-          summary.looseFiles += result.looseFilesRemoved;
-          summary.rows += result.rows;
-          summary.allocatedBytesBefore += result.allocatedBytesBefore;
-          summary.allocatedBytesAfter += result.allocatedBytesAfter;
+      await this.takeTurn(async () => {
+        try {
+          const result = await this.options.store.compactTimeline(agentId);
+          if (result.status === "compacted") {
+            summary.agents += 1;
+            summary.looseFiles += result.looseFilesRemoved;
+            summary.rows += result.rows;
+            summary.allocatedBytesBefore += result.allocatedBytesBefore;
+            summary.allocatedBytesAfter += result.allocatedBytesAfter;
+          }
+        } catch (error) {
+          // The store deletes nothing when a timeline does not load cleanly.
+          summary.failed += 1;
+          this.logger.warn({ err: error, agentId }, "Timeline compaction left an agent unchanged");
         }
-      } catch (error) {
-        // The store deletes nothing when a timeline does not load cleanly.
-        summary.failed += 1;
-        this.logger.warn({ err: error, agentId }, "Timeline compaction left an agent unchanged");
-      }
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, this.pauseMs);
+        return true;
       });
     }
     summary.durationMs = this.now() - startedAt;
@@ -227,6 +312,7 @@ export class TimelineCompactionSweeper {
 }
 
 export interface TimelineCompactionHandle {
+  requestCompaction(agentId: string): void;
   stop(): Promise<void>;
 }
 
@@ -237,7 +323,7 @@ export function startTimelineCompactionSweeper(
   },
 ): TimelineCompactionHandle {
   const { settings } = options;
-  if (!settings) return { stop: async () => undefined };
+  if (!settings) return { requestCompaction: () => undefined, stop: async () => undefined };
   const sweeper = new TimelineCompactionSweeper({ ...options, settings });
   sweeper.start();
   return sweeper;

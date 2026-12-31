@@ -5509,6 +5509,71 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        answers are compressed and carry no length, so nothing shows that they are whole.
      - **Key files:** `packages/desktop/src/features/browser-automation/{replaced-document,service,ipc,page-settle,network-capture,renderer-health,file-chooser,input-effect,frame-input}.ts`.
 
+189. **Sidebar rows glide to their new place, and two windows open at once** (delta 192) — PO
+     2026-12-31, after a comparison with Orca: 45-72 sessions are created and 47-69 archived a day,
+     and each made the rows under it jump.
+     - **Glide (web and desktop).** `SidebarListGlide` wraps the content of the project and the status
+       list. On a create, archive, pin, fold, "Show more" or a move between groups, rows slide in
+       180 ms (`MOTION_DURATION_MS.base`) from where they were drawn; new rows, and a row that jumps
+       past others (sliding, it would be drawn over their text), stay unseen for the first 40%. It compares one order string and reads no layout while that is the same, so names,
+       spinners and now lines cost nothing. "Show more" is state inside a group and announces itself
+       through a context.
+     - **Traps.** An interrupted slide starts where the row is drawn, not at its old layout place. A row
+       with a transform turns off Chromium's scroll anchoring, so a scrolled list is held by the glide
+       itself. The boxes around the rows are at the new places from the first frame and took the
+       clicks, so during a slide only the rows take pointer events.
+     - **No glide** with reduced motion, in a hidden window, on first paint, while dragging or for the
+       drop (`data-dragging` in `draggable-list.web.tsx`), on a host filter change, or when more than
+       24 rows come at once.
+     - **Windows.** The command palette and the add-project window use `animationType="none"` on web:
+       react-native-web's fade took 250 ms. Native keeps the fade; both are drawn on an unfolded phone.
+     - **Not taken:** motion on the phone (Reanimated entry and exit crashed Android), clones of leaving
+       rows, a `MutationObserver` (stale positions, and it wakes on every spinner tick).
+     - **Key files:** `packages/app/src/components/sidebar/{sidebar-list-glide.web,sidebar-list-order,use-limited-sidebar-group}.ts*`,
+       `packages/app/src/components/{sidebar-workspace-list,sidebar/sidebar-status-list}.tsx`.
+
+190. **An opened chat is current at once** (delta 193; extends deltas 146 and 161) — PO 2026-12-31:
+     "누르면 그 이전 대화내역이 뜨다가 한참 있다가 최신으로 변하는데". A chat that was not loaded was read file by file on
+     every open, by the page, the prompt outline and the resume separately; the app then waited for
+     the subscription answer before asking for rows, drew the oldest missing page first, and asked
+     again for the latest.
+     - **One read, one file.** `FileBackedAgentTimelineStore` shares one disk read per agent and
+       reads loose rows 32 at a time. An agent that leaves memory (idle unload or close) is bundled
+       into `rows.jsonl` once at least 64 rows and 5% of its timeline are loose; the periodic sweep
+       does the same for unloaded, unarchived agents, latest activity first, before the archived
+       ones. One agent at a time, 250 ms apart, none after a shutdown began. Same switch as before
+       (`PASEO_TIMELINE_COMPACTION`, login shell environment); `expandTimeline` stays the rollback.
+     - **Compaction in the way of nobody.** It streams row by row and checks the file it wrote by
+       seq list and SHA-256, so it no longer holds a timeline in memory. It pauses while any
+       timeline is being read from disk and gives up, changing nothing, when its agent is loaded. A
+       read that finds a listed loose file gone takes the row from the bundle in the same pass;
+       before, unlinking a large timeline could use up three listings and fail the open.
+     - **Page behind the subscription.** The app sends the page request right after
+       `set_subscription` without waiting. The daemon installs a subscription before it reads the
+       next message, so later rows arrive live. A page whose subscription failed does not count. An
+       agent that loads during its own stored read answers from memory.
+     - **Protocol.** `fetch_agent_timeline_request` gains optional `overflow: "tail"` (more than one
+       page newer: latest tail with `reset: true`) and `background: true` (never start the agent,
+       keep nothing in memory). `server_info.features.backgroundTimelineFetch` gates the fill. An
+       older daemon's oldest missing page is dropped before it is drawn. An overflow tail that ends
+       before the chat does is dropped.
+     - **Background fill.** `background-timeline-fill.ts`: once the visible chat is current, one
+       page at a time for the ten most recently active open chats, once more when one finishes, only
+       while the app is active. It decides what the first frame shows; an open always catches up by
+       itself.
+     - **Cost.** More bytes written (each bundling rewrites the timeline: about 0.7 to 1.5 GB a day
+       at 68 to 81 unloads a day), and more traffic when the app returns and nothing is pressed.
+     - **Measured, press to latest rows, p50, before → after.** Typical chat, not loaded: web
+       0.6-1.0 s → 0.10-0.12 s, phone with 250 ms added round trip 0.9-1.4 s → 0.5-0.7 s. Filled:
+       web 0.06 s and phone 0.2-0.3 s, on the first frame in 140 of 140 presses (before 0.5-1.3 s).
+       About 10,000 rows, not loaded: web 2.8-7.2 s → 0.7-0.9 s, worst 3.8 s. Daemon memory 802-822
+       → 643-649 MB, CPU 10.8-14.0 → 6.1-6.8 s for the same workload. Phone return with nothing
+       pressed: 20 → 196 KB, 0.53 → 0.81 CPU-s.
+     - **Key files:**
+       `packages/server/src/server/agent/{file-backed-agent-timeline-store,timeline-row-files,timeline-compaction-sweeper}.ts`,
+       `packages/server/src/server/session.ts` (`resolveTimelinePageSource`),
+       `packages/app/src/timeline/{viewed-timeline-sync,background-timeline-fill,fetch-agent-timeline-once,timeline-sync-plan}.ts`.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

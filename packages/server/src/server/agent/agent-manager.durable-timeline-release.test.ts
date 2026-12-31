@@ -105,6 +105,33 @@ test("unloading an idle agent releases its durable timeline rows from memory", a
   }
 });
 
+test("an unloaded and a closed agent are announced once their rows are released", async () => {
+  const harness = createHarness();
+  try {
+    const unloaded = await createAgentWithRows(harness);
+    const closed = await createAgentWithRows(harness);
+    const released: Array<{ agentId: string; loaded: boolean; cached: number }> = [];
+    harness.manager.onTimelineReleased((agentId) =>
+      released.push({
+        agentId,
+        loaded: harness.manager.getAgent(agentId) !== null,
+        cached: harness.durableTimelineStore.getCachedAgentCount(),
+      }),
+    );
+
+    await harness.manager.unloadIdleAgent(unloaded, async () => true);
+    await harness.manager.closeAgent(closed);
+
+    expect(released).toEqual([
+      { agentId: unloaded, loaded: false, cached: 1 },
+      { agentId: closed, loaded: false, cached: 0 },
+    ]);
+  } finally {
+    await harness.manager.flush().catch(() => undefined);
+    await harness.storage.flush().catch(() => undefined);
+  }
+});
+
 test("a closed agent reopens with its whole timeline seeded from disk", async () => {
   const harness = createHarness();
   try {

@@ -3,6 +3,8 @@ import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import {
   isTimelineCatchUpComplete,
   isTimelineResumeSnapshotAuthoritative,
+  planTimelineBackgroundFill,
+  planTimelineLatestFetch,
   planTimelineOlderFetch,
   planTimelinePromptJump,
   planTimelineResumeFetch,
@@ -26,6 +28,18 @@ describe("timeline sync planning", () => {
       cursor: { epoch: "epoch-1", seq: 49 },
       limit: TIMELINE_FETCH_PAGE_SIZE,
       projection: "projected",
+    });
+  });
+
+  test("opening and filling a chat ask for the latest rows however far behind it is", () => {
+    const range = { epoch: "epoch-1", endSeq: 49 };
+    const latest = { ...planTimelineResumeFetch(range), overflow: "tail" };
+    expect(planTimelineLatestFetch(range)).toEqual(latest);
+    expect(planTimelineLatestFetch(null)).toEqual(planTimelineTailFetch());
+    expect(planTimelineBackgroundFill(range)).toEqual({ ...latest, background: true });
+    expect(planTimelineBackgroundFill(null)).toEqual({
+      ...planTimelineTailFetch(),
+      background: true,
     });
   });
 

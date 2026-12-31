@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useMemo,
+  useRef,
   useState,
   type MutableRefObject,
   type ReactNode,
@@ -68,11 +69,14 @@ import {
   type SidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { PinnedSectionHeader } from "@/components/sidebar/pinned-section-header";
+import { SidebarListGlide } from "@/components/sidebar/sidebar-list-glide";
+import { describeSidebarListOrder } from "@/components/sidebar/sidebar-list-order";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
@@ -155,6 +159,24 @@ export function SidebarStatusWorkspaceList({
     canToggle: canTogglePinnedWorkspaces,
     toggleExpanded: togglePinnedWorkspacesExpanded,
   } = useLimitedSidebarGroup(pinnedWorkspaces);
+  const scrollerRef = useRef<ScrollView>(null);
+  const hostScope = useSidebarViewStore((state) => state.hostFilters.join());
+  const order = useMemo(
+    () =>
+      describeSidebarListOrder([
+        {
+          key: "pinned",
+          folded: pinnedCollapsed,
+          rowKeys: visiblePinnedWorkspaces.map(statusWorkspaceKeyExtractor),
+        },
+        ...groups.map((group) => ({
+          key: group.bucket,
+          folded: collapsedStatusGroupKeys.has(group.bucket),
+          rowKeys: group.rows.map(statusWorkspaceKeyExtractor),
+        })),
+      ]),
+    [collapsedStatusGroupKeys, groups, pinnedCollapsed, visiblePinnedWorkspaces],
+  );
 
   const statusShortcutIndex = showShortcutBadges
     ? shortcutIndexByWorkspaceKey
@@ -251,12 +273,15 @@ export function SidebarStatusWorkspaceList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
+          ref={scrollerRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           testID="sidebar-status-list-scroll"
         >
-          {content}
+          <SidebarListGlide scrollerRef={scrollerRef} scope={hostScope} order={order}>
+            {content}
+          </SidebarListGlide>
         </ScrollView>
       )}
     </View>

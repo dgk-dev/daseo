@@ -799,6 +799,7 @@ export class AgentManager {
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
   private readonly durableTimelineStore?: AgentTimelineStore;
+  private readonly timelineReleaseListeners = new Set<(agentId: string) => void>();
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   /** Agents whose "finished" attention is held until their background waits have woken them. */
   private readonly deferredFinishes = new Set<string>();
@@ -1389,12 +1390,16 @@ export class AgentManager {
    * the same seed a resume registers (same epoch, rows, and nextSeq, open
    * compactions closed), so cursors taken from it stay valid once the agent
    * loads. Null when there is no durable store or nothing was committed.
+   * `transient` leaves nothing of a chat that is not open in the durable store's memory.
    */
-  async loadCommittedTimeline(agentId: string): Promise<CommittedAgentTimeline | null> {
+  async loadCommittedTimeline(
+    agentId: string,
+    options: { transient?: boolean } = {},
+  ): Promise<CommittedAgentTimeline | null> {
     if (!this.durableTimelineStore) {
       return null;
     }
-    const seed = await this.loadCommittedTimelineSeed(agentId, new Date());
+    const seed = await this.loadCommittedTimelineSeed(agentId, new Date(), options);
     if (!seed.rows?.length) {
       return null;
     }
@@ -1402,7 +1407,7 @@ export class AgentManager {
     store.initialize(agentId, seed);
     store.terminalizeOpenCompactions(agentId, INTERRUPTED_COMPACTION_ERROR);
     return {
-      fetch: (options) => store.fetch(agentId, options),
+      fetch: (page) => store.fetch(agentId, page),
       getRows: () => store.getRows(agentId),
       getLatestTasks: (atOrBeforeSeq) => store.getLatestTasks(agentId, atOrBeforeSeq),
     };
@@ -3944,6 +3949,7 @@ export class AgentManager {
   private async loadCommittedTimelineSeed(
     agentId: string,
     now: Date,
+    options: { transient?: boolean } = {},
   ): Promise<SeedAgentTimelineOptions> {
     if (!this.durableTimelineStore) {
       return { timestamp: now.toISOString() };
@@ -3952,6 +3958,7 @@ export class AgentManager {
     const committed = await this.durableTimelineStore.fetchCommitted(agentId, {
       direction: "tail",
       limit: 0,
+      ...(options.transient ? { transient: true } : {}),
     });
     return {
       rows: committed.rows,
@@ -4027,7 +4034,17 @@ export class AgentManager {
       await this.durableTimelineStore?.releaseAgent(agentId);
     } catch (error) {
       this.logger.warn({ err: error, agentId }, "agent.manager.release_timeline_failed");
+      return;
     }
+    for (const listener of this.timelineReleaseListeners) listener(agentId);
+  }
+
+  /** Called after an agent left memory (idle unload or close) and its rows are all on disk. */
+  onTimelineReleased(listener: (agentId: string) => void): () => void {
+    this.timelineReleaseListeners.add(listener);
+    return () => {
+      this.timelineReleaseListeners.delete(listener);
+    };
   }
 
   private discardRetainedAgentState(agentId: string): void {

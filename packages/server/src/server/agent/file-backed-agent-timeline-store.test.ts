@@ -68,6 +68,172 @@ describe("FileBackedAgentTimelineStore", () => {
   });
 });
 
+describe("FileBackedAgentTimelineStore shared disk read", () => {
+  async function seed(count: number): Promise<string> {
+    const { root, store } = await createStore();
+    for (let index = 1; index <= count; index += 1) {
+      await store.appendCommitted(AGENT_ID, { type: "user_message", text: `row ${index}` });
+    }
+    return root;
+  }
+
+  function countRowReads(): { count(): number; restore(): void } {
+    const spy = vi.spyOn(nodeFs.promises, "readFile");
+    return {
+      count: () => spy.mock.calls.filter((call) => /\/\d{16}\.json$/.test(String(call[0]))).length,
+      restore: () => spy.mockRestore(),
+    };
+  }
+
+  test("simultaneous readers and a write share one read of the timeline", async () => {
+    const root = await seed(50);
+    const store = new FileBackedAgentTimelineStore(root);
+    const reads = countRowReads();
+
+    const [page, rows, latest, appended] = await Promise.all([
+      store.fetchCommitted(AGENT_ID, { direction: "tail", limit: 0 }),
+      store.getCommittedRows(AGENT_ID),
+      store.getLatestCommittedSeq(AGENT_ID),
+      store.appendCommitted(AGENT_ID, { type: "assistant_message", text: "new" }),
+    ]);
+    const rowReads = reads.count();
+    reads.restore();
+
+    expect(rowReads).toBe(50);
+    expect(page.rows.map((row) => row.seq)).toEqual(rows.map((row) => row.seq));
+    expect(rows).toHaveLength(50);
+    expect(latest).toBe(50);
+    expect(appended.seq).toBe(51);
+    expect(await store.getLatestCommittedSeq(AGENT_ID)).toBe(51);
+    expect(
+      (await new FileBackedAgentTimelineStore(root).getCommittedRows(AGENT_ID)).at(-1)?.seq,
+    ).toBe(51);
+  });
+
+  const ALL = { direction: "tail", limit: 0 } as const;
+
+  test("two transient reads share one disk read and leave nothing in memory", async () => {
+    const root = await seed(50);
+    const store = new FileBackedAgentTimelineStore(root);
+    const reads = countRowReads();
+    const pages = await Promise.all([
+      store.fetchCommitted(AGENT_ID, { ...ALL, transient: true }),
+      store.fetchCommitted(AGENT_ID, { ...ALL, transient: true }),
+    ]);
+    const rowReads = reads.count();
+    reads.restore();
+
+    expect(rowReads).toBe(50);
+    expect(pages.map((page) => page.rows.length)).toEqual([50, 50]);
+    expect(store.getCachedAgentCount()).toBe(0);
+  });
+
+  test("an ordinary reader keeps the rows, whether it starts the read or joins a transient one", async () => {
+    const root = await seed(50);
+    for (const order of [
+      [true, false],
+      [false, true],
+    ]) {
+      const store = new FileBackedAgentTimelineStore(root);
+      const reads = countRowReads();
+      await Promise.all(
+        order.map((transient) => store.fetchCommitted(AGENT_ID, { ...ALL, transient })),
+      );
+      const rowReads = reads.count();
+      reads.restore();
+      expect(rowReads).toBe(50);
+      expect(store.getCachedAgentCount()).toBe(1);
+    }
+  });
+
+  test("a transient read of a cached or retained chat is served from memory and evicts nothing", async () => {
+    const root = await seed(50);
+    const cached = new FileBackedAgentTimelineStore(root);
+    await cached.getCommittedRows(AGENT_ID);
+    const reads = countRowReads();
+    await cached.fetchCommitted(AGENT_ID, { ...ALL, transient: true });
+    const rowReads = reads.count();
+    reads.restore();
+    expect(rowReads).toBe(0);
+    expect(cached.getCachedAgentCount()).toBe(1);
+
+    const retained = new FileBackedAgentTimelineStore(root);
+    retained.retainAgent(AGENT_ID);
+    await retained.fetchCommitted(AGENT_ID, { ...ALL, transient: true });
+    expect(retained.getCacheStats()).toMatchObject({ cachedAgents: 1, retainedAgents: 1 });
+  });
+
+  test("a write that joins or follows a transient read loses no row and reuses no seq", async () => {
+    const root = await seed(40);
+    const store = new FileBackedAgentTimelineStore(root);
+    const append = (text: string) =>
+      store.appendCommitted(AGENT_ID, { type: "user_message", text });
+    const [page, joined] = await Promise.all([
+      store.fetchCommitted(AGENT_ID, { ...ALL, transient: true }),
+      append("joined"),
+    ]);
+    expect(page.rows).toHaveLength(40);
+    expect(joined.seq).toBe(41);
+
+    await store.releaseAgent(AGENT_ID);
+    const read = store.fetchCommitted(AGENT_ID, { ...ALL, transient: true });
+    const followed = read.then(() => append("followed"));
+    expect((await followed).seq).toBe(42);
+    expect(
+      (await new FileBackedAgentTimelineStore(root).getCommittedRows(AGENT_ID)).map(
+        (row) => row.seq,
+      ),
+    ).toEqual(Array.from({ length: 42 }, (_, index) => index + 1));
+  });
+
+  test("a failed read is not kept: the next one starts over", async () => {
+    const root = await seed(3);
+    const file = path.join(root, AGENT_ID, "0000000000000002.json");
+    const text = await readFile(file, "utf8");
+    await writeFile(file, "{ broken");
+    const store = new FileBackedAgentTimelineStore(root);
+    await expect(store.getCommittedRows(AGENT_ID)).rejects.toThrow();
+    await writeFile(file, text);
+
+    expect((await store.getCommittedRows(AGENT_ID)).map((row) => row.seq)).toEqual([1, 2, 3]);
+  });
+
+  test("a release during a read leaves later reads and writes whole", async () => {
+    const root = await seed(40);
+    const store = new FileBackedAgentTimelineStore(root);
+    store.retainAgent(AGENT_ID);
+
+    const [rows] = await Promise.all([
+      store.getCommittedRows(AGENT_ID),
+      store.releaseAgent(AGENT_ID),
+    ]);
+
+    expect(rows).toHaveLength(40);
+    expect((await store.appendCommitted(AGENT_ID, { type: "user_message", text: "x" })).seq).toBe(
+      41,
+    );
+    expect(await store.getCommittedRows(AGENT_ID)).toHaveLength(41);
+  });
+
+  test("deleting during a read leaves nothing behind, in memory or on disk", async () => {
+    const root = await seed(40);
+    const store = new FileBackedAgentTimelineStore(root);
+    const epoch = (await new FileBackedAgentTimelineStore(root).fetchCommitted(AGENT_ID)).epoch;
+
+    const before = store.getCommittedRows(AGENT_ID);
+    const deletion = store.deleteAgent(AGENT_ID);
+    // On the next turn the removal has started; this read must not see half of the files.
+    await Promise.resolve().then(() => undefined);
+    const during = store.getCommittedRows(AGENT_ID);
+    await deletion;
+
+    expect(await before).toHaveLength(40);
+    expect([0, 40]).toContain((await during).length);
+    expect(await store.getCommittedRows(AGENT_ID)).toEqual([]);
+    expect((await store.fetchCommitted(AGENT_ID)).epoch).not.toBe(epoch);
+  });
+});
+
 describe("FileBackedAgentTimelineStore compaction (Daseo delta 146)", () => {
   function rowFile(seq: number): string {
     return `${String(seq).padStart(16, "0")}.json`;
@@ -80,7 +246,7 @@ describe("FileBackedAgentTimelineStore compaction (Daseo delta 146)", () => {
         index % 2 === 0
           ? { type: "assistant_message", text: `answer ${index}` }
           : { type: "user_message", text: `question ${index}` },
-        { timestamp: `2026-11-01T00:00:${String(index).padStart(2, "0")}.000Z` },
+        { timestamp: new Date(Date.UTC(2026, 10, 1, 0, 0, index)).toISOString() },
       );
     }
   }
@@ -238,6 +404,130 @@ describe("FileBackedAgentTimelineStore compaction (Daseo delta 146)", () => {
     expect(compacted).toBe(true);
     expect(rows).toEqual(before.rows);
     expect(await listAgentDir(root)).toEqual(["rows.jsonl", "state.json"]);
+  });
+
+  test("a load overtaken by the unlinking at every row still returns every row in one pass", async () => {
+    const { root } = await createStore();
+    const total = 200;
+    await seedTimeline(new FileBackedAgentTimelineStore(root), total);
+    const before = await snapshot(root);
+    const directory = path.join(root, AGENT_ID);
+    const originalReadFile = nodeFs.promises.readFile;
+    const readdirSpy = vi.spyOn(nodeFs.promises, "readdir");
+    let bundled: Promise<unknown> | null = null;
+    const compactor = new FileBackedAgentTimelineStore(root);
+    const readSpy = vi
+      .spyOn(nodeFs.promises, "readFile")
+      .mockImplementation(async (...args: Parameters<typeof originalReadFile>) => {
+        // The reader has listed; everything it reads after its first batch is already unlinked.
+        if (String(args[0]).endsWith(rowFile(33)) && !bundled) {
+          readSpy.mockRestore();
+          bundled = compactor.compactTimeline(AGENT_ID);
+          await bundled;
+        }
+        return originalReadFile(...args);
+      });
+
+    const rows = await new FileBackedAgentTimelineStore(root).getCommittedRows(AGENT_ID);
+    const listings = readdirSpy.mock.calls.filter((call) => String(call[0]) === directory).length;
+    readdirSpy.mockRestore();
+
+    expect(bundled).not.toBeNull();
+    expect(rows).toEqual(before.rows);
+    // One by the reader, one by the compaction: the reader never had to list again.
+    expect(listings).toBe(2);
+  });
+
+  test("a compaction gives way to an agent that loads, at every step, and changes no row", async () => {
+    const steps = ["read", "write", "sync", "verify", "unlink"] as const;
+    for (const step of steps) {
+      const { root } = await createStore();
+      await seedTimeline(new FileBackedAgentTimelineStore(root), 100);
+      const before = await snapshot(root);
+      const store = new FileBackedAgentTimelineStore(root);
+      const load = () => store.retainAgent(AGENT_ID);
+      const original = { ...nodeFs.promises };
+      const spies = [
+        vi.spyOn(nodeFs.promises, "readdir").mockImplementation((async (
+          ...args: Parameters<typeof original.readdir>
+        ) => {
+          if (step === "read") load();
+          return original.readdir(...args);
+        }) as never),
+        vi.spyOn(nodeFs.promises, "open").mockImplementation(async (file, flags, mode) => {
+          const isTemp = String(file).endsWith("rows.jsonl.tmp");
+          if (isTemp && step === "write" && flags === "w") load();
+          if (isTemp && step === "verify" && flags === "r") load();
+          const handle = await original.open(file, flags, mode);
+          if (isTemp && step === "sync" && flags === "w") {
+            const sync = handle.sync.bind(handle);
+            handle.sync = async () => {
+              load();
+              await sync();
+            };
+          }
+          return handle;
+        }),
+        vi.spyOn(nodeFs.promises, "unlink").mockImplementation(async (file) => {
+          if (step === "unlink") load();
+          return original.unlink(file);
+        }),
+      ];
+
+      const compaction = store.compactTimeline(AGENT_ID);
+      const append = store.appendCommitted(AGENT_ID, { type: "user_message", text: "prompt" });
+      const [result] = await Promise.all([compaction, append]);
+      for (const spy of spies) spy.mockRestore();
+
+      const files = await listAgentDir(root);
+      if (step === "unlink") {
+        expect(result).toMatchObject({ status: "compacted", looseFilesRemoved: 32 });
+        expect(files).toContain(rowFile(100));
+      } else {
+        expect(result).toEqual({ status: "skipped", reason: "in-use" });
+        expect(files).toHaveLength(102);
+        expect(files).not.toContain("rows.jsonl.tmp");
+      }
+      const after = await snapshot(root);
+      expect(after.rows.slice(0, 100)).toEqual(before.rows);
+      expect(after.rows[100]).toMatchObject({ seq: 101, item: { text: "prompt" } });
+      expect(after.fetched.epoch).toBe(before.fetched.epoch);
+    }
+  });
+
+  test("a compaction stands still while a chat is read from disk, then finishes", async () => {
+    const { root } = await createStore();
+    const other = "00000000-0000-4000-8000-000000000042";
+    const writer = new FileBackedAgentTimelineStore(root);
+    await seedTimeline(writer, 300);
+    await writer.appendCommitted(other, { type: "user_message", text: "opened" });
+    const before = await snapshot(root);
+    const store = new FileBackedAgentTimelineStore(root);
+    const original = { ...nodeFs.promises };
+    let finishRead!: () => void;
+    const heldRead = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    let compactionReads = 0;
+    const spy = vi.spyOn(nodeFs.promises, "readFile").mockImplementation((async (
+      ...args: Parameters<typeof original.readFile>
+    ) => {
+      if (String(args[0]).includes(other)) await heldRead;
+      else compactionReads += 1;
+      return original.readFile(...args);
+    }) as never);
+
+    const compaction = store.compactTimeline(AGENT_ID);
+    const opened = store.getCommittedRows(other);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The files already being read when the chat was opened, no further ones.
+    expect(compactionReads).toBeLessThanOrEqual(32);
+    finishRead();
+
+    expect(await opened).toHaveLength(1);
+    expect(await compaction).toMatchObject({ status: "compacted", rows: 300 });
+    spy.mockRestore();
+    expect(await snapshot(root)).toEqual(before);
   });
 
   test("re-compaction merges the old bundle with rows written after unarchive", async () => {

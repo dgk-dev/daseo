@@ -146,6 +146,8 @@ export interface ProcessTimelineResponseInput {
     direction: TimelineDirection;
     projection: "projected" | "canonical";
     reset: boolean;
+    staleCursor?: boolean;
+    gap?: boolean;
     epoch: string;
     window: { minSeq: number; maxSeq: number; nextSeq: number };
     startCursor: { seq: number } | null;
@@ -347,6 +349,27 @@ function deriveBootstrapTailTimelinePolicy({
     replace: true,
     catchUpCursor: endCursor ? { epoch, endSeq: endCursor.seq } : null,
   };
+}
+
+/**
+ * An `after` request that overflowed is answered with the latest tail and `reset`; a reset for any
+ * other reason says so (`staleCursor`, `gap`). That tail ends
+ * past the cursor it was asked from, so when the chat already reaches as far, a later page or live
+ * rows got there first and installing it would only move the chat back.
+ */
+function isOvertakenOverflowTail(
+  payload: ProcessTimelineResponseInput["payload"],
+  currentCursor: TimelineCursor | undefined,
+): boolean {
+  return (
+    payload.direction === "after" &&
+    payload.reset &&
+    payload.staleCursor === false &&
+    payload.gap === false &&
+    payload.endCursor !== null &&
+    currentCursor?.epoch === payload.epoch &&
+    payload.endCursor.seq <= currentCursor.endSeq
+  );
 }
 
 type ResumeTailPolicy =
@@ -1382,7 +1405,8 @@ export function processTimelineResponse(
     currentCursor,
     bootstrapReplace: replace,
   });
-  const discard = resumeTailPolicy.kind === "discard";
+  const discard =
+    resumeTailPolicy.kind === "discard" || isOvertakenOverflowTail(payload, currentCursor);
   let timelineResult: TimelinePathResult;
   if (discard) {
     timelineResult = {

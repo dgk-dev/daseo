@@ -39,7 +39,7 @@ recovery is complete only when `hasNewer: false`.
 
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
-Opening or resuming an agent fetches one bounded latest tail page. Older history remains
+Opening or resuming an agent reaches the latest rows in one bounded answer. Older history remains
 user-driven by scrolling upward.
 
 A failed catch-up or subscription reconcile retries on its own, doubling from 1s to a 30s ceiling.
@@ -68,15 +68,27 @@ The daemon validates that the epoch is current and the exact source sequence sti
 
 ## Resume behavior
 
-Opening, reconnecting, or revisiting after a selective-delivery coverage gap fetches the latest tail
-page.
-Focus alone does not mutate timeline state; the tail response is compared with the local
-authoritative range first.
+Opening, reconnecting, or revisiting after a selective-delivery coverage gap asks for what is new
+since the local end cursor, or for the latest tail when there is none. The `after` request carries
+`overflow: "tail"`: when more than one page is newer, the daemon answers the latest tail with
+`reset: true`, so a chat changes once however far behind it was. An older daemon ignores the field and
+answers the oldest missing page; the app drops that page before it is drawn and asks for the tail.
+Focus alone does not mutate timeline state; a response is compared with the local authoritative range
+first.
+
+The page request goes out right behind the subscription, on the same socket, without waiting for its
+answer. The daemon installs a subscription before it reads the next message, so every row the page
+does not hold arrives live; a live row that arrives first is a gap the page already in flight covers.
+If the subscription fails, that page proves nothing about later rows and the chat catches up again.
+An agent that loads while its stored timeline is being read answers from memory, because it may
+have streamed rows the stored copy lacks.
 
 - The same epoch and `window.maxSeq` is an exact display no-op. The app advances synchronization
   bookkeeping without replacing timeline arrays, preserving an upward-scrolled viewport.
 - When the page overlaps or is adjacent to the local end cursor, only projected items newer than
   that cursor are applied. Already-covered rows are not replayed.
+- A tail that ends before the local end cursor was overtaken by a later page or by live rows and is
+  dropped, unless the daemon flags the reset as a stale cursor or a gap.
 - A true middle gap, epoch change, or rewind atomically replaces stale canonical history with the
   latest tail. The replacement reconciles positioned live rows beyond its coverage and unresolved
   local submissions; it never retains two discontiguous canonical ranges.
@@ -106,8 +118,7 @@ It persists synchronization authority for each only when it can store that timel
 older pagination and `endSeq` drives forward catch-up. Restore paints the items immediately, requests
 `after endSeq`, and requests `before startSeq` when the user loads older history.
 
-The first resume request is bounded. If it reports more newer history, fetch one latest bounded tail
-instead of replaying every missed page. Live gap recovery still pages forward until current.
+Live gap recovery pages forward until current; it never asks for the overflow tail.
 
 If the canonical window exceeds the cache item limit, contains a discontiguous retained range, has a
 live head, or includes presentation data the cache cannot encode losslessly, persistence drops the
@@ -131,8 +142,7 @@ The app chooses one delivery policy from `server_info.features.selectiveAgentTim
 
 - Selective daemons receive every agent visible in any pane plus the most recently viewed hidden
   agents, up to ten subscribed agents. Visible agents always win: if more than ten are visible,
-  they all remain subscribed and no hidden agent does. The limit stays bounded because a catch-up
-  resumes the agent's process on the host. Each mounted screen publishes its visible agents under
+  they all remain subscribed and no hidden agent does. The limit bounds live traffic. Each mounted screen publishes its visible agents under
   its own source id and clears only that id: a screen remounting in one commit runs the new
   instance's publish before the old instance's cleanup, so a shared id would empty the visible set. Switching and app backgrounding preserve
   this connection-scoped hot set, so returning to an agent still covered by it needs no catch-up.
@@ -153,6 +163,21 @@ version.
 On native, every resubscription, catch-up, and return to the app writes one `[return-sync]` info
 line (store end seq beside the list's newest drawn row). Read them from the phone with
 `phone_logs` before guessing whether a stale chat lacked data or drawing.
+
+## Background fill
+
+A hidden chat without a subscription still gets its latest rows before it is pressed
+(`background-timeline-fill.ts`): once the visible chat is current, one bounded page at a time for the
+ten most recently active open chats, and once more when one of them finishes. Open means unarchived
+and started by a person, or opened before.
+
+- The fill decides only what the first frame shows. Opening a chat always catches up, because status
+  and update time, which let a fill be skipped, do not move on every row.
+- It carries `background: true`, so the daemon never starts an agent for it. The app fills only from
+  daemons that advertise `server_info.features.backgroundTimelineFetch`; an older one would start the
+  agent of an uncached chat.
+- It runs only while the app is active. A press sends its own request behind its subscription; a
+  fill that answers after that catch-up finished is dropped.
 
 ## Projected pages reconcile with live presentation
 
@@ -299,5 +324,6 @@ the transcript distinguishes a parked prompt from a delivered one.
 - Server live stream forwarding: `packages/server/src/server/session.ts`
 - App sync planning: `packages/app/src/timeline/timeline-sync-plan.ts`
 - App viewed-agent synchronization: `packages/app/src/timeline/viewed-timeline-sync.ts`
+- App background fill: `packages/app/src/timeline/background-timeline-fill.ts`
 - App stream/timeline reducer: `packages/app/src/timeline/session-stream-reducers.ts`
 - Session wiring: `packages/app/src/contexts/session-context.tsx`

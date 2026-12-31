@@ -633,6 +633,10 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** Ask for the latest tail (`reset: true`) when an `after` page would leave newer rows out. */
+  overflow?: "tail";
+  /** The chat is not on screen: the daemon never starts its agent for this page. */
+  background?: boolean;
   requestId?: string;
   timeout?: number;
 }
@@ -3270,6 +3274,8 @@ export class DaemonClient {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      ...(options.overflow ? { overflow: options.overflow } : {}),
+      ...(options.background === true ? { background: true } : {}),
     });
 
     const payload = await this.sendRequest({

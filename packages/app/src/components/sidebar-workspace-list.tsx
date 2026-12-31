@@ -107,6 +107,8 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { PinnedSectionHeader } from "@/components/sidebar/pinned-section-header";
+import { SidebarListGlide } from "@/components/sidebar/sidebar-list-glide";
+import { describeSidebarListOrder } from "@/components/sidebar/sidebar-list-order";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import {
@@ -2195,6 +2197,24 @@ function ProjectModeList({
     canToggle: canTogglePinnedChats,
     toggleExpanded: togglePinnedChatsExpanded,
   } = useLimitedSidebarGroup(pinnedChats);
+  const scrollerRef = useRef<ScrollView>(null);
+  const hostScope = useSidebarViewStore((state) => state.hostFilters.join());
+  const order = useMemo(
+    () =>
+      describeSidebarListOrder([
+        {
+          key: "pinned",
+          folded: pinnedCollapsed,
+          rowKeys: visiblePinnedChats.map(workspaceKeyExtractor),
+        },
+        ...unpinnedProjects.map((project) => ({
+          key: project.viewKey,
+          folded: collapsedProjectKeys.has(project.viewKey),
+          rowKeys: project.workspaces.map(workspaceKeyExtractor),
+        })),
+      ]),
+    [collapsedProjectKeys, pinnedCollapsed, unpinnedProjects, visiblePinnedChats],
+  );
   const projectIconTargets = useMemo(() => resolveSidebarProjectIconTargets(projects), [projects]);
   const nativeScrollGestureProps = useMemo(
     () =>
@@ -2529,12 +2549,15 @@ function ProjectModeList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
+          ref={scrollerRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           testID="sidebar-project-workspace-list-scroll"
         >
-          {content}
+          <SidebarListGlide scrollerRef={scrollerRef} scope={hostScope} order={order}>
+            {content}
+          </SidebarListGlide>
         </ScrollView>
       )}
     </View>

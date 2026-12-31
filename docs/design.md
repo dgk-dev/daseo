@@ -203,6 +203,8 @@ State surfaces at the smallest scope it affects. Field error stays under the fie
 
 Changing state must not move the layout. A row that grows when its badge arrives, a card that reflows when a count resolves, a list that jumps as data streams in — all wrong. Reserve the space the loaded state will need, so the skeleton, the spinner, and the content occupy the same box. A surface that shifts under the user stops feeling calm.
 
+When the user or an agent changes a list's order, the rows do move, and on web they glide there so the eye can follow: `<SidebarListGlide>` (`packages/app/src/components/sidebar/sidebar-list-glide.web.tsx`) in the sidebar. A change of text or status alone never moves or animates a row.
+
 ---
 
 ## 12. List rows

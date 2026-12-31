@@ -17,6 +17,7 @@ import {
   type HostProfile,
   type RelayHostConnection,
 } from "@/types/host-connection";
+import type { TimelineFetchOptions } from "@/timeline/fetch-agent-timeline-once";
 import { defaultHostAppearance, type HostBadgeDisplay, type HostColor } from "@/hosts/appearance";
 import {
   buildDaemonWebSocketUrl,
@@ -2846,11 +2847,12 @@ export class HostRuntimeStore {
   fetchAgentTimeline(
     serverId: string,
     agentId: string,
-    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    request: NonNullable<Parameters<DaemonClient["fetchAgentTimeline"]>[1]>,
+    options?: TimelineFetchOptions,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
-    return directory.fetchTimeline(agentId, request);
+    return directory.fetchTimeline(agentId, request, options);
   }
 
   refreshAllAgentDirectories(input?: { serverIds?: string[] }): void {

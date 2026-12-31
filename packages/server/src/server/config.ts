@@ -409,7 +409,7 @@ function resolveHistorySearchConfig(env: NodeJS.ProcessEnv): HistorySearchSettin
   return { semantic: env.PASEO_HISTORY_SEMANTIC !== "0" };
 }
 
-// Daseo delta 146: archived timelines compacted into rows.jsonl. Off unless
+// Daseo delta 146: timelines of agents that are not loaded, compacted into rows.jsonl. Off unless
 // PASEO_TIMELINE_COMPACTION is "1" (compact) or "dry-run" (log what it would do).
 // Environment only, like History search, so a rollback meets no unknown config key.
 const DEFAULT_TIMELINE_COMPACTION_MAX_AGENTS = 100;

@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 /**
  * On-disk layout of one agent's committed timeline (Daseo delta 146).
@@ -12,14 +13,23 @@ import path from "node:path";
  */
 
 export const TIMELINE_BUNDLE_FILE = "rows.jsonl";
+export const TIMELINE_STATE_FILE = "state.json";
 /** Written by compaction, renamed over the bundle; loaders never read it. */
 export const TIMELINE_BUNDLE_TEMP_FILE = "rows.jsonl.tmp";
 const LOOSE_ROW_FILE_PATTERN = /^(\d{16})\.json$/;
 const BUNDLE_LINE_SEQ_PATTERN = /^\{"seq":(\d+),/;
 /** Files stat-ed concurrently when measuring disk use. */
 const STAT_BATCH = 32;
-/** A listing whose files vanish mid-read is taken again this many times in total. */
-const MAX_READ_ATTEMPTS = 3;
+/** Loose rows read concurrently; one file after another costs seconds on a busy disk. */
+const READ_CONCURRENCY = 32;
+/**
+ * A listing whose files vanish mid-read is taken again this many times in total. A compaction
+ * unlinks thousands of files over seconds, so the pauses grow: about 3 s altogether.
+ */
+const MAX_READ_ATTEMPTS = 8;
+const FIRST_RETRY_DELAY_MS = 25;
+/** Bundle lines handed out between two pauses of a streamed read. */
+const PAUSE_EVERY_LINES = 256;
 
 export function looseRowFileName(seq: number): string {
   return `${String(seq).padStart(16, "0")}.json`;
@@ -47,6 +57,16 @@ export async function listTimelineDirectory(directory: string): Promise<Timeline
   }
   looseSeqs.sort((left, right) => left - right);
   return { looseSeqs, hasBundle };
+}
+
+/** The next seq in `state.json`; throws ENOENT when the timeline has none. */
+export async function readTimelineNextSeq(directory: string): Promise<number> {
+  const statePath = path.join(directory, TIMELINE_STATE_FILE);
+  const raw = JSON.parse(await fs.readFile(statePath, "utf8")) as { nextSeq?: unknown };
+  if (typeof raw.nextSeq !== "number") {
+    throw new TimelineFormatError(`Timeline state without nextSeq: ${statePath}`, directory);
+  }
+  return raw.nextSeq;
 }
 
 export class TimelineFormatError extends Error {
@@ -186,6 +206,7 @@ export async function withListingRetry<T>(read: (attempt: number) => Promise<T>)
       if (!(error instanceof TimelineListingChangedError) || attempt >= MAX_READ_ATTEMPTS) {
         throw error;
       }
+      await delay(FIRST_RETRY_DELAY_MS * 2 ** (attempt - 1));
     }
   }
 }
@@ -203,47 +224,136 @@ export interface RawTimelineRow {
   textLength: number;
 }
 
-export interface RawTimelineRead {
+export interface TimelineRead<Row> {
   /** Bundle rows overlaid by loose rows, ascending seq. */
-  rows: RawTimelineRow[];
-  /** Loose row file names this read consumed (the only files compaction may unlink). */
-  looseFileNames: string[];
+  rows: Row[];
   hadBundle: boolean;
+  /** Characters of the stored JSON text of all rows. */
+  textLength: number;
 }
 
 /**
- * Reads every committed row of one timeline directory: bundle first, then loose
- * files, a loose file replacing the bundle line with the same seq. Any malformed
- * JSON throws, as a malformed row file always has. Throws ENOENT when the
- * directory does not exist.
+ * Reads every committed row of one timeline directory: loose files, then the bundle for every
+ * seq no loose file gave. Any malformed JSON throws, as a malformed row file always has. Throws
+ * ENOENT when the directory does not exist.
+ *
+ * The loose files come first because a compaction may be unlinking them: it has renamed the
+ * bundle that holds them before the first unlink, so a listed file that is gone is in the bundle
+ * opened afterwards. One pass is enough however long the unlinking takes; only a row found in
+ * neither place (an expansion, a deletion) needs a new listing.
+ *
+ * `convert` runs as each row arrives, so a long timeline is never held in memory twice.
  */
-export async function readRawTimelineRows(directory: string): Promise<RawTimelineRead> {
+export async function readTimelineRows<Row>(
+  directory: string,
+  convert: (row: RawTimelineRow) => Row,
+): Promise<TimelineRead<Row>> {
   return withListingRetry(async () => {
     const listing = await listTimelineDirectory(directory);
-    const looseSet = new Set(listing.looseSeqs);
-    const rows: RawTimelineRow[] = [];
-    if (listing.hasBundle) {
+    const read: Array<{ seq: number; row: Row }> = [];
+    let textLength = 0;
+    const add = (row: RawTimelineRow) => {
+      textLength += row.textLength;
+      read.push({ seq: row.seq, row: convert(row) });
+    };
+    const vanishedSeqs = await readLooseRows(directory, listing.looseSeqs, add);
+    if (listing.hasBundle || vanishedSeqs.size > 0) {
+      const looseSeqs = new Set(read.map((entry) => entry.seq));
       for await (const line of readBundleLines(directory)) {
-        if (looseSet.has(line.seq)) continue;
-        rows.push({
-          seq: line.seq,
-          raw: parseJson(line.text, directory, line.lineNumber),
-          source: "bundle",
-          textLength: line.text.length,
-        });
+        if (looseSeqs.has(line.seq)) continue;
+        vanishedSeqs.delete(line.seq);
+        add(parseBundleLine(line, directory));
+      }
+      const [lostSeq] = vanishedSeqs;
+      if (lostSeq !== undefined) {
+        throw new TimelineListingChangedError(path.join(directory, looseRowFileName(lostSeq)));
       }
     }
-    for (const seq of listing.looseSeqs) {
-      const text = await readLooseRowText(directory, seq);
-      rows.push({ seq, raw: JSON.parse(text), source: "loose", textLength: text.length });
-    }
-    rows.sort((left, right) => left.seq - right.seq);
-    return {
-      rows,
-      looseFileNames: listing.looseSeqs.map(looseRowFileName),
-      hadBundle: listing.hasBundle,
-    };
+    read.sort((left, right) => left.seq - right.seq);
+    return { rows: read.map((entry) => entry.row), hadBundle: listing.hasBundle, textLength };
   });
+}
+
+/** Returns the seqs whose files were gone. */
+async function readLooseRows(
+  directory: string,
+  seqs: readonly number[],
+  add: (row: RawTimelineRow) => void,
+): Promise<Set<number>> {
+  const vanishedSeqs = new Set<number>();
+  let next = 0;
+  let failed = false;
+  const readNext = async (): Promise<void> => {
+    while (next < seqs.length && !failed) {
+      const seq = seqs[next]!;
+      next += 1;
+      try {
+        add(await readLooseRow(directory, seq));
+      } catch (error) {
+        if (error instanceof TimelineListingChangedError) {
+          vanishedSeqs.add(seq);
+          continue;
+        }
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: READ_CONCURRENCY }, readNext));
+  return vanishedSeqs;
+}
+
+async function readLooseRow(directory: string, seq: number): Promise<RawTimelineRow> {
+  const text = await readLooseRowText(directory, seq);
+  return { seq, raw: JSON.parse(text), source: "loose", textLength: text.length };
+}
+
+function parseBundleLine(line: BundleLine, directory: string): RawTimelineRow {
+  return {
+    seq: line.seq,
+    raw: parseJson(line.text, directory, line.lineNumber),
+    source: "bundle",
+    textLength: line.text.length,
+  };
+}
+
+/**
+ * The same rows in ascending seq, a small batch in memory at a time, for the one caller that has
+ * the timeline to itself: a listed file that is gone throws instead of being looked up again.
+ * `pause` is awaited between batches.
+ */
+export async function* streamTimelineRows(
+  directory: string,
+  listing: TimelineDirectoryListing,
+  pause: () => Promise<void>,
+): AsyncGenerator<RawTimelineRow> {
+  const bundle = listing.hasBundle ? readBundleLines(directory) : null;
+  let line = await bundle?.next();
+  /** Bundle rows below `seq`; the line of `seq` itself is overlaid and skipped. */
+  async function* bundledBefore(seq: number): AsyncGenerator<RawTimelineRow> {
+    while (line && !line.done && line.value.seq <= seq) {
+      if (line.value.lineNumber % PAUSE_EVERY_LINES === 0) await pause();
+      if (line.value.seq < seq) yield parseBundleLine(line.value, directory);
+      line = await bundle?.next();
+    }
+  }
+  try {
+    for (let start = 0; start < listing.looseSeqs.length; start += READ_CONCURRENCY) {
+      await pause();
+      const batch = await Promise.all(
+        listing.looseSeqs
+          .slice(start, start + READ_CONCURRENCY)
+          .map((seq) => readLooseRow(directory, seq)),
+      );
+      for (const loose of batch) {
+        yield* bundledBefore(loose.seq);
+        yield loose;
+      }
+    }
+    yield* bundledBefore(Number.POSITIVE_INFINITY);
+  } finally {
+    await bundle?.return(undefined);
+  }
 }
 
 function parseJson(text: string, directory: string, lineNumber: number): unknown {

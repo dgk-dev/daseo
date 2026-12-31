@@ -747,7 +747,13 @@ export function CommandCenter() {
   if (!state.open) return null;
   return (
     <OverlayLayerProvider layer={isWeb ? modalLayer : 0}>
-      <Modal visible transparent animationType="fade" onRequestClose={state.close}>
+      {/* react-native-web's fade takes 250 ms to show the panel. */}
+      <Modal
+        visible
+        transparent
+        animationType={isWeb ? "none" : "fade"}
+        onRequestClose={state.close}
+      >
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={state.close} />
           <View ref={setWebOverlayScope} testID="command-center-panel" style={styles.panel}>

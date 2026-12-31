@@ -721,6 +721,14 @@ function readTimelinePageTasks(
   return tasks ? { tasks } : {};
 }
 
+/** A background page for an agent that only a provider start could answer. */
+class TimelineNotLoadedError extends Error {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} is not loaded and has no stored timeline`);
+    this.name = "TimelineNotLoadedError";
+  }
+}
+
 /** A stored agent that is not loaded and would resume with this committed timeline. */
 interface UnloadedAgentTimeline {
   record: StoredAgentRecord;
@@ -7226,12 +7234,15 @@ export class Session {
    * rows (otherwise resume hydrates from the provider). Null sends the caller
    * down the loading path.
    */
-  private async readUnloadedAgentTimeline(agentId: string): Promise<UnloadedAgentTimeline | null> {
+  private async readUnloadedAgentTimeline(
+    agentId: string,
+    options: { transient?: boolean } = {},
+  ): Promise<UnloadedAgentTimeline | null> {
     const record = await this.readResumableUnloadedRecord(agentId);
     if (!record) {
       return null;
     }
-    const timeline = await this.agentManager.loadCommittedTimeline(agentId);
+    const timeline = await this.agentManager.loadCommittedTimeline(agentId, options);
     return timeline ? { record, timeline } : null;
   }
 
@@ -7296,12 +7307,43 @@ export class Session {
     };
   }
 
-  private async loadedTimelinePageSource(agentId: string): Promise<AgentTimelinePageSource> {
+  /**
+   * Where a page comes from. An unloaded agent answers from its committed timeline at once and
+   * loads in the background, instead of holding the page behind a provider start. A background
+   * page is for a chat nobody has on screen: it never starts the provider and is not kept.
+   */
+  private async resolveTimelinePageSource(
+    agentId: string,
+    options: { background: boolean },
+  ): Promise<{ source: AgentTimelinePageSource; unloadedRecord: StoredAgentRecord | null }> {
+    const unloaded = await this.readUnloadedAgentTimeline(agentId, {
+      transient: options.background,
+    });
+    // The disk read takes time. An agent that loaded meanwhile may have streamed rows this
+    // subscriber already saw and skipped as a gap; only its live timeline has them.
+    const loadedMeanwhile = unloaded ? this.agentManager.getAgent(agentId) : null;
+    if (loadedMeanwhile) {
+      return { source: await this.liveTimelinePageSource(loadedMeanwhile), unloadedRecord: null };
+    }
+    if (unloaded) {
+      return {
+        source: this.committedTimelinePageSource(unloaded),
+        unloadedRecord: unloaded.record,
+      };
+    }
+    if (options.background && !this.agentManager.getAgent(agentId)) {
+      throw new TimelineNotLoadedError(agentId);
+    }
     const snapshot = await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
     });
+    return { source: await this.liveTimelinePageSource(snapshot), unloadedRecord: null };
+  }
+
+  private async liveTimelinePageSource(snapshot: ManagedAgent): Promise<AgentTimelinePageSource> {
+    const agentId = snapshot.id;
     return {
       agent: await this.buildAgentPayload(snapshot),
       provider: snapshot.provider,
@@ -7404,6 +7446,44 @@ export class Session {
     });
   }
 
+  /**
+   * One page, or the latest tail instead when the client asked for that and more than one `after`
+   * page is newer than its cursor.
+   */
+  private selectTimelinePage(input: {
+    pageSource: AgentTimelinePageSource;
+    projection: TimelineProjectionMode;
+    direction: AgentTimelineFetchDirection;
+    cursor?: AgentTimelineCursor;
+    pageLimit: number;
+    latestOnOverflow: boolean;
+  }): {
+    control: AgentTimelineFetchResult;
+    selected: AgentTimelineProjectionSelection;
+    overflowed: boolean;
+  } {
+    const { pageSource, projection, direction, cursor, pageLimit } = input;
+    const select = (page: {
+      direction: AgentTimelineFetchDirection;
+      cursor?: AgentTimelineCursor;
+    }) => {
+      const control = pageSource.fetchTimeline({ ...page, limit: pageLimit });
+      const selected = this.selectTimelineProjection({
+        projection,
+        controlTimeline: control,
+        ...page,
+        pageLimit,
+        fetchFullTimeline: () => pageSource.fetchTimeline({ direction: "tail", limit: 0 }),
+      });
+      return { control, selected };
+    };
+    const requested = select({ direction, ...(cursor ? { cursor } : {}) });
+    if (input.latestOnOverflow && direction === "after" && requested.selected.hasNewer) {
+      return { ...select({ direction: "tail" }), overflowed: true };
+    }
+    return { ...requested, overflowed: false };
+  }
+
   private async handleFetchAgentTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "fetch_agent_timeline_request" }>,
     source?: object,
@@ -7420,25 +7500,21 @@ export class Session {
       : undefined;
 
     try {
-      // An unloaded agent answers from its committed timeline at once and loads
-      // in the background, instead of holding the page behind a provider start.
-      const unloaded = await this.readUnloadedAgentTimeline(msg.agentId);
-      const pageSource = unloaded
-        ? this.committedTimelinePageSource(unloaded)
-        : await this.loadedTimelinePageSource(msg.agentId);
-
-      const fetchedControlTimeline = pageSource.fetchTimeline({
-        direction,
-        cursor,
-        limit: pageLimit,
-      });
-      const selectedTimeline = this.selectTimelineProjection({
+      const { source: pageSource, unloadedRecord } = await this.resolveTimelinePageSource(
+        msg.agentId,
+        { background: msg.background === true },
+      );
+      const {
+        control: fetchedControlTimeline,
+        selected: selectedTimeline,
+        overflowed,
+      } = this.selectTimelinePage({
+        pageSource,
         projection,
-        controlTimeline: fetchedControlTimeline,
         direction,
         ...(cursor ? { cursor } : {}),
         pageLimit,
-        fetchFullTimeline: () => pageSource.fetchTimeline({ direction: "tail", limit: 0 }),
+        latestOnOverflow: msg.overflow === "tail",
       });
       const startCursor =
         selectedTimeline.startSeq !== null
@@ -7458,7 +7534,7 @@ export class Session {
             direction,
             projection,
             epoch: selectedTimeline.timeline.epoch,
-            reset: fetchedControlTimeline.reset,
+            reset: overflowed || fetchedControlTimeline.reset,
             staleCursor: fetchedControlTimeline.staleCursor,
             gap: fetchedControlTimeline.gap,
             window: selectedTimeline.timeline.window,
@@ -7492,14 +7568,16 @@ export class Session {
       // `before` pages also catch up the app's recently viewed chats on every reconnect;
       // loading those would restart up to five hidden agents each time and keep them from
       // ever going idle. A reopened chat on screen loads through the focus heartbeat.
-      if (unloaded && direction === "tail" && !cursor) {
-        this.loadOpenedAgentInBackground(unloaded.record);
+      if (unloadedRecord && direction === "tail" && !cursor && msg.background !== true) {
+        this.loadOpenedAgentInBackground(unloadedRecord);
       }
     } catch (error) {
-      this.sessionLogger.error(
-        { err: error, agentId: msg.agentId },
-        "Failed to handle fetch_agent_timeline_request",
-      );
+      if (!(error instanceof TimelineNotLoadedError)) {
+        this.sessionLogger.error(
+          { err: error, agentId: msg.agentId },
+          "Failed to handle fetch_agent_timeline_request",
+        );
+      }
       this.emitForSource(
         {
           type: "fetch_agent_timeline_response",

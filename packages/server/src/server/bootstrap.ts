@@ -1234,7 +1234,7 @@ export async function createPaseoDaemon(
         logger,
       })
     : null;
-  // Local fork (DASEO.md delta 146): archived timelines into one file per agent.
+  // Local fork (DASEO.md delta 146): timelines of agents that are not loaded into one file each.
   const timelineCompaction = startTimelineCompactionSweeper({
     store: durableTimelineStore,
     timelinesDir: path.join(config.paseoHome, "timelines"),
@@ -1244,6 +1244,7 @@ export async function createPaseoDaemon(
     settings: config.timelineCompaction,
     logger,
   });
+  agentManager.onTimelineReleased((agentId) => timelineCompaction.requestCompaction(agentId));
 
   setupAutoArchiveOnMerge({
     paseoHome: config.paseoHome,
@@ -2034,6 +2035,8 @@ export async function createPaseoDaemon(
     detachRecoveryJournal();
     // Before the agents close: a line being written must not be cleared by the shutdown.
     stopWorkspaceNowLine();
+    // Closing an agent asks for its compaction; a shutdown must not start one.
+    const timelineCompactionStopped = timelineCompaction.stop().catch(() => undefined);
     await closeAllAgents(logger, agentManager);
     idleAgentUnloader.stop();
     await agentManager.flushForShutdown().catch(() => undefined);
@@ -2043,7 +2046,7 @@ export async function createPaseoDaemon(
     terminalManager.killAll();
     speechService.stop();
     await historySearch?.stop().catch(() => undefined);
-    await timelineCompaction.stop().catch(() => undefined);
+    await timelineCompactionStopped;
     stopHiddenProjectReconciler();
     await scheduleService.stop().catch(() => undefined);
     await relayRuntime?.stop().catch(() => undefined);

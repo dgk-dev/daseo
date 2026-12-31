@@ -49,11 +49,19 @@ export function traceViewedTimelineSyncEvent(
       traceReturnSync(event.type, { server, agents: formatAgentIds(event.agentIds) });
       return;
     case "catch-up-start":
-      traceReturnSync("catch-up-start", {
+    case "background-fill-start":
+      traceReturnSync(event.type, {
         server,
         agent: shortTraceId(event.agentId),
         direction: event.request.direction,
         afterSeq: event.request.direction === "after" ? event.request.cursor.seq : null,
+      });
+      return;
+    case "background-fill-finish":
+      traceReturnSync("background-fill-finish", {
+        server,
+        agent: shortTraceId(event.agentId),
+        pageEndSeq: event.endCursor?.seq ?? null,
       });
       return;
     case "catch-up-finish":

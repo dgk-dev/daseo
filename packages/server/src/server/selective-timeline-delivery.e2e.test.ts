@@ -151,6 +151,73 @@ test("subscription acknowledgements stay on the requesting socket of a retained 
   ).toBe(false);
 });
 
+test("a page sent right behind the subscription and the live rows leave no gap while rows stream", async () => {
+  const viewer = await connect({ clientId: "early-page", selective: true });
+  expect(viewer.client.getLastServerInfoMessage()?.features?.backgroundTimelineFetch).toBe(true);
+  const agent = await viewer.client.createAgent({
+    provider: "codex",
+    cwd: "/tmp",
+    title: "Early page",
+    modeId: "full-access",
+  });
+  const { agentManager } = daemon.daemon;
+  const append = (index: number) =>
+    agentManager.appendTimelineItem(agent.id, { type: "user_message", text: `row ${index}` });
+  for (let index = 0; index < 5; index += 1) await append(index);
+  const cursor = (await viewer.client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 }))
+    .endCursor!;
+
+  for (let round = 0; round < 10; round += 1) {
+    await viewer.client.setAgentTimelineSubscription([]);
+    viewer.clear();
+    const stream = { active: true };
+    const streamed = (async () => {
+      for (let index = 0; stream.active; index += 1) {
+        await append(1_000 * (round + 1) + index);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    })();
+    // Neither answer is awaited before the other request goes out.
+    const subscription = viewer.client.setAgentTimelineSubscription([agent.id]);
+    const fetch = viewer.client.fetchAgentTimeline(agent.id, {
+      direction: "after",
+      cursor,
+      limit: 0,
+      projection: "canonical",
+    });
+    const [, page] = await Promise.all([subscription, fetch]);
+    await append(999_999);
+    stream.active = false;
+    await streamed;
+    await viewer.barrier(`early-page-${round}`);
+
+    const pageSeqs = page.entries.map((entry) => entry.seqStart);
+    const liveSeqs = viewer.messages.flatMap((message) =>
+      message.type === "agent_stream" && typeof message.payload.seq === "number"
+        ? [message.payload.seq]
+        : [],
+    );
+    const end = agentManager.fetchTimeline(agent.id, { direction: "tail", limit: 1 }).window.maxSeq;
+    const seen = new Set([...pageSeqs, ...liveSeqs]);
+    const missing = [];
+    for (let seq = cursor.seq + 1; seq <= end; seq += 1) if (!seen.has(seq)) missing.push(seq);
+    expect(missing).toEqual([]);
+    expect(new Set(liveSeqs).size).toBe(liveSeqs.length);
+    // A live row past the page never overtakes it: the page is not older than what came before it.
+    const pageIndex = viewer.messages.findIndex(
+      (message) => message.type === "fetch_agent_timeline_response",
+    );
+    const liveBeforePage = viewer.messages
+      .slice(0, pageIndex)
+      .flatMap((message) =>
+        message.type === "agent_stream" && typeof message.payload.seq === "number"
+          ? [message.payload.seq]
+          : [],
+      );
+    expect(Math.max(0, ...liveBeforePage)).toBeLessThanOrEqual(page.endCursor!.seq);
+  }
+}, 60_000);
+
 test("real WebSocket sessions enforce selective delivery, retained resets, downgrade, and dedicated attention", async () => {
   const legacy = await connect({ clientId: "legacy-client", selective: false });
   let capable = await connect({ clientId: "capable-client", selective: true });

@@ -176,7 +176,7 @@ function SortableItemInner<T>({
     : { ref: setNodeRef, ...attributes, ...listeners };
 
   return (
-    <div {...wrapperProps} style={style}>
+    <div {...wrapperProps} style={style} data-dragging={isDragging ? "" : undefined}>
       {renderItem(info)}
     </div>
   );
