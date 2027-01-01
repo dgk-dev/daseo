@@ -1,5 +1,6 @@
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleService } from "../../schedule/service.js";
 
 export interface ScheduleSessionHost {
@@ -10,6 +11,16 @@ export interface ScheduleSessionOptions {
   host: ScheduleSessionHost;
   scheduleService: ScheduleService;
   logger: pino.Logger;
+}
+
+// A run waiting for its second attempt already has an endedAt but is still running (delta 194).
+function didLastRunFail(runs: readonly ScheduleRun[]): boolean {
+  let last: ScheduleRun | null = null;
+  for (const run of runs) {
+    if (run.status === "running") continue;
+    if (!last || (run.endedAt ?? "") >= (last.endedAt ?? "")) last = run;
+  }
+  return last?.status === "failed";
 }
 
 export class ScheduleSession {
@@ -29,8 +40,8 @@ export class ScheduleSession {
     SessionOutboundMessage,
     { type: "schedule/list/response" }
   >["payload"]["schedules"][number] {
-    const { runs: _runs, ...summary } = schedule;
-    return summary;
+    const { runs, ...summary } = schedule;
+    return { ...summary, lastRunFailed: didLastRunFail(runs) };
   }
 
   private emitScheduleRpcError(

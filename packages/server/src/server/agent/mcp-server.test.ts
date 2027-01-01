@@ -4516,6 +4516,56 @@ describe("create_schedule MCP tool", () => {
     });
   });
 
+  it("corrects a bare model id before inheriting the caller's mode and effort, and refuses an unknown provider", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "parent-agent",
+      provider: "opencode",
+      cwd: REPO_CWD,
+      lifecycle: "idle",
+      currentModeId: "build",
+      availableModes: [],
+      config: { title: "Parent agent", thinkingOptionId: "high" },
+    } as ManagedAgent);
+    const { manager, stub } = createOpenCodeManager();
+    stub.listProviders.mockResolvedValue([
+      {
+        ...buildSnapshotEntry({ provider: "opencode", label: "OpenCode" }),
+        models: [{ provider: "opencode", id: "openrouter/some-model", label: "Some" }],
+      },
+    ]);
+    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+      createStoredSchedule(input),
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+    const tool = registeredTool(server, "create_schedule");
+    const input = { prompt: "say hello", cron: "*/5 * * * *" };
+
+    const response = await tool.handler({ ...input, provider: "openrouter/some-model" });
+    expect(response.structuredContent.target).toEqual({
+      type: "new-agent",
+      config: {
+        provider: "opencode",
+        model: "openrouter/some-model",
+        cwd: REPO_CWD,
+        modeId: "build",
+        thinkingOptionId: "high",
+      },
+    });
+
+    await expect(tool.handler({ ...input, provider: "nowhere/some-model" })).rejects.toThrow(
+      "Provider nowhere is not configured. Pass provider as <provider>/<model> with one of: claude, codex, opencode",
+    );
+    expect(createOrReplace).toHaveBeenCalledTimes(1);
+  });
+
   it("passes timezone through cron create_schedule input", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const createOrReplace = vi.fn(async (scheduleInput: CreateScheduleInput) =>

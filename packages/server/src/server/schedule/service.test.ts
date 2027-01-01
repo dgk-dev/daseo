@@ -41,6 +41,10 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
+import {
+  ProviderNotConfiguredError,
+  resolveProviderModelValue,
+} from "../agent/tools/provider-model-value.js";
 import type { ScheduleExecutionResult, StoredSchedule } from "@getpaseo/protocol/schedule/types";
 
 interface ScheduleServiceInternals {
@@ -110,8 +114,13 @@ let workspaceArchiveInProgress = false;
 
 type TestScheduleServiceOptions = Omit<
   ScheduleServiceOptions,
-  "createAgent" | "createDirectoryWorkspace" | "createPaseoWorktreeWorkspace" | "archiveWorkspace"
+  | "createAgent"
+  | "createDirectoryWorkspace"
+  | "createPaseoWorktreeWorkspace"
+  | "archiveWorkspace"
+  | "resolveProviderModel"
 > & {
+  resolveProviderModel?: ScheduleServiceOptions["resolveProviderModel"];
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig">;
   createAgent?: ScheduleServiceOptions["createAgent"];
@@ -190,6 +199,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
     }
   };
   return new ScheduleService({
+    resolveProviderModel: async (value) => value,
     ...options,
     createAgent:
       options.createAgent ??
@@ -605,7 +615,7 @@ describe("ScheduleService", () => {
           startedAt: now.toISOString(),
           endedAt: null,
           status: "running",
-          agentId: null,
+          agentId: "00000000-0000-4000-8000-000000000001",
           output: null,
           error: null,
         },
@@ -2633,9 +2643,12 @@ describe("ScheduleService", () => {
 
     expect(archiveCalls).toEqual([workspaceId]);
     const inspected = await service2.inspect(created.id);
+    // No agent existed yet, so the run waits for its second attempt (delta 194).
     expect(inspected.runs[0]).toMatchObject({
-      status: "failed",
+      status: "running",
       agentId: null,
+      workspaceId: null,
+      endedAt: now.toISOString(),
       error: "Daemon restarted before the scheduled run completed",
     });
     await service2.stop();
@@ -4089,6 +4102,452 @@ describe("ScheduleService", () => {
       expect(
         parseHeldModelFallback("opus is held back to protect Fable's weekly share"),
       ).toBeNull();
+    });
+  });
+
+  describe("a run that failed before its agent existed (delta 194)", () => {
+    const AGENT_ID = "00000000-0000-4000-8000-000000000194";
+    const at = (time: string) => new Date(`2026-01-05T${time}.000Z`);
+
+    type Outcome = Error | ScheduleExecutionResult;
+
+    function setup(
+      outcomes: Outcome[],
+      options: Partial<TestScheduleServiceOptions> = {},
+    ): { service: ScheduleService; attempts: string[] } {
+      const attempts: string[] = [];
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: new AgentManager({ logger: createTestLogger() }),
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        runner: async (_schedule, runId) => {
+          attempts.push(runId);
+          const outcome = outcomes[attempts.length - 1];
+          if (!outcome) throw new Error("unexpected attempt");
+          if (outcome instanceof Error) throw outcome;
+          return outcome;
+        },
+        ...options,
+      });
+      return { service, attempts };
+    }
+
+    function createDaily(service: ScheduleService, maxRuns?: number) {
+      return service.create({
+        name: "six o'clock check",
+        prompt: "check",
+        cadence: { type: "cron", expression: "0 6 * * *" },
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+        maxRuns,
+      });
+    }
+
+    const secondAttemptStarted = (service: ScheduleService, id: string) =>
+      vi.waitFor(async () => expect((await service.inspect(id)).runs[0]?.endedAt).toBeNull());
+
+    async function tickAt(service: ScheduleService, time: string) {
+      now = at(time);
+      await service.tick();
+    }
+
+    beforeEach(() => {
+      now = at("05:00:00");
+    });
+
+    test("a one-off is tried again two minutes later in the same run and used up by that attempt", async () => {
+      const { service, attempts } = setup([
+        new Error("no account is ready"),
+        { agentId: AGENT_ID, output: "done" },
+      ]);
+      const { id } = await createDaily(service, 1);
+
+      await tickAt(service, "06:00:00");
+      const waiting = await service.inspect(id);
+      expect(waiting.status).toBe("active");
+      expect(waiting.runs).toHaveLength(1);
+      expect(waiting.runs[0]).toMatchObject({ status: "running", error: "no account is ready" });
+
+      await tickAt(service, "06:01:59");
+      expect(attempts).toHaveLength(1);
+
+      await tickAt(service, "06:02:00");
+      const finished = await service.inspect(id);
+      expect(attempts).toEqual([waiting.runs[0]?.id, waiting.runs[0]?.id]);
+      expect(finished.status).toBe("completed");
+      expect(finished.runs).toHaveLength(1);
+      expect(finished.runs[0]).toMatchObject({
+        status: "succeeded",
+        agentId: AGENT_ID,
+        scheduledFor: at("06:00:00").toISOString(),
+        error: null,
+      });
+    });
+
+    test("the second failure is final, keeps both reasons and never leads to a third attempt", async () => {
+      const { service, attempts } = setup([new Error("first"), new Error("second")]);
+      const { id } = await createDaily(service, 1);
+
+      await tickAt(service, "06:00:00");
+      await tickAt(service, "06:02:00");
+      await tickAt(service, "06:10:00");
+
+      const finished = await service.inspect(id);
+      expect(attempts).toHaveLength(2);
+      expect(finished.status).toBe("completed");
+      expect(finished.runs).toHaveLength(1);
+      expect(finished.runs[0]).toMatchObject({
+        status: "failed",
+        error: "first (second attempt: second)",
+      });
+    });
+
+    test("a repeating schedule keeps its next slot", async () => {
+      const { service } = setup([new Error("down"), { agentId: AGENT_ID, output: "ok" }]);
+      const { id } = await createDaily(service);
+
+      await tickAt(service, "06:00:00");
+      await tickAt(service, "06:02:00");
+
+      const schedule = await service.inspect(id);
+      expect(schedule.status).toBe("active");
+      expect(schedule.nextRunAt).toBe("2026-01-06T06:00:00.000Z");
+      expect(schedule.runs).toHaveLength(1);
+    });
+
+    test("a missing folder, an unknown provider and a run started by hand are not tried again", async () => {
+      const gone = setup([new ScheduleTargetGoneError("gone")]);
+      const goneSchedule = await createDaily(gone.service, 1);
+      await tickAt(gone.service, "06:00:00");
+      expect((await gone.service.inspect(goneSchedule.id)).runs[0]?.status).toBe("failed");
+
+      now = at("05:00:00");
+      const unknown = setup([
+        new ProviderNotConfiguredError("Provider nowhere is not configured."),
+      ]);
+      const unknownSchedule = await createDaily(unknown.service, 1);
+      await tickAt(unknown.service, "06:00:00");
+      expect(await unknown.service.inspect(unknownSchedule.id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "failed", error: "Provider nowhere is not configured." }],
+      });
+
+      const manual = setup([new Error("down")]);
+      const manualSchedule = await createDaily(manual.service);
+      const result = await manual.service.runOnce(manualSchedule.id);
+      expect(result.runs[0]).toMatchObject({ status: "failed", error: "down" });
+    });
+
+    test("overlapping ticks start one second attempt", async () => {
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started = 0;
+      const { service } = setup([], {
+        runner: async () => {
+          started += 1;
+          if (started === 1) throw new Error("down");
+          await held;
+          return { agentId: AGENT_ID, output: "ok" };
+        },
+      });
+      const { id } = await createDaily(service, 1);
+      await tickAt(service, "06:00:00");
+
+      now = at("06:02:00");
+      const first = service.tick();
+      const second = service.tick();
+      await secondAttemptStarted(service, id);
+      // A second service over the same files has no in-memory guard: the stored claim stops it.
+      const other = setup([{ agentId: AGENT_ID, output: "ok" }]);
+      await other.service.tick();
+      release();
+      await Promise.all([first, second]);
+
+      expect(started).toBe(2);
+      expect(other.attempts).toHaveLength(0);
+      expect((await service.inspect(id)).runs).toHaveLength(1);
+    });
+
+    test("a restart while waiting keeps the second attempt; a restart during it ends the run", async () => {
+      const before = setup([new Error("down")]);
+      const { id } = await createDaily(before.service, 1);
+      await tickAt(before.service, "06:00:00");
+
+      now = at("06:01:00");
+      const after = setup([], { runner: () => new Promise<ScheduleExecutionResult>(() => {}) });
+      await after.service.start();
+      await after.service.stop();
+      expect((await after.service.inspect(id)).runs[0]).toMatchObject({
+        status: "running",
+        error: "down",
+      });
+
+      now = at("06:02:00");
+      void after.service.tick();
+      await secondAttemptStarted(after.service, id);
+
+      now = at("06:03:00");
+      const last = setup([]);
+      await last.service.start();
+      await last.service.stop();
+      await tickAt(last.service, "06:30:00");
+      expect(last.attempts).toHaveLength(0);
+      expect(await last.service.inspect(id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "failed" }],
+      });
+    });
+
+    test("an agent whose id never reached the run record rules out another attempt", async () => {
+      const { service, attempts } = setup([], {
+        runner: async (_schedule, runId) => {
+          attempts.push(runId);
+          await agentStorage.upsert(
+            buildAgentRecord({
+              id: AGENT_ID,
+              cwd: tempDir,
+              iso: now.toISOString(),
+              archivedAt: now.toISOString(),
+              labels: { "paseo.schedule-run": runId },
+            }),
+          );
+          throw new Error("late failure");
+        },
+      });
+      const { id } = await createDaily(service, 1);
+
+      await tickAt(service, "06:00:00");
+      await tickAt(service, "06:02:00");
+
+      expect(attempts).toHaveLength(1);
+      expect(await service.inspect(id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "failed", error: "late failure" }],
+      });
+    });
+
+    test("an agent that appears while the run waits stops the second attempt", async () => {
+      const { service, attempts } = setup([new Error("timed out")]);
+      const { id } = await createDaily(service, 1);
+      await tickAt(service, "06:00:00");
+      await agentStorage.upsert(
+        buildAgentRecord({
+          id: AGENT_ID,
+          cwd: tempDir,
+          iso: now.toISOString(),
+          labels: { "paseo.schedule-run": attempts[0] ?? "" },
+        }),
+      );
+
+      await tickAt(service, "06:02:00");
+
+      expect(attempts).toHaveLength(1);
+      expect((await service.inspect(id)).runs[0]).toMatchObject({
+        status: "failed",
+        error: "timed out (second attempt: not started, the first one had created an agent)",
+      });
+    });
+
+    test("more than an hour later the second attempt is given up", async () => {
+      const { service, attempts } = setup([new Error("down")]);
+      const { id } = await createDaily(service, 1);
+      await tickAt(service, "06:00:00");
+
+      await tickAt(service, "07:00:01");
+
+      expect(attempts).toHaveLength(1);
+      expect(await service.inspect(id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "failed" }],
+      });
+    });
+
+    test("run now takes the waiting attempt instead of adding a run", async () => {
+      const { service, attempts } = setup([new Error("down"), { agentId: AGENT_ID, output: "ok" }]);
+      const { id } = await createDaily(service, 1);
+      await tickAt(service, "06:00:00");
+
+      now = at("06:00:30");
+      await service.runOnce(id);
+      await tickAt(service, "06:02:00");
+
+      expect(attempts).toHaveLength(2);
+      const finished = await service.inspect(id);
+      expect(finished.status).toBe("completed");
+      expect(finished.runs).toHaveLength(1);
+    });
+
+    test("a new time for a waiting one-off replaces the failed slot", async () => {
+      const { service, attempts } = setup([new Error("down"), { agentId: AGENT_ID, output: "ok" }]);
+      const { id } = await createDaily(service, 1);
+      await tickAt(service, "06:00:00");
+
+      await service.update({ id, cadence: { type: "cron", expression: "0 9 * * *" } });
+      await tickAt(service, "06:02:00");
+      expect(attempts).toHaveLength(1);
+
+      await tickAt(service, "09:00:00");
+      expect(attempts).toHaveLength(2);
+      expect((await service.inspect(id)).status).toBe("completed");
+    });
+
+    test("a real launch that fails once leaves one agent", async () => {
+      const manager = new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      });
+      let launches = 0;
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: manager,
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        createAgent: async (input) => {
+          launches += 1;
+          if (launches === 1) throw new Error("no account is ready");
+          return createAgentCommand(
+            {
+              agentManager: manager,
+              agentStorage,
+              logger: createTestLogger(),
+              providerSnapshotManager:
+                NO_UNATTENDED_SCHEDULE_POLICY as unknown as ProviderSnapshotManager,
+            },
+            input,
+          );
+        },
+      });
+      const { id } = await createDaily(service, 1);
+
+      await tickAt(service, "06:00:00");
+      await tickAt(service, "06:02:00");
+
+      const finished = await service.inspect(id);
+      expect(finished.status).toBe("completed");
+      expect(finished.runs).toHaveLength(1);
+      expect(finished.runs[0]?.status).toBe("succeeded");
+      const agents = await agentStorage.list();
+      expect(agents).toHaveLength(1);
+      expect(agents[0]?.id).toBe(finished.runs[0]?.agentId);
+    });
+  });
+
+  describe("the provider of a new-agent schedule is checked (delta 194)", () => {
+    const WRONG = { provider: "pi-claude", model: "claude-opus-5-6" };
+    const RIGHT = { provider: "pi", model: "pi-claude/claude-opus-5-6" };
+    const catalog = {
+      listRegisteredProviderIds: () => ["claude", "pi"],
+      listProviders: async () => [
+        {
+          provider: "pi",
+          status: "ready" as const,
+          enabled: true,
+          models: [{ provider: "pi", id: "pi-claude/claude-opus-5-6", label: "Opus" }],
+        },
+      ],
+    };
+    const UNKNOWN =
+      "Provider nowhere is not configured. Pass provider as <provider>/<model> with one of: claude, pi";
+
+    function setup(options: Partial<TestScheduleServiceOptions> = {}) {
+      return createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: new AgentManager({ logger: createTestLogger() }),
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        runner: async () => ({ agentId: null, output: "ok" }),
+        resolveProviderModel: (value) => resolveProviderModelValue(catalog, value),
+        ...options,
+      });
+    }
+
+    const input = (config: { provider: string; model?: string }) => ({
+      name: "nightly",
+      prompt: "check",
+      cadence: { type: "cron" as const, expression: "0 6 * * *" },
+      target: { type: "new-agent" as const, config: { ...config, cwd: tempDir } },
+    });
+
+    async function storeUnchecked(config: { provider: string; model?: string }) {
+      return setup({ resolveProviderModel: async (value) => value }).create({
+        ...input(config),
+        maxRuns: 1,
+      });
+    }
+
+    test.each(["create", "createOrReplace"] as const)(
+      "%s corrects a bare model id and refuses an unknown provider",
+      async (method) => {
+        const service = setup();
+        expect((await service[method](input(WRONG))).target).toMatchObject({ config: RIGHT });
+        await expect(
+          service[method](input({ provider: "nowhere", model: "some-model" })),
+        ).rejects.toThrow(UNKNOWN);
+        await expect(service[method](input({ provider: "nowhere" }))).rejects.toThrow(UNKNOWN);
+        expect(await service.list()).toHaveLength(1);
+      },
+    );
+
+    test("a registered provider is stored as given", async () => {
+      const service = setup();
+      const schedule = await service.create(input({ provider: "claude" }));
+      expect(schedule.target).toEqual(input({ provider: "claude" }).target);
+    });
+
+    test("update corrects or refuses a new provider and leaves other edits alone", async () => {
+      const service = setup();
+      const { id } = await service.create(input({ provider: "claude" }));
+
+      expect((await service.update({ id, newAgentConfig: WRONG })).target).toMatchObject({
+        config: RIGHT,
+      });
+      await expect(
+        service.update({ id, newAgentConfig: { provider: "nowhere", model: "some-model" } }),
+      ).rejects.toThrow(UNKNOWN);
+      expect((await service.inspect(id)).target).toMatchObject({ config: RIGHT });
+
+      const unknown = await storeUnchecked({ provider: "nowhere" });
+      const moved = await service.update({ id: unknown.id, newAgentConfig: { cwd: "/tmp" } });
+      expect(moved.target).toMatchObject({ config: { provider: "nowhere", cwd: "/tmp" } });
+    });
+
+    test("registering again replaces a namesake stored under the wrong provider", async () => {
+      const stored = await storeUnchecked(WRONG);
+      const replaced = await setup().createOrReplace(input(WRONG));
+      expect(replaced.id).toBe(stored.id);
+      expect(await setup().list()).toHaveLength(1);
+    });
+
+    test("a stored wrong provider is corrected when it runs; an unknown one fails at once", async () => {
+      const launched: unknown[] = [];
+      const service = setup({
+        runner: undefined,
+        createAgent: async (agentInput) => {
+          launched.push(agentInput.kind === "mcp" ? agentInput.provider : null);
+          throw new Error("stop here");
+        },
+      });
+      const wrong = await storeUnchecked(WRONG);
+      const unknown = await storeUnchecked({ provider: "nowhere", model: "some-model" });
+
+      now = new Date(wrong.nextRunAt!);
+      await service.tick();
+
+      expect(launched).toEqual(["pi/pi-claude/claude-opus-5-6"]);
+      expect((await service.inspect(wrong.id)).target).toMatchObject({ config: RIGHT });
+      expect(await service.inspect(unknown.id)).toMatchObject({
+        status: "completed",
+        runs: [{ status: "failed", error: UNKNOWN }],
+      });
     });
   });
 

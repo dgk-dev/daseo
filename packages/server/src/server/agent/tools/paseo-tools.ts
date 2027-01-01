@@ -48,6 +48,7 @@ import {
   type UpdateScheduleInput,
 } from "@getpaseo/protocol/schedule/types";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
+import { resolveProviderModelValue } from "./provider-model-value.js";
 import {
   AgentModelSchema,
   AgentProviderEnum,
@@ -1755,7 +1756,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     }
     applyCreateAgentSettingsModel(input);
     if (typeof input.provider === "string") {
-      input.provider = await resolveCreateAgentProvider(input.provider);
+      input.provider = await resolveProviderModelValue(providerSnapshotManager, input.provider);
     }
     return placeAgentScopedCreateAgentCwd(input);
   }
@@ -1816,37 +1817,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       );
     }
     return providerValue;
-  }
-
-  // Some model ids contain "/" themselves (Pi lists pi-codex/gpt-6-luna), so a bare model id reads
-  // as provider "pi-codex". When the part before the first "/" is not a registered provider and
-  // exactly one provider lists the whole value as a model id, that provider is meant.
-  async function resolveCreateAgentProvider(value: string): Promise<string> {
-    const providerValue = value.trim();
-    const slashIndex = providerValue.indexOf("/");
-    const registered = providerSnapshotManager.listRegisteredProviderIds();
-    if (slashIndex <= 0 || registered.includes(providerValue.slice(0, slashIndex))) {
-      return providerValue;
-    }
-    const entries = await providerSnapshotManager.listProviders({ wait: true });
-    const owners = entries
-      .filter((entry) =>
-        entry.models?.some(
-          (model) => model.id === providerValue || model.aliases?.includes(providerValue),
-        ),
-      )
-      .map((entry) => entry.provider);
-    if (owners.length === 1) {
-      return `${owners[0]}/${providerValue}`;
-    }
-    if (owners.length > 1) {
-      throw new Error(
-        `Model ${providerValue} is listed by ${owners.join(", ")}; pass provider as <provider>/${providerValue}`,
-      );
-    }
-    throw new Error(
-      `Provider ${providerValue.slice(0, slashIndex)} is not configured. Pass provider as <provider>/<model> with one of: ${registered.join(", ")}`,
-    );
   }
 
   function hasLegacyCreateAgentPlacement(args: unknown): boolean {
@@ -2806,7 +2776,15 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation }),
+        target: resolveNewAgentScheduleTarget({
+          // Corrected before the caller's mode and effort are inherited: those follow only when the
+          // schedule uses the caller's own provider.
+          provider: provider?.trim()
+            ? await resolveProviderModelValue(providerSnapshotManager, provider)
+            : provider,
+          cwd,
+          isolation,
+        }),
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),

@@ -37,6 +37,7 @@ import {
   resolveScheduleLanding,
   runQuietCheckProcess,
 } from "../automation-policy.js";
+import { ProviderNotConfiguredError } from "../agent/tools/provider-model-value.js";
 import { ScheduleStore } from "./store.js";
 import { readRetryPolicy, retrySkipReason, skippedRetryOutput } from "./retry-policy.js";
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
@@ -53,11 +54,17 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL, SCHEDULE_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
+const SCHEDULE_RUN_LABEL = "paseo.schedule-run";
 // A completed schedule stays in the list this long, then its file moves to schedules/archive
 // (Daseo delta 167: 461 finished schedules made every listing 1.9 MB and every tick re-read
 // all 627 files).
 export const COMPLETED_SCHEDULE_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 const COMPLETED_SCHEDULE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+// Delta 194: a new-agent run that failed before its agent existed is tried once more after this
+// delay. A second attempt this long after the first one started is given up: after a long outage
+// a job for 02:00 does not surprise the owner at noon.
+export const SECOND_ATTEMPT_DELAY_MS = 2 * 60 * 1000;
+const SECOND_ATTEMPT_MAX_AGE_MS = 60 * 60 * 1000;
 
 // A run failed because its target no longer exists: the agent was deleted or
 // archived, or a new-agent cwd was removed. These are permanent, so the schedule
@@ -173,10 +180,58 @@ function countCompletedRuns(schedule: StoredSchedule): number {
   return schedule.runs.filter((run) => run.status !== "running").length;
 }
 
+// Delta 194: the stored states of a run that may be tried twice, in the fields every reader knows.
+//   first attempt running    status running, error null, endedAt null
+//   waiting for the second   status running, error = the first failure, endedAt = when it failed
+//   second attempt running   status running, error = the first failure, endedAt null
+// A waiting run is still running, so it does not count against maxRuns.
+function findWaitingRun(schedule: StoredSchedule): ScheduleRun | null {
+  return schedule.runs.find((run) => run.status === "running" && run.endedAt !== null) ?? null;
+}
+
+function isSecondAttemptDue(run: ScheduleRun, now: Date): boolean {
+  return (
+    run.endedAt !== null &&
+    new Date(run.endedAt).getTime() + SECOND_ATTEMPT_DELAY_MS <= now.getTime()
+  );
+}
+
+function isTooLateForSecondAttempt(run: ScheduleRun, now: Date): boolean {
+  return now.getTime() - new Date(run.startedAt).getTime() > SECOND_ATTEMPT_MAX_AGE_MS;
+}
+
+function toWaitingRun(run: ScheduleRun, error: string, now: Date): ScheduleRun {
+  return { ...run, endedAt: now.toISOString(), workspaceId: null, output: null, error };
+}
+
+function describeRunError(firstError: string | null, error: string): string {
+  if (firstError === null) return error;
+  return firstError === error
+    ? `${error} (tried twice)`
+    : `${firstError} (second attempt: ${error})`;
+}
+
+// A new time replaces the slot that was waiting; otherwise its second attempt would use up a
+// one-off before the new time comes.
+function dropWaitingRun(schedule: StoredSchedule): StoredSchedule {
+  const waiting = findWaitingRun(schedule);
+  return waiting
+    ? { ...schedule, runs: schedule.runs.filter((run) => run.id !== waiting.id) }
+    : schedule;
+}
+
 // Delta 76: a scheduled run's session stays after it finishes unless the schedule
 // says `archiveOnFinish: true`. The owner reads what a run did from its session; an
 // archived one hides that (2026-11-02). A run that produced no agent still archives.
 type ScheduleNewAgentConfig = Extract<ScheduleTarget, { type: "new-agent" }>["config"];
+
+interface ClaimedRun {
+  schedule: StoredSchedule;
+  runId: string;
+  scheduledFor: string;
+  /** What the first attempt failed with; null when this is the first attempt. */
+  firstError: string | null;
+}
 
 interface RecoveredScheduleLoss {
   scheduleId: string;
@@ -434,6 +489,11 @@ export interface ScheduleServiceOptions {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   archiveWorkspace: (workspaceId: string) => Promise<void>;
+  /**
+   * Corrects a provider or provider/model value, or throws ProviderNotConfiguredError (delta 194).
+   * Required, so a schedule can never be stored or launched unchecked.
+   */
+  resolveProviderModel: (value: string) => Promise<string>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
   /** How often a run held on background waits re-checks them (tests shorten it). */
@@ -461,6 +521,7 @@ export class ScheduleService {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
+  private readonly resolveProviderModel: (value: string) => Promise<string>;
   private readonly now: () => Date;
   private readonly runner: (
     schedule: StoredSchedule,
@@ -484,6 +545,7 @@ export class ScheduleService {
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
+    this.resolveProviderModel = options.resolveProviderModel;
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
     this.backgroundWaitPollMs = options.backgroundWaitPollMs ?? 5_000;
@@ -547,8 +609,36 @@ export class ScheduleService {
     return this.createScheduleRecord(input, {
       name: trimOptionalName(input.name),
       prompt,
-      target: input.target,
+      target: await this.resolveTargetProvider(input.target),
     });
+  }
+
+  private async resolveTargetProvider(target: ScheduleTarget): Promise<ScheduleTarget> {
+    if (target.type !== "new-agent") return target;
+    const value = formatScheduleProviderModel(target.config);
+    const resolved = await this.resolveProviderModel(value);
+    if (resolved === value.trim()) return target;
+    const slashIndex = resolved.indexOf("/");
+    return {
+      ...target,
+      config: {
+        ...target.config,
+        provider: resolved.slice(0, slashIndex),
+        model: resolved.slice(slashIndex + 1),
+      },
+    };
+  }
+
+  /** Corrects the provider of a schedule stored before registration checked it (delta 194). */
+  private async correctStoredProvider(schedule: StoredSchedule): Promise<StoredSchedule> {
+    const target = await this.resolveTargetProvider(schedule.target);
+    if (target === schedule.target) return schedule;
+    await this.store.update(schedule.id, (current) =>
+      JSON.stringify(current.target) === JSON.stringify(schedule.target)
+        ? { ...current, target }
+        : current,
+    );
+    return { ...schedule, target };
   }
 
   private async createScheduleRecord(
@@ -589,16 +679,25 @@ export class ScheduleService {
     const name = trimOptionalName(input.name);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
+    const inputTarget = await this.resolveTargetProvider(input.target);
     if (name === null) {
-      return this.createScheduleRecord(input, { name, prompt, target: input.target });
+      return this.createScheduleRecord(input, { name, prompt, target: inputTarget });
     }
 
-    const inputTarget = input.target;
+    // A namesake still stored under the wrong provider must match the corrected target, or it
+    // would keep firing next to its replacement.
+    for (const schedule of await this.store.list()) {
+      if (schedule.name !== name || schedule.status === "completed") continue;
+      await this.correctStoredProvider(schedule).catch((error) => {
+        if (!(error instanceof ProviderNotConfiguredError)) throw error;
+      });
+    }
     return this.store.upsertByNameAndTarget(name, inputTarget, {
       create: async () => {
         return this.buildScheduleRecord(input, { name, prompt, target: inputTarget });
       },
-      update: async (current) => {
+      update: async (stored) => {
+        const current = dropWaitingRun(stored);
         const now = this.now();
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
@@ -695,7 +794,7 @@ export class ScheduleService {
         validateScheduleCadence(cadence);
         const nextRunAt =
           updated.status === "active" ? computeNextRunAt(cadence, now).toISOString() : null;
-        updated = { ...updated, cadence, nextRunAt };
+        updated = { ...dropWaitingRun(updated), cadence, nextRunAt };
       }
 
       if (input.newAgentConfig !== undefined) {
@@ -703,9 +802,13 @@ export class ScheduleService {
           throw new Error("new-agent config updates are only valid for new-agent target schedules");
         }
         const patchedTarget = applyNewAgentConfig(updated.target, input.newAgentConfig);
+        const { provider, model } = input.newAgentConfig;
         updated = {
           ...updated,
-          target: patchedTarget,
+          target:
+            provider !== undefined || model !== undefined
+              ? await this.resolveTargetProvider(patchedTarget)
+              : patchedTarget,
         };
       }
 
@@ -841,10 +944,17 @@ export class ScheduleService {
     }
     const schedules = await this.store.list();
     for (const schedule of schedules) {
-      if (schedule.status !== "active" || !schedule.nextRunAt) {
+      if (schedule.status !== "active" || this.runningScheduleIds.has(schedule.id)) {
         continue;
       }
-      if (this.runningScheduleIds.has(schedule.id)) {
+      const waitingRun = findWaitingRun(schedule);
+      if (waitingRun) {
+        if (isSecondAttemptDue(waitingRun, now)) {
+          await this.runSchedule(schedule, now);
+        }
+        continue;
+      }
+      if (!schedule.nextRunAt) {
         continue;
       }
       if (shouldCompleteSchedule(schedule, now)) {
@@ -863,6 +973,7 @@ export class ScheduleService {
       if (
         schedule.status !== "active" ||
         !schedule.nextRunAt ||
+        findWaitingRun(schedule) ||
         !shouldCompleteSchedule(schedule, now)
       ) {
         return schedule;
@@ -918,13 +1029,17 @@ export class ScheduleService {
       runId: string;
     }> = [];
     const loss: RecoveredScheduleLoss = { scheduleId, interrupted: false, missedSlots: 0 };
-    await this.store.update(scheduleId, (current) => {
+    await this.store.update(scheduleId, async (current) => {
+      interruptedWorkspaces.length = 0;
       loss.interrupted = false;
       loss.missedSlots = 0;
       let updated = { ...current };
       let dirty = false;
 
-      const runningIndex = updated.runs.findIndex((run) => run.status === "running");
+      // A run waiting for its second attempt was not interrupted; the tick picks it up.
+      const runningIndex = updated.runs.findIndex(
+        (run) => run.status === "running" && run.endedAt === null,
+      );
       if (runningIndex !== -1) {
         const runs = [...updated.runs];
         const runningRun = runs[runningIndex];
@@ -942,13 +1057,17 @@ export class ScheduleService {
             runId: runningRun.id,
           });
         }
-        runs[runningIndex] = {
-          ...runningRun,
-          status: "failed",
-          endedAt: now.toISOString(),
-          error: "Daemon restarted before the scheduled run completed",
-        };
-        loss.interrupted = true;
+        const error = "Daemon restarted before the scheduled run completed";
+        const tryAgain = await this.canTryAgain(updated, runningRun, now);
+        runs[runningIndex] = tryAgain
+          ? toWaitingRun(runningRun, error, now)
+          : {
+              ...runningRun,
+              status: "failed",
+              endedAt: now.toISOString(),
+              error: describeRunError(runningRun.error, error),
+            };
+        loss.interrupted = !tryAgain;
         updated = { ...updated, runs };
         if (shouldCompleteSchedule(updated, now)) {
           updated = completeSchedule(updated, now);
@@ -1062,32 +1181,22 @@ export class ScheduleService {
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
     this.runningScheduleIds.add(schedule.id);
     try {
-      let runId: string;
-      let scheduledFor: string;
-      let scheduleWithRun: StoredSchedule;
-      if (manual) {
-        runId = randomUUID();
-        scheduledFor = now.toISOString();
-        const runningRun: ScheduleRun = {
-          id: runId,
-          scheduledFor,
-          startedAt: now.toISOString(),
-          endedAt: null,
-          status: "running",
-          agentId: null,
-          output: null,
-          error: null,
-        };
-        scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
-      } else {
-        const claimed = await this.claimDueRun(schedule.id, now);
-        if (!claimed) {
-          return;
-        }
-        ({ schedule: scheduleWithRun, runId, scheduledFor } = claimed);
+      const claimed =
+        (await this.claimSecondAttempt(schedule.id, now, manual)) ??
+        (manual
+          ? await this.startManualRun(schedule.id, now)
+          : await this.claimDueRun(schedule.id, now));
+      if (!claimed) {
+        return;
       }
+      const { schedule: scheduleWithRun, runId, scheduledFor, firstError } = claimed;
+      // "Run now" on a waiting run takes its second attempt, which settles the slot like any other.
+      const outsideCadence = manual && firstError === null;
 
       try {
+        if (firstError !== null) {
+          await this.assertSecondAttemptAllowed(scheduleWithRun, runId, now, manual);
+        }
         const policy = await readRetryPolicy(this.paseoHome, schedule.id);
         const skip = policy
           ? retrySkipReason(
@@ -1108,19 +1217,29 @@ export class ScheduleService {
           output: result.output,
           error: null,
           targetGone: false,
-          manual,
+          manual: outsideCadence,
         });
       } catch (error) {
         const targetGone = error instanceof ScheduleTargetGoneError;
+        const message = error instanceof Error ? error.message : String(error);
+        // Neither a missing folder nor an unknown provider heals in two minutes.
+        const canHeal = !targetGone && !(error instanceof ProviderNotConfiguredError);
+        if (!manual && canHeal && (await this.deferToSecondAttempt(schedule.id, runId, message))) {
+          this.logger.warn(
+            { err: error, scheduleId: schedule.id, runId },
+            "Scheduled run failed before its agent existed; trying once more",
+          );
+          return;
+        }
         const finished = await this.finishRun({
           scheduleId: schedule.id,
           runId,
           status: "failed",
           agentId: null,
           output: null,
-          error: error instanceof Error ? error.message : String(error),
+          error: describeRunError(firstError, message),
           targetGone,
-          manual,
+          manual: outsideCadence,
         });
         await this.noticeFailedRunWithoutSession(finished, runId, targetGone);
       }
@@ -1129,15 +1248,127 @@ export class ScheduleService {
     }
   }
 
-  private async claimDueRun(
+  /**
+   * Whether an agent was created for this run, also when its id never reached the run record (a
+   * creation that failed late, a retired held-model attempt, a restart in between).
+   */
+  private async hasRunAgent(runId: string): Promise<boolean> {
+    return (await this.agentStorage.list()).some(
+      (record) => record.labels?.[SCHEDULE_RUN_LABEL] === runId,
+    );
+  }
+
+  private async canTryAgain(
+    schedule: StoredSchedule,
+    run: ScheduleRun,
+    now: Date,
+  ): Promise<boolean> {
+    return (
+      schedule.target.type === "new-agent" &&
+      schedule.status === "active" &&
+      run.status === "running" &&
+      run.agentId === null &&
+      run.error === null &&
+      !isTooLateForSecondAttempt(run, now) &&
+      !(await this.hasRunAgent(run.id))
+    );
+  }
+
+  private async deferToSecondAttempt(
+    scheduleId: string,
+    runId: string,
+    error: string,
+  ): Promise<boolean> {
+    let deferred = false;
+    await this.store.update(scheduleId, async (schedule) => {
+      const now = this.now();
+      const run = schedule.runs.find((candidate) => candidate.id === runId);
+      if (!run || !(await this.canTryAgain(schedule, run, now))) {
+        return schedule;
+      }
+      deferred = true;
+      return {
+        ...schedule,
+        updatedAt: now.toISOString(),
+        runs: schedule.runs.map((candidate) =>
+          candidate.id === runId ? toWaitingRun(candidate, error, now) : candidate,
+        ),
+      };
+    });
+    return deferred;
+  }
+
+  // Clearing endedAt in one serialized update is the claim: an overlapping tick finds nothing
+  // waiting, and after a restart the run reads as an interrupted second attempt, never a third.
+  private async claimSecondAttempt(
     scheduleId: string,
     now: Date,
-  ): Promise<{ schedule: StoredSchedule; runId: string; scheduledFor: string } | null> {
-    let claimed: { schedule: StoredSchedule; runId: string; scheduledFor: string } | null = null;
+    manual: boolean,
+  ): Promise<ClaimedRun | null> {
+    let claimed: ClaimedRun | null = null;
+    const updatedSchedule = await this.store.update(scheduleId, (schedule) => {
+      const waiting = findWaitingRun(schedule);
+      if (!waiting) {
+        return schedule;
+      }
+      if (!manual && (schedule.status !== "active" || !isSecondAttemptDue(waiting, now))) {
+        return schedule;
+      }
+      const updated: StoredSchedule = {
+        ...schedule,
+        updatedAt: now.toISOString(),
+        runs: schedule.runs.map((run) => (run.id === waiting.id ? { ...run, endedAt: null } : run)),
+      };
+      claimed = {
+        schedule: updated,
+        runId: waiting.id,
+        scheduledFor: waiting.scheduledFor,
+        firstError: waiting.error,
+      };
+      return updated;
+    });
+    requireSchedule(updatedSchedule, scheduleId);
+    return claimed;
+  }
+
+  private async assertSecondAttemptAllowed(
+    schedule: StoredSchedule,
+    runId: string,
+    now: Date,
+    manual: boolean,
+  ): Promise<void> {
+    const run = schedule.runs.find((candidate) => candidate.id === runId);
+    if (!manual && run && isTooLateForSecondAttempt(run, now)) {
+      throw new Error("not started, more than an hour after the first");
+    }
+    if (await this.hasRunAgent(runId)) {
+      throw new Error("not started, the first one had created an agent");
+    }
+  }
+
+  private async startManualRun(scheduleId: string, now: Date): Promise<ClaimedRun> {
+    const runId = randomUUID();
+    const scheduledFor = now.toISOString();
+    const schedule = await this.appendRunningRun(scheduleId, {
+      id: runId,
+      scheduledFor,
+      startedAt: now.toISOString(),
+      endedAt: null,
+      status: "running",
+      agentId: null,
+      output: null,
+      error: null,
+    });
+    return { schedule, runId, scheduledFor, firstError: null };
+  }
+
+  private async claimDueRun(scheduleId: string, now: Date): Promise<ClaimedRun | null> {
+    let claimed: ClaimedRun | null = null;
     const updatedSchedule = await this.store.update(scheduleId, (schedule) => {
       if (
         schedule.status !== "active" ||
         !schedule.nextRunAt ||
+        findWaitingRun(schedule) ||
         shouldCompleteSchedule(schedule, now) ||
         new Date(schedule.nextRunAt).getTime() > now.getTime()
       ) {
@@ -1176,7 +1407,7 @@ export class ScheduleService {
         updatedAt: now.toISOString(),
         runs: [...schedule.runs, runningRun],
       };
-      claimed = { schedule: updated, runId, scheduledFor };
+      claimed = { schedule: updated, runId, scheduledFor, firstError: null };
       return updated;
     });
     requireSchedule(updatedSchedule, scheduleId);
@@ -1358,11 +1589,12 @@ export class ScheduleService {
       };
     }
 
-    const config = schedule.target.type === "new-agent" ? schedule.target.config : null;
+    await this.assertNewAgentCwdDirectory(schedule.target.config.cwd);
+    const { target } = await this.correctStoredProvider(schedule);
+    const config = target.type === "new-agent" ? target.config : null;
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
-    await this.assertNewAgentCwdDirectory(config.cwd);
     const prepared = await this.prepareNewAgentRun(schedule, runId, config);
     if (prepared.kind === "done") {
       return prepared.result;
@@ -1615,7 +1847,7 @@ export class ScheduleService {
         title: resolveScheduleAgentTitle(config, schedule.prompt),
         labels: {
           [SCHEDULE_ID_LABEL]: schedule.id,
-          "paseo.schedule-run": runId,
+          [SCHEDULE_RUN_LABEL]: runId,
         },
         mode: config.modeId,
         thinking: config.thinkingOptionId,

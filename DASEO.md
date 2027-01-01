@@ -5574,6 +5574,48 @@ complete` and `phone-sync` reports `installed`. Until then report it as pending,
        `packages/server/src/server/session.ts` (`resolveTimelinePageSource`),
        `packages/app/src/timeline/{viewed-timeline-sync,background-timeline-fill,fetch-agent-timeline-once,timeline-sync-plan}.ts`.
 
+191. **A schedule is stored with a provider that exists, and a run that could not start is tried
+     once more** (delta 194; extends deltas 141 and 169) — PO 2027-01-01. Eight schedules were
+     stored as provider `pi-claude`, model `claude-opus-5-6` (the bare model id of
+     `pi/pi-claude/claude-opus-5-6`). `create_agent` corrected that spelling, schedules did not.
+     All six that came due failed with "Provider pi-claude is not configured", and `maxRuns: 1`
+     then marked them completed.
+     - **One rule.** `resolveProviderModelValue` serves `create_agent` and `ScheduleService`
+       (`create`, `createOrReplace`, `update` when provider or model changes), so MCP, the app and
+       the CLI all pass it. An unregistered provider is corrected when exactly one provider lists
+       the whole value as a model id, otherwise refused with `create_agent`'s error text. MCP
+       `create_schedule` corrects before it inherits the caller's mode and effort. An omitted
+       provider inherits as before.
+     - **Stored schedules.** One with a wrong provider is corrected in its file when it runs, or
+       when the same name is registered again, so the replacement does not fire next to it.
+     - **Second attempt.** A scheduled new-agent run that fails before any agent existed stays one
+       run and is tried once more two minutes later. It counts against `maxRuns` only when that
+       attempt ends. This includes a launch cut off by a daemon restart. Not tried again: a missing
+       working directory, an unknown provider, "run now" (the caller sees the error), heartbeats, a
+       paused schedule.
+     - **Waiting state.** A waiting run is `running` with `endedAt` and `error` set; a second attempt
+       in progress is `running` with only `error` set. Clients show both as running. New slots of
+       the schedule wait for it.
+     - **Never two agents.** The claim is one serialized file update, and a restart during the second
+       attempt ends the run. Before each decision the agent store is searched for the run's
+       `paseo.schedule-run` label, which also finds an agent whose id never reached the run record.
+     - **Limits.** More than an hour after the first attempt started the second is given up. "Run
+       now" takes the waiting attempt. A new cadence or a repeated registration drops the waiting
+       run, which would otherwise use up a one-off before its new time.
+     - **Notice.** The phone hears of the final failure only. Its text still carries the id, not the
+       title.
+     - **Failed is visible.** The schedule summary carries an optional `lastRunFailed` (the latest
+       ended run failed; computed in `schedule-session.ts`, not stored). On the Schedules screen a
+       completed schedule with it says "Failed" in the error colour, where a failed one-off used to
+       say "Finished" like one that worked. This holds after its expiry too. Active and paused
+       schedules keep their label, and with an older daemon the row says "Finished" as before.
+     - **Key files:** `packages/server/src/server/agent/tools/{provider-model-value,paseo-tools}.ts`,
+       `packages/server/src/server/schedule/service.ts`, `bootstrap.ts`,
+       `session/schedule/schedule-session.ts`, `packages/protocol/src/schedule/types.ts`,
+       `packages/app/src/schedules/schedule-derivation.ts`; tests `service.test.ts`
+       (both "(delta 194)" blocks), `service.automation-policy.test.ts`, `agent/mcp-server.test.ts`.
+     - Takes effect with the next release and daemon restart; the label also needs the new app.
+
 ## Build & ship (Mac mini)
 
 - Before either platform build, run `npm run brand:check`; generated DΛ assets must match the

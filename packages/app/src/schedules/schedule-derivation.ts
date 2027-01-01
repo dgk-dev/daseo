@@ -1,10 +1,15 @@
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { describeScheduleCwd } from "@/schedules/schedule-project-targets";
 
-// Derived from existing fields only — no new protocol state. "active"/"paused"
-// mirror the stored status; the rest are computed truths the daemon does not
-// spell out in a single field.
-export type ScheduleDerivedState = "active" | "paused" | "expired" | "finished" | "targetGone";
+// "active"/"paused" mirror the stored status; the rest are computed truths the
+// daemon does not spell out in a single field.
+export type ScheduleDerivedState =
+  | "active"
+  | "paused"
+  | "expired"
+  | "finished"
+  | "failed"
+  | "targetGone";
 
 export type ScheduleBucket = "runnable" | "ended";
 
@@ -80,6 +85,10 @@ function resolveTarget(input: ResolveScheduleInput): ScheduleTargetResolution {
 // informative than the raw "completed"/"paused" status, so they win.
 function deriveState(input: ResolveScheduleInput): ScheduleDerivedState {
   const { schedule, now } = input;
+  // A completed schedule whose last run failed says so even after its expiry passed.
+  if (schedule.status === "completed" && schedule.lastRunFailed && !isAgentTargetGone(input)) {
+    return "failed";
+  }
   if (isExpired(schedule, now)) {
     return "expired";
   }
@@ -93,6 +102,26 @@ function deriveState(input: ResolveScheduleInput): ScheduleDerivedState {
     return "paused";
   }
   return "active";
+}
+
+export function scheduleStateBadge(state: ScheduleDerivedState): {
+  label: string;
+  variant: "success" | "error" | "muted";
+} {
+  switch (state) {
+    case "active":
+      return { label: "Active", variant: "success" };
+    case "paused":
+      return { label: "Paused", variant: "muted" };
+    case "expired":
+      return { label: "Expired", variant: "muted" };
+    case "finished":
+      return { label: "Finished", variant: "muted" };
+    case "failed":
+      return { label: "Failed", variant: "error" };
+    case "targetGone":
+      return { label: "Target gone", variant: "error" };
+  }
 }
 
 export function scheduleBucket(state: ScheduleDerivedState): ScheduleBucket {

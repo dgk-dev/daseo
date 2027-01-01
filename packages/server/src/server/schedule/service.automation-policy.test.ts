@@ -12,7 +12,7 @@ import { createWorkspaceProvisioningService } from "../session/workspace-provisi
 import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "../workspace-registry.js";
 import { promptSha256 } from "../automation-policy.js";
-import { ScheduleService, type ScheduleUserNotice } from "./service.js";
+import { SECOND_ATTEMPT_DELAY_MS, ScheduleService, type ScheduleUserNotice } from "./service.js";
 import { ScheduleStore } from "./store.js";
 
 // Delta 169: automation-policy.json routing, quiet checks and failure notices.
@@ -117,6 +117,7 @@ describe("ScheduleService with automation-policy.json (delta 169)", () => {
       ? { executable: process.execPath, scriptPath, timeoutMs: 5_000 }
       : { executable: join(tempDir, "missing-node"), scriptPath: "none", timeoutMs: 1_000 };
     const service = new ScheduleService({
+      resolveProviderModel: async (value) => value,
       paseoHome,
       homeDir: home,
       logger: createTestLogger(),
@@ -486,6 +487,24 @@ describe("ScheduleService with automation-policy.json (delta 169)", () => {
       );
     });
 
+    test("a scheduled launch failure is told after the second attempt, not after the first (delta 194)", async () => {
+      const harness = await createHarness({
+        quietScript: quietOutput("action"),
+        createAgentFails: true,
+      });
+      const schedule = await enrolledSchedule(harness);
+      now = new Date(schedule.nextRunAt!);
+      await harness.service.tick();
+      expect(harness.notices).toEqual([]);
+
+      now = new Date(now.getTime() + SECOND_ATTEMPT_DELAY_MS);
+      await harness.service.tick();
+      expect(harness.notices).toHaveLength(1);
+      expect((await harness.service.inspect(schedule.id)).runs[0]?.error).toContain(
+        "(tried twice)",
+      );
+    });
+
     test("the reason is on the run before the task launches", async () => {
       let seen: string | null | undefined;
       const harness = await createHarness({
@@ -568,7 +587,7 @@ describe("ScheduleService with automation-policy.json (delta 169)", () => {
           startedAt: now.toISOString(),
           endedAt: null,
           status: "running",
-          agentId: null,
+          agentId: "00000000-0000-4000-8000-000000000001",
           output: null,
           error: null,
         },

@@ -1,6 +1,11 @@
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { describe, expect, it } from "vitest";
-import { resolveSchedule, scheduleBucket, type ScheduleTargetAgent } from "./schedule-derivation";
+import {
+  resolveSchedule,
+  scheduleBucket,
+  scheduleStateBadge,
+  type ScheduleTargetAgent,
+} from "./schedule-derivation";
 
 const NOW = Date.parse("2026-07-02T00:00:00.000Z");
 const AGENT_ID = "00000000-0000-4000-8000-000000000000";
@@ -67,6 +72,25 @@ describe("resolveSchedule state", () => {
     expect(
       resolve(makeSchedule({ status: "completed", expiresAt: "2026-07-01T00:00:00.000Z" })).state,
     ).toBe("expired");
+  });
+
+  it("labels a completed schedule whose last run failed as Failed, also after its expiry", () => {
+    const badge = (overrides: Partial<ScheduleSummary>) =>
+      scheduleStateBadge(resolve(makeSchedule(overrides)).state);
+    const failed = { label: "Failed", variant: "error" };
+    const expiresAt = "2026-07-01T00:00:00.000Z";
+
+    expect(badge({ status: "completed", lastRunFailed: true })).toEqual(failed);
+    expect(badge({ status: "completed", lastRunFailed: true, expiresAt })).toEqual(failed);
+    expect(resolve(makeSchedule({ status: "completed", lastRunFailed: true })).bucket).toBe(
+      "ended",
+    );
+
+    expect(badge({ status: "completed", lastRunFailed: false }).label).toBe("Finished");
+    // An older daemon sends no field.
+    expect(badge({ status: "completed" }).label).toBe("Finished");
+    expect(badge({ status: "active", lastRunFailed: true }).label).toBe("Active");
+    expect(badge({ status: "paused", lastRunFailed: true }).label).toBe("Paused");
   });
 
   it("marks an agent target gone when the client has no such agent", () => {

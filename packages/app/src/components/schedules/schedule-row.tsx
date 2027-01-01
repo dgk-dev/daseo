@@ -15,7 +15,7 @@ import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
-import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
+import { scheduleStateBadge, type ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import {
   formatCadence,
   formatNextRun,
@@ -72,24 +72,6 @@ interface ScheduleRowProps extends ScheduleRowActions {
   singleHost?: boolean;
   pending?: ScheduleRowPending;
   isFirst: boolean;
-}
-
-function stateBadge(state: ScheduleDerivedState): {
-  label: string;
-  variant: "success" | "error" | "muted";
-} {
-  switch (state) {
-    case "active":
-      return { label: "Active", variant: "success" };
-    case "paused":
-      return { label: "Paused", variant: "muted" };
-    case "expired":
-      return { label: "Expired", variant: "muted" };
-    case "finished":
-      return { label: "Finished", variant: "muted" };
-    case "targetGone":
-      return { label: "Target gone", variant: "error" };
-  }
 }
 
 // Meta reads left-to-right as identity → history → future: how often, when it
@@ -159,7 +141,7 @@ export function ScheduleRow({
 
   const title = resolveScheduleTitle(schedule);
   const productName = scheduleProductName(schedule);
-  const badge = stateBadge(state);
+  const badge = scheduleStateBadge(state);
   const meta = buildMeta(schedule, state, serverName, singleHost ?? false);
   const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
 

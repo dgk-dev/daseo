@@ -75,6 +75,9 @@ export type StoredSchedule = z.infer<typeof StoredScheduleSchema>;
 
 export const ScheduleSummarySchema = StoredScheduleSchema.omit({
   runs: true,
+}).extend({
+  // Whether the latest ended run failed (Daseo delta 194). An older daemon omits it.
+  lastRunFailed: z.boolean().optional(),
 });
 export type ScheduleSummary = z.infer<typeof ScheduleSummarySchema>;
 
