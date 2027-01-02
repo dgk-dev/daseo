@@ -70,7 +70,7 @@ describe("TimelineCompactionSweeper", () => {
         { record: { id: "eligible", archivedAt: daysAgo(10) }, rows: 3 },
         { record: { id: "not-archived", archivedAt: null }, rows: 3 },
         { record: { id: "no-archive-field" }, rows: 3 },
-        { record: { id: "archived-recently", archivedAt: daysAgo(3) }, rows: 3 },
+        { record: { id: "archived-recently", archivedAt: daysAgo(0.5) }, rows: 3 },
         { record: { id: "loaded", archivedAt: daysAgo(10) }, rows: 3 },
         { record: { id: "one-row", archivedAt: daysAgo(10) }, rows: 1 },
       ],

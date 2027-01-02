@@ -3517,7 +3517,7 @@ false`; that default is now `false` in the daemon (`schedule/service.ts`
      - **Sweeper, off by default.** Environment only, like History search (a rollback meets no
        unknown `config.json` key): `PASEO_TIMELINE_COMPACTION=1` compacts, `=dry-run` logs what it
        would do (agents, loose files, allocated bytes) and writes nothing. Eligible: the agent
-       record has `archivedAt` at least 7 days old (re-read right before each agent), the manager
+       record has `archivedAt` at least 1 day old (7 days until 2027-01-03; re-read right before each agent), the manager
        does not hold the agent, and it has at least 2 loose rows. Oldest archive first, one agent
        at a time, 250 ms between agents, at most `PASEO_TIMELINE_COMPACTION_MAX_AGENTS` (default 100) per run. First run 5 minutes after start, then once per start unless
        `PASEO_TIMELINE_COMPACTION_INTERVAL_HOURS` repeats it. One log line per run with counts and

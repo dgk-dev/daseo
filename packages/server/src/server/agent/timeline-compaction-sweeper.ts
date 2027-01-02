@@ -21,8 +21,11 @@ import {
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** An agent archived more recently than this is left as it is. */
-export const TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS = 7 * DAY_MS;
+/**
+ * An agent archived more recently than this is left as it is. Seven days until 2027-01-03, when
+ * the waiting week held 900,000 loose files and 10 GB, most of it 4 KB blocks hardly filled.
+ */
+export const TIMELINE_COMPACTION_MIN_ARCHIVED_AGE_MS = DAY_MS;
 /** Fewer loose rows than this is not worth a bundle rewrite (an archived agent writes no more). */
 export const TIMELINE_COMPACTION_MIN_LOOSE_FILES = 2;
 /**
